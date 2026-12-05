@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sandbox-gates:
+    name: Sandbox Gates & 4-Skill Tests (Python 3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python 3.10
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.10"
+
+      - name: Static environment check (stdlib + whitelist + no Python 3.11+ syntax)
+        run: |
+          uv run --isolated --no-project --python 3.10 \
+            python skills/invest-shared/scripts/check_env.py
+
+      - name: Check doc path pointers (--all-docs)
+        run: |
+          for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
+            echo "=== check_paths: $s ==="
+            uv run --isolated --no-project --python 3.10 \
+              python "skills/$s/scripts/check_paths.py" --all-docs
+          done
+
+      - name: Validate sample bundles against requirements
+        run: |
+          for s in earnings-teardown risk-scan 3r-framework; do
+            echo "=== validate_bundle: $s ==="
+            uv run --isolated --no-project --python 3.10 \
+              python skills/invest-shared/scripts/validate_bundle.py \
+              "skills/$s/examples/sample-bundle.json" \
+              --requirements "skills/$s/data-requirements.md"
+          done
+
+      - name: Smoke test sample bundle calculators
+        run: |
+          uv run --isolated --no-project --python 3.10 \
+            python skills/earnings-teardown/scripts/calc_verify.py \
+            skills/earnings-teardown/examples/sample-bundle.json --period 2026Q3
+          uv run --isolated --no-project --python 3.10 \
+            --with pandas --with numpy --with scipy \
+            python skills/risk-scan/calculators/run_bundle.py \
+            skills/risk-scan/examples/sample-bundle.json
+          uv run --isolated --no-project --python 3.10 \
+            python skills/3r-framework/scripts/gold_content.py \
+            skills/3r-framework/examples/sample-bundle.json
+
+      - name: Run sandbox 4-skill tests (whitelist deps only)
+        run: |
+          uv run --isolated --no-project --python 3.10 \
+            --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
+            python -m pytest \
+            skills/invest-shared \
+            skills/earnings-teardown \
+            skills/risk-scan \
+            skills/3r-framework \
+            -q
+
+  data-pipeline:
+    name: Data Pipeline Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: skills/data-pipeline/uv.lock
+
+      - name: Sync locked dependencies and run pytest
+        run: |
+          uv run --project skills/data-pipeline --python "${{ matrix.python-version }}" --locked \
+            pytest skills/data-pipeline/tests/ -q
