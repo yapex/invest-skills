@@ -1,7 +1,7 @@
 # AGENTS.md — 项目知识
 
-> 给在这个仓库干活的 Agent 读。人读的安装/使用说明在 `README.md`，这里只放**会做错事的那些事**。
-> 最后更新：2026-12-05
+> 给在这里干活与安装/运行本仓的 Agent 读。仓库全貌与人工上手见 `README.md`，这里放**安装执行顺序、双端约束与会做错事的硬规则**。
+> 最后更新：2026-12-06
 
 ## 一、这是什么
 
@@ -16,7 +16,35 @@ skills/
 └── data-pipeline/       本机联网数据生产者（V2 Filings-First：L1 财报核心 → L1.5 电话会 → L2 兜底与行情；独立 pyproject.toml + uv 管理第三方依赖，零 acorn 依赖，不进 Gemini 沙箱）
 ```
 
-## 二、双端运行：本机 与 Gemini 沙箱
+## 二、安装与运行（给 AI 读）
+
+详细示例命令见 `README.md`「安装指南」与「运行协议」，AI 执行时必须按以下两套模式严格分流：
+
+### 1. 安装到本地（通用 Agent）
+
+- **遵循 Agent Skills 标准发现机制**：每个可加载目录含 `SKILL.md`（`name` / `description` frontmatter）。支持三种标准装法：
+  1. `npx skills add yapex/invest-skills -g`（通用 CLI，装入 `~/.agents/skills/`）；
+  2. 将仓库根加入宿主配置扫描路径（如 Hermes `<hermes-home>/config.yaml` 的 `skills.external_dirs`，会连同 `invest-shared/analysis-principles/` 一起扫描）；
+  3. 手动将 `skills/{invest-shared,earnings-teardown,risk-scan,3r-framework}`（本机需取数时加 `data-pipeline`）**保持同级兄弟关系**放入宿主 `skills/` 目录。
+- **异地底座与冲突排查**：若 `invest-shared` 未放在业务 skill 同级目录，必须显式设置 `INVEST_SHARED_HOME` 指向 `invest-shared`（或 `invest-shared/scripts/`）；若已有同级旧目录（旧版 `earnings-teardown` / `risk-scan` / `3r-framework` / `g3-valuation` / `data-pipeline` / `shared`），先备份再删除，防止同级扫描同名冲突。
+- **本机运行流程**：
+  1. 联网备包初始化：`uv sync --project skills/data-pipeline --locked`，再用 `data_pipeline.py doctor` 自检；
+  2. 备包 / 复用：`uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py build <symbol> --target <teardown|risk-scan|3r|all> --reuse --out <bundle.json>`；
+  3. 契约预检：`python3 skills/<skill>/scripts/validate_market.py <bundle.json>`（`exit 0` 才开工）；
+  4. 跑固化计算器（`calc_verify.py` / `run_bundle.py` / `run_3r_check.py` 等）→ 成文 → `lint_report.py`（`--mode local` 或拆解 `accept_report.py`）验收。
+
+### 2. 安装到云端（Gemini + Google Drive）
+
+- **白名单按 `cloud-manifest.txt` 逐项提取，禁止整仓搬运**：只打包 `invest-shared`（15 项）、`earnings-teardown`（19 项）、`risk-scan`（38 项）、`3r-framework`（44 项）共 116 个文件；`skills/data-pipeline/`、`tests/`、`tools/` 与 `references/local-orchestration.md` **严禁上云**。
+- **Google Drive 挂载分区**：
+  - 静态方法论与脚本放在 `<gdrive-remote>:YAPEX-skills/invest-skills/skills/`，保持四目录兄弟关系；**只做一次性 `rclone copy`，禁止 `rclone sync`/定时覆盖**（避免覆盖云端修改）。
+  - 数据包与产物放在 `<gdrive-remote>:Invest-Hub/{canonical_code}/`（本机写 `bundle.json` + `manifest.json`，云端写 `reports/*.md`，原始公告镜像放 `Invest-Hub/materials/{canonical_code}/`）。
+- **云端运行流程**：
+  1. 确认沙箱仅用 Python 3.10+ 标准库 + 预装 5 库（禁 `pip install`、禁联网、禁写死本机路径），若四目录非兄弟关系则传入 `INVEST_SHARED_HOME`；
+  2. 从 `Invest-Hub/{canonical_code}/` 读包并运行 `validate_market.py <bundle.json>`（`exit 0` 才动手，缺数据暂停报缺口）；
+  3. 跑对应 skill 固化计算器 → 成文时原文定位从 `tier: line` 降级为 `tier: section` → 跑云端验收（`risk-scan` / `3r-framework` 用 `lint_report.py --md <report.md> --mode cloud`；`earnings-teardown` 用 `lint_report.py --md <report.md> --skip-fieldwork`）→ 交付至 `Invest-Hub/{canonical_code}/reports/`。
+
+## 三、双端运行：本机 与 Gemini 沙箱
 
 同一份 skill 要在两种环境里跑：本机（Hermes，完整能力）与 Gemini 沙箱（受限）。
 
@@ -33,7 +61,7 @@ skills/
 
 推论：**纯标准库的脚本本来就该能在沙箱里跑**。设计「云端方案」时不要假设「没有 Python」——那个假设会导出一整条不必要的手工路径。
 
-## 三、怎么验沙箱兼容（静态 + 动态，缺一不可）
+## 四、怎么验沙箱兼容（静态 + 动态，缺一不可）
 
 ### 静态：扫 import
 
@@ -81,7 +109,7 @@ uv run --isolated --no-project --python 3.10 \
 | 绝对路径不存在 | ⚠️ 部分 | 本地仍能读到 `/Users/...`，靠静态扫 + 代码审查 |
 | 内存 / 超时 | ❌ | 只有真跑才知道 |
 
-## 四、数据契约硬规则
+## 五、数据契约硬规则
 
 - **`0.0` = 已核实为 0；`null` = 取不到。** 禁止用 0 冒充缺失。表格里每个 0 都要能说出恒等式来源。
 - **缺必需字段必须登记 `issues`**：未登记 → ERROR；登记后 → 合规，缺口照打。字段按 `severity` 三档报（`blocking` / `degraded` / `optional`）。
@@ -89,7 +117,7 @@ uv run --isolated --no-project --python 3.10 \
 - **每个值带来源**：`tier` + `provider`（或原文 `file`+`line`+`quote` / `section`）；派生值标 `derived` 并绑公式。
 - **口径决策留在主会话**，卡里只写机械可判的东西（字段名、容差、输出格式）。
 
-## 五、改动纪律
+## 六、改动纪律
 
 - **只搬不改**：重构允许搬家、改引用、改字段名；判断规则、阈值、公式一个字不动。要动判据就另开一轮。
 - **「没改判据」要用机械证据证明**，不是承诺。可靠做法：
@@ -100,7 +128,7 @@ uv run --isolated --no-project --python 3.10 \
 - **反造假判据要立在可核性上，不要立在措辞上**。判断「是否说谎」做不到；判断「有没有给出能打开核对的凭证」可以。
 - **搬家先用程序，不手抄**：写切分脚本 + 逐行比对脚本，比人工校对可靠一个数量级，且可重跑。
 
-## 六、验收基线
+## 七、验收基线
 
 ```bash
 # 静态环境检查（沙箱 4 skill + tools/ 0 违规）
@@ -118,13 +146,13 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 当前基线：**invest-shared 220 / earnings-teardown 243 / risk-scan 142 / 3r-framework 158**（沙箱 4 skill 合计 **763 passed**）+ **data-pipeline 139 passed**（全仓合计 **902 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
-## 七、提交纪律
+## 八、提交纪律
 
 - **逐个点名 `git add <文件>`，禁 `git add -A` / `git add .`**（会把缓存和再生文件混进提交）。
 - 每个 commit 只装一个主题；提交后 `git show --stat` 自证只含该主题文件。
 - 推送公开远端前，核对不含本机绝对路径、密钥与个人标识信息。
 
-## 八、已知遗留
+## 九、已知遗留
 
 | 项 | 状态 |
 |---|---|
@@ -138,7 +166,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 全仓自下而上架构回归重构 | 已完成（2026-12-05）：下沉 `shared_locator` / `path_checker` / `market_base` / `report_lint` 至 `invest-shared`；`paths.py` / `platform.toml` / `record_audit_metrics.py` 去本机硬编码；补齐 `invest-shared/cloud-manifest.txt` 与联合云端隔离闭环测试；三 skill 补齐 `check_paths.py --all-docs` 与 Python 3.10 沙箱兼容测试对称性；静态 `check_env.py` 66 文件 0 违规 + 全量 **732 passed** |
 | 语义拔插全程粘合（`invest-shared` 中性契约 + `data-pipeline --reuse`） | 已完成（2026-12-05）：三业务 skill 零改动、`invest-shared` 零生产者耦合；`data-bundle.md` §0 补齐中性发现与复用两步快检契约（单测守门）；`data-pipeline` `build` 支持 `--reuse`（`manifest.built_date` + `meta.as_of` 双轨新鲜度 + 期次 + 目标需求单四重快检）与 `--refresh`，`SKILL.md` 对齐下游唤醒词与交接协议；全仓合计 **861 passed**（沙箱 4 skill 735 + `data-pipeline` 126） |
 
-## 九、常见坑
+## 十、常见坑
 
 1. **巨件会淹掉判据**：`CHANGELOG`、`history` 类文档不要进正文引用链；版本史用 `git log`。
 2. **行号依赖是单端的**：`tier: line` 只在本机成立；任何跨端设计都要有 `section` 降级路径。

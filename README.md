@@ -62,57 +62,130 @@ invest-skills/
 - **Python 3.10+**（禁 3.11+ 特性：`tomllib`、`datetime.UTC`、`StrEnum` 等）。
 - 业务脚本只允许 **标准库 + 沙盒预装 5 库**：`pandas` / `numpy` / `scipy` / `matplotlib` / `openpyxl`；**禁 `pyyaml`（`import yaml`）**及其他第三方包。当前实际用到：`pandas` / `numpy`（`risk-scan/calculators/`）、`matplotlib`（`3r-framework/templates/charts/`，可选）；`invest-shared` 与 `earnings-teardown` 纯标准库。
 - 数据交换统一 **JSON**：数据包、需求单（Markdown 里的 ```json 块）、随包材料（公告标题全表、回购流水等）都是 JSON；没有 YAML、没有 CSV。
-- 仓库根不带 `pyproject.toml` / `uv.lock`；沙箱 4 skill（`invest-shared` / `earnings-teardown` / `risk-scan` / `3r-framework`）必须通过 `uv run --isolated --no-project --python 3.10 [--with …]` 复现云端沙箱环境——**三个参数缺一不可**，漏 `--no-project` 会读项目依赖、漏 `--python 3.10` 测不出 3.11+ 语法问题（详见 `AGENTS.md` §三）；**环境没有 uv 时，等价于用对应版本的 `python3` 直跑**（依赖自行装齐，见上条白名单）。
+- 仓库根不带 `pyproject.toml` / `uv.lock`；沙箱 4 skill（`invest-shared` / `earnings-teardown` / `risk-scan` / `3r-framework`）必须通过 `uv run --isolated --no-project --python 3.10 [--with …]` 复现云端沙箱环境——**三个参数缺一不可**，漏 `--no-project` 会读项目依赖、漏 `--python 3.10` 测不出 3.11+ 语法问题（详见 `AGENTS.md` §四）；**环境没有 uv 时，等价于用对应版本的 `python3` 直跑**（依赖自行装齐，见上条白名单）。
 - 本机联网生产者 `skills/data-pipeline/` 自带独立 `pyproject.toml` / `uv.lock`（`httpx` / `pymupdf` / `html2text` / `zhconv`），统一通过 `uv run --project skills/data-pipeline ...` 运行，不进入云端沙箱。
 
-## 装到你的 Agent
+## 安装指南（给 AI Agent 阅读与执行）
 
-skill 遵循 [Agent Skills](https://agentskills.io) 约定（`SKILL.md` + `name` / `description` frontmatter），三种装法任选：
+本仓库遵循 [Agent Skills](https://agentskills.io) 约定（`SKILL.md` + `name` / `description` frontmatter）。按目标运行环境选择**本地**或**云端**安装方式。
+
+### 1. 安装到本地（通用 Agent）
+
+适用：Claude Code、Codex、Cursor、Antigravity、Hermes 或任何支持 `SKILL.md` 目录扫描的本机 Agent。
+
+**必须满足的目录契约**：`invest-shared`、`earnings-teardown`、`risk-scan`、`3r-framework`（及可选 `data-pipeline`）默认**保持同级兄弟关系**，业务 skill 通过 `../invest-shared/…` 引用基础层；若 `invest-shared` 必须放在其他位置，运行前设置环境变量 `INVEST_SHARED_HOME=<path/to/invest-shared>`。
+
+任选以下一种方式挂载本仓：
 
 ```bash
-# 1) 通用：skills.sh CLI（装到 ~/.agents/skills/，四个 skill 一起装）
-npx skills add YaPEX/invest-skills -g
+# 方式 A：通用 skills.sh CLI（自动发现 skills/ 下的 SKILL.md，含 analysis-principles）
+npx skills add yapex/invest-skills -g    # 全局装到 ~/.agents/skills/；去掉 -g 装入当前项目
 
-# 2) Hermes：把仓库根加进 external_dirs（<hermes-home>/config.yaml，默认 ~/.hermes/config.yaml）
-skills:
-  external_dirs:
-    - /path/to/invest-skills
+# 方式 B：Git Clone + 外部目录扫描（以 Hermes 为例）
+git clone https://github.com/yapex/invest-skills.git <repo-root>
+# 在 <hermes-home>/config.yaml（默认 ~/.hermes/config.yaml）追加：
+#   skills:
+#     external_dirs:
+#       - <repo-root>
+# 注：Hermes 会递归扫描所有含 SKILL.md 的目录（invest-shared/analysis-principles/ 也会作为独立 skill 加载，属预期行为）。
 
-# 3) 手动：把 skills/ 下四个目录整个复制到你的 skills 目录（必须保持兄弟关系）
+# 方式 C：手动复制或软链到宿主 Agent 的 skills 目录（如 ~/.agents/skills/、.claude/skills/）
+# 必须将 skills/invest-shared、earnings-teardown、risk-scan、3r-framework 作为同级兄弟目录一起放入；
+# 本机需要自动取数/核验原文时，一并放入 skills/data-pipeline。
 ```
 
-## 给 Agent 的使用说明（hermes 或任何 Agent）
+**本机额外初始化与冲突清理**：
 
-**一句话**：这些 skill 不取数。你——或你的数据管线——按契约准备一个 JSON 数据包，skill 负责校验、计算、按方法论成文。
+1. **旧版同名冲突清理**：若宿主 `skills/` 或 `external_dirs` 中仍存在旧版 `earnings-teardown`、`risk-scan`、`3r-framework`、`g3-valuation`、`data-pipeline`、`shared`（其内含旧版 `analysis-principles`），**先备份并移除旧目录**，避免同级扫描同名冲突。
+2. **初始化本机联网取数生产者（仅本机需要自动备包时执行）**：
+   ```bash
+   uv sync --project <repo-root>/skills/data-pipeline --locked
+   uv run --project <repo-root>/skills/data-pipeline python <repo-root>/skills/data-pipeline/scripts/data_pipeline.py doctor
+   ```
+3. **本机专用编排说明**：各业务 skill 下的 `references/local-orchestration.md` 与 `invest-shared/` 里的 `paths.py`、`platform.toml`、`archiving.md`、`charting.md` 为多代理/交付工作流适配，通用 Agent 无对应环境时直接忽略，按各 skill `SKILL.md` 主流程执行。
 
-**读的顺序**
+---
 
-1. 本 README：知道有三个业务 skill（拆解 / 排雷 / 3R）和一个基础层
-2. 用哪个业务 skill，就读它的 `SKILL.md`（方法论 + 流程）和 `data-requirements.md`（要哪些字段、几期、缺了怎么处置）
-3. 准备数据前读 [`skills/invest-shared/data-bundle.md`](skills/invest-shared/data-bundle.md)：包的结构、期间键（年报按财年**结束日**所在年落 `YYYYFY`）、`0.0` vs `null`、来源层级；字段名对照 [`standard-fields.json`](skills/invest-shared/standard-fields.json) 的标准名与别名表
-4. 开工前同时加载 [`skills/invest-shared/analysis-principles/SKILL.md`](skills/invest-shared/analysis-principles/SKILL.md)：来源等级 L1 / L2 / L3 与判断准则的权威定义，业务 skill 只引用不复述
+### 2. 安装到云端（Gemini + Google Drive）
 
-**一次完整的跑法**
+适用：在云端 Gemini（代码执行沙箱）+ Google Drive 中运行分析 skill。
 
+**核心边界（必读）**：
+- **仅上云 4 个沙箱兼容 skill**：`invest-shared`、`earnings-teardown`、`risk-scan`、`3r-framework`。
+- **严禁上云**：`skills/data-pipeline/`（含 `pyproject.toml` 第三方依赖且需联网，**绝不进入云端沙箱**）、`tools/`、各目录 `tests/` 与 `references/local-orchestration.md` 等本机专属文件。
+- **最小交付清单 = `cloud-manifest.txt`**：四个上云目录下各有逐文件清单（共 116 项，已由集成测试保证在隔离空目录零依赖跑通 `validate_market.py` 与 `lint_report.py`）：
+  - `skills/invest-shared/cloud-manifest.txt`（15 项）
+  - `skills/earnings-teardown/cloud-manifest.txt`（19 项）
+  - `skills/risk-scan/cloud-manifest.txt`（38 项）
+  - `skills/3r-framework/cloud-manifest.txt`（44 项）
+
+**Google Drive 双根分区约定**：
+
+| Drive 根目录 | 用途 | 写入策略（防覆盖） |
+|---|---|---|
+| `YAPEX-skills/invest-skills/skills/` | 静态方法论与计算脚本，严格镜像 `invest-shared/`、`earnings-teardown/`、`risk-scan/`、`3r-framework/` 四个**兄弟目录** | **本机一次性 `rclone copy`，禁止 `rclone sync` 与定时覆盖**（云端侧可能微调或加注） |
+| `Invest-Hub/{canonical_code}/` | 每家公司的数据包与分析产物：`teardown/`、`risk-scan/`、`3r/` 放本机生产的 `bundle.json` + `manifest.json`；`reports/` 放云端产出 Markdown | 读写分区：`bundle.json` 只由本机写，`reports/` 只由云端写 |
+| `Invest-Hub/materials/{canonical_code}/` | 未加工年报、公告与电话会原文（只读原料） | 可用 `rclone sync` 单向镜像，须排除 `.zvec-grep/**`、`.DS_Store` |
+
+**本机按 `cloud-manifest.txt` 打包并上传到 Google Drive（示例命令）**：
+
+```bash
+# 在 <repo-root> 执行：按 4 份 cloud-manifest.txt 提取云端最小集到暂存目录
+STAGE="${TMPDIR:-/tmp}/invest-skills-cloud"
+rm -rf "$STAGE"
+for s in invest-shared earnings-teardown risk-scan 3r-framework; do
+  while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    mkdir -p "$STAGE/$s/$(dirname "$rel")"
+    cp "skills/$s/$rel" "$STAGE/$s/$rel"
+  done < "skills/$s/cloud-manifest.txt"
+done
+
+# 先 --dry-run 确认清单无误，再用 rclone copy（禁 sync）一次性传到 Google Drive
+rclone copy "$STAGE/" "<gdrive-remote>:YAPEX-skills/invest-skills/skills/" --dry-run
+rclone copy "$STAGE/" "<gdrive-remote>:YAPEX-skills/invest-skills/skills/"
 ```
-备包（数据包 JSON + 非标量随包材料）
-  → python3 skills/invest-shared/scripts/validate_bundle.py bundle.json --requirements skills/<skill>/data-requirements.md   # exit 0 才动手
-  → 读 issues，按需求单「缺失处置」决定降级还是补数
-  → 跑该 skill 的计算脚本（直接吃包，如 calc_verify.py bundle.json --period 2026Q3），不手抄数字进命令行
-  → 按 SKILL.md 的骨架成文（Markdown 是唯一真源）
-  → 有报告检查脚本的跑一遍：earnings-teardown/scripts/accept_report.py、risk-scan/scripts/check_report.py
-  → 交付 Markdown
-```
 
-**路径**：所有路径相对各自 skill 目录；四个目录必须保持兄弟关系（业务 skill 以 `../invest-shared/…` 引用基础层）。
+**云端 Gemini 运行约束**：
+- **Python 沙箱**：支持 Python 3.10+ 标准库 + 预装 5 库（`pandas` / `numpy` / `scipy` / `matplotlib` / `openpyxl`），**不可 `pip install`**、**无网络**。
+- **路径与定位**：四个 skill 在 Drive 上维持兄弟目录，业务脚本可直接解析 `../invest-shared/...`；若路径布局不同，在运行环境中将 `INVEST_SHARED_HOME` 设为 `invest-shared` 目录路径。
+- **引用降级**：云端流式读取文件通常拿不到原文精确行号，引用来源从 `tier: line` 自动降级为 `tier: section`（章节/段落定位）。
 
-**不要做的**：往 skill 里加取数命令或外部字段名（硬约束，`grep` 守门）；用 0 冒充缺失；把模型记忆里的数字当数据；盘中跑行情类断言。
+---
 
-**hermes 专属**
+## 给 AI Agent 的运行协议（本机与云端通用）
 
-- 加载方式：`<hermes-home>/config.yaml`（默认 `~/.hermes/config.yaml`）→ `skills.external_dirs` 加入本仓库根路径。hermes 会递归扫描所有含 `SKILL.md` 的目录，`invest-shared/analysis-principles/` 也会被列成一个 skill，这是预期行为。
-- **切换时注意同名冲突**：如果 `external_dirs` 里还有包含同名 `earnings-teardown` / `risk-scan` / `3r-framework` / `shared` 的旧目录，hermes 会看到两套。先把旧目录移出扫描范围（或改名），再加本仓库。
-- `references/local-orchestration.md`（每个业务 skill 一份）是作者本机的编排说明：Hermes / WorkBuddy 子代理派发、`$INVEST_TMP` 工作目录、vault 归档、HTML 渲染。**你的环境没有这套东西就忽略它**，按 SKILL.md 主流程走；要用的话先读 `skills/invest-shared/platform-adapters.md`，`$INVEST_TMP` 等路径由 `skills/invest-shared/paths.py` + `platform.toml` 解析，可用环境变量覆盖。
+**一句话**：三个业务 skill 不取数。Agent 按以下固定顺序执行，禁止跳过校验或手抄算术结果：
+
+1. **加载规范**：先读目标业务 skill 的 `SKILL.md` 与 `data-requirements.md`（及对应 `markets/{cn,hk,us}/requirements.md`），同时加载 [`skills/invest-shared/analysis-principles/SKILL.md`](skills/invest-shared/analysis-principles/SKILL.md)（来源等级 L1/L2/L3 与判断准则）和 [`skills/invest-shared/data-bundle.md`](skills/invest-shared/data-bundle.md)（字段标准名见 [`standard-fields.json`](skills/invest-shared/standard-fields.json)）。
+2. **备包或取包（按 `data-bundle.md` §0）**：
+   - **本机（已装 `data-pipeline`）**：优先用 `--reuse` 检查并复用当日合规包，缺包或过期由管线自动补齐：
+     ```bash
+     uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+       build <symbol> --target <teardown|risk-scan|3r|all> --reuse --years 10 --out work/bundle.json
+     ```
+   - **云端（Gemini + Drive）**：从 `Invest-Hub/{canonical_code}/` 读取预备好的 `bundle.json` + `manifest.json`（及 `Invest-Hub/materials/{canonical_code}/` 原文）；若缺必需数据且未在 `issues` 登记，按 `data-requirements.md`「缺失处置」暂停并列明缺口，严禁从模型记忆填数。
+3. **硬校验数据包（`exit 0` 才准开工）**：
+   ```bash
+   python3 skills/<skill>/scripts/validate_market.py <bundle.json>
+   # 或显式指定需求单：
+   python3 skills/invest-shared/scripts/validate_bundle.py <bundle.json> --requirements skills/<skill>/data-requirements.md
+   ```
+   核对 `issues`：确认 `0.0`（已核实为零）与 `null`（缺失已登记）含义，按缺失处置表决定继续降级还是补数。
+4. **运行固化计算器（直接吃 `bundle.json`）**：
+   - 财报拆解：`python3 skills/earnings-teardown/scripts/calc_verify.py <bundle.json> [--period YYYYQn]`
+   - 财报排雷：`python3 skills/risk-scan/calculators/run_bundle.py <bundle.json>`
+   - 3R + G3：`python3 skills/3r-framework/scripts/run_3r_check.py <bundle.json>`（及按需调用 `gold_content.py` / `g3_valuation.py` / `dcf_scenario.py` 等）
+5. **成文、验收与交付**：按业务 skill `SKILL.md` 骨架写出 Markdown 报告，并在交付前过机械 lint：
+   ```bash
+   # earnings-teardown（云端跳过实地/配图加 --skip-fieldwork；本机全检另跑 accept_report.py）
+   python3 skills/earnings-teardown/scripts/lint_report.py --md <report.md> [--skip-fieldwork]
+
+   # risk-scan / 3r-framework（云端传 --mode cloud，本机传 --mode local）
+   python3 skills/<risk-scan|3r-framework>/scripts/lint_report.py --md <report.md> --mode <cloud|local>
+   ```
+
+**红线（禁止事项）**：往业务 skill 或 `invest-shared` 内写入取数命令或外部字段名；用 `0` 冒充缺失 `null`；用模型记忆中的财务数字替代数据包；在脚本或文档中写死本机绝对路径。
 
 ## 快速上手 / 验收命令
 
