@@ -1,0 +1,3883 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "company": "样本公司（脱敏示例，A 股制造业）",
+    "code": "sz000000",
+    "market": "cn",
+    "currency": "CNY",
+    "report_type": "quarterly",
+    "data_through": "FY2026Q3",
+    "as_of": "2026-10-30",
+    "intended_skills": [
+      "earnings-teardown"
+    ],
+    "fiscal_year_end": "12-31",
+    "fiscal_calendar": "calendar",
+    "capabilities": {
+      "python": true,
+      "web": true,
+      "line_numbers": true
+    }
+  },
+  "fields": {
+    "total_revenue": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2021Q1": {
+          "value": 1415.64,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-03-31"
+        },
+        "FY2021H1": {
+          "value": 3202.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-06-30"
+        },
+        "FY2021Q3": {
+          "value": 5150.52,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-09-30"
+        },
+        "FY2021": {
+          "value": 7379.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-12-31"
+        },
+        "FY2022Q1": {
+          "value": 1536.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-03-31"
+        },
+        "FY2022H1": {
+          "value": 3503.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-06-30"
+        },
+        "FY2022Q3": {
+          "value": 5632.44,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-09-30"
+        },
+        "FY2022": {
+          "value": 8001.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-12-31"
+        },
+        "FY2023Q1": {
+          "value": 1646.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 3765.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 6054.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 8614.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 1767.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 4096.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 6616.36,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 9357.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 1937.72,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 4507.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 7289.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 10260.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 2108.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 4849.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 7781.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 62
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "parent_net_profit": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2021Q1": {
+          "value": 227.26,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-03-31"
+        },
+        "FY2021H1": {
+          "value": 514.16,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-06-30"
+        },
+        "FY2021Q3": {
+          "value": 826.85,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-09-30"
+        },
+        "FY2021": {
+          "value": 1184.67,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-12-31"
+        },
+        "FY2022Q1": {
+          "value": 251.62,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-03-31"
+        },
+        "FY2022H1": {
+          "value": 573.97,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-06-30"
+        },
+        "FY2022Q3": {
+          "value": 922.62,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-09-30"
+        },
+        "FY2022": {
+          "value": 1310.75,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-12-31"
+        },
+        "FY2023Q1": {
+          "value": 275.1,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 629.03,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 1011.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1439.22,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 301.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 697.77,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 1127.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1593.93,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 336.41,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 782.62,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1265.44,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 1781.38,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 360.87,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 830.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1303.04,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 102
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "operating_cash_flow": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2021Q1": {
+          "value": -141.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-03-31"
+        },
+        "FY2021H1": {
+          "value": 464.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-06-30"
+        },
+        "FY2021Q3": {
+          "value": 891.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-09-30"
+        },
+        "FY2021": {
+          "value": 1645.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2021-12-31"
+        },
+        "FY2022Q1": {
+          "value": -153.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-03-31"
+        },
+        "FY2022H1": {
+          "value": 513.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-06-30"
+        },
+        "FY2022Q3": {
+          "value": 979.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-09-30"
+        },
+        "FY2022": {
+          "value": 1782.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2022-12-31"
+        },
+        "FY2023Q1": {
+          "value": -164.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 553.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 1055.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1922.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": -176.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 612.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 1165.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 2093.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": -193.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 677.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1286.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 2293.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": -210.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 718.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1360.6,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 140
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "operating_revenue": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 1640.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 3750.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 6030.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 8580.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 1760.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 4080.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 6590.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 9320.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 1930.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 4490.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 7260.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 10220.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 2100.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 4830.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 7750.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 63
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "operating_cost": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 995.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 2276.25,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 3660.21,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 5208.06,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 1061.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 2460.24,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 3973.77,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 5619.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 1156.07,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 2689.51,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 4348.74,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 6121.78,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 1249.5,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 2873.85,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 4646.29,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 66
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "sell_expense": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023": {
+          "value": 703.56,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2023fy.txt",
+            "line": 70
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 144.32,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q1.txt",
+            "line": 70
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 334.56,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024h1.txt",
+            "line": 70
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 540.38,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q3.txt",
+            "line": 70
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 764.24,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024fy.txt",
+            "line": 70
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 158.26,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q1.txt",
+            "line": 70
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 368.18,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025h1.txt",
+            "line": 70
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 595.32,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q3.txt",
+            "line": 70
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 838.04,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025fy.txt",
+            "line": 70
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 172.2,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q1.txt",
+            "line": 70
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 396.06,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026h1.txt",
+            "line": 70
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 635.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 70
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "admin_expense": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 95.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 217.5,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 349.74,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 497.64,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 102.08,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 236.64,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 382.22,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 540.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 111.94,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 260.42,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 421.08,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 592.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 121.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 280.14,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 449.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 71
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "rd_expense": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023": {
+          "value": 368.94,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2023fy.txt",
+            "line": 72
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 75.68,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q1.txt",
+            "line": 72
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 175.44,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024h1.txt",
+            "line": 72
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 283.37,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q3.txt",
+            "line": 72
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 400.76,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024fy.txt",
+            "line": 72
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 82.99,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q1.txt",
+            "line": 72
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 193.07,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025h1.txt",
+            "line": 72
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 312.18,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q3.txt",
+            "line": 72
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 439.46,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025fy.txt",
+            "line": 72
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 105.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q1.txt",
+            "line": 72
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 241.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026h1.txt",
+            "line": 72
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 387.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 72
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "finance_expense": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 6.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 15.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 24.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 34.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 7.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 16.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 26.36,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 37.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 7.72,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 17.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 29.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 40.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 8.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 19.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 31.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 73
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "tax_surcharge": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023": {
+          "value": 77.22,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2023fy.txt",
+            "line": 69
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 15.84,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q1.txt",
+            "line": 69
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 36.72,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024h1.txt",
+            "line": 69
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 59.31,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q3.txt",
+            "line": 69
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 83.88,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024fy.txt",
+            "line": 69
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 17.37,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q1.txt",
+            "line": 69
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 40.41,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025h1.txt",
+            "line": 69
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 65.34,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q3.txt",
+            "line": 69
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 91.98,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025fy.txt",
+            "line": 69
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 18.9,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q1.txt",
+            "line": 69
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 43.47,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026h1.txt",
+            "line": 69
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 69.75,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 69
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "operating_profit": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 332.92,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 761.25,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 1224.09,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1741.74,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 364.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 844.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 1364.13,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1929.24,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 407.23,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 947.39,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1531.86,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 2156.42,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 436.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 1004.64,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1576.96,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 88
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "total_profit": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 335.38,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 766.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 1233.14,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1754.61,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 366.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 850.68,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 1374.02,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1943.22,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 410.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 954.13,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1542.75,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 2171.75,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 439.95,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 1011.89,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1588.59,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 95
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "income_tax": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 50.31,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 115.03,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 184.97,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 263.19,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 55.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 127.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 206.1,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 291.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 61.52,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 143.12,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 231.41,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 325.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 65.99,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 151.78,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 238.29,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 96
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "net_profit": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 285.07,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 651.84,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 1048.16,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1491.42,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 311.92,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 723.08,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 1167.91,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1651.74,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 348.61,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 811.01,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1311.34,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 1845.99,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 373.96,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 860.1,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1350.3,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 98
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "minority_interest_income": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 9.98,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 22.81,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 36.69,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 52.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 10.92,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 25.31,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 40.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 57.81,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 12.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 28.39,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 45.9,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 64.61,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 13.09,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 30.1,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 47.26,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 101
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "basic_eps": {
+      "unit": "CNY_ps",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 0.23,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 0.52,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 0.84,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 0.25,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 0.58,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 0.94,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1.33,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 0.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 0.65,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1.05,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 1.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 0.3,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 0.69,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1.09,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 110
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "diluted_eps": {
+      "unit": "CNY_ps",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 0.23,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 0.52,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 0.84,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 1.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 0.25,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 0.58,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 0.94,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 1.33,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 0.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 0.65,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 1.05,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 1.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 0.3,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 0.69,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1.09,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 111
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "investing_cash_flow": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": -88.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": -202.5,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": -325.62,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": -463.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": -95.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": -220.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": -355.86,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": -503.28,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": -104.22,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": -242.46,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": -392.04,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": -551.88,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": -113.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": -260.82,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": -418.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 165
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "financing_cash_flow": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": -30.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": -518.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": -548.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": -578.76,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": -30.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": -563.73,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": -593.73,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": -623.73,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": -30.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": -617.87,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": -647.87,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": -677.87,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": -30.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": -683.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": -713.48,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 185
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "capital_expenditure": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023": {
+          "value": 257.4,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2023fy.txt",
+            "line": 158
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 52.8,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q1.txt",
+            "line": 158
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 122.4,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024h1.txt",
+            "line": 158
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 197.7,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024q3.txt",
+            "line": 158
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 279.6,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2024fy.txt",
+            "line": 158
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 57.9,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q1.txt",
+            "line": 158
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 134.7,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025h1.txt",
+            "line": 158
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 217.8,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q3.txt",
+            "line": 158
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 306.6,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025fy.txt",
+            "line": 158
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 63.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q1.txt",
+            "line": 158
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 144.9,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026h1.txt",
+            "line": 158
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 232.5,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 158
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "cash_from_sales": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 1836.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 4200.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 6753.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 9609.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 1971.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 4569.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 7380.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 10438.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 2161.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 5028.8,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 8131.2,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 11446.4,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 2352.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 5409.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 8680.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 133
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "accounts_receivable": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 1300.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 1210.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 1480.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1390.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 24
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "contract_assets": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 120.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 110.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 140.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 130.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 27
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "inventory": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 1040.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 980.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 1150.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1240.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 32
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "contract_liab": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 290.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 260.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 310.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 340.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 72
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "fixed_assets": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 2780.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 2840.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 2960.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 3120.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 42
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "construction_in_progress": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 390.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025q3.txt",
+            "line": 43
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 420.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2025fy.txt",
+            "line": 43
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 490.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026h1.txt",
+            "line": 43
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 580.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 43
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "total_assets": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 11620.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 11860.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 12430.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 12890.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 58
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "total_liabilities": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 5100.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 5230.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 5510.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 5740.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 78
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "total_equity": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 6520.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 6630.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 6920.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 7150.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 90
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "parent_equity": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 6180.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 6290.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 6570.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 6790.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 91
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "minority_interest_equity": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 340.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 340.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 350.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 360.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 94
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "cash_and_equivalents": {
+      "unit": "CNY_mn",
+      "cumulative": false,
+      "values": {
+        "FY2025Q3": {
+          "value": 3690.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 3850.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026H1": {
+          "value": 4120.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 3960.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 18
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "close": {
+      "unit": "CNY",
+      "cumulative": false,
+      "values": {
+        "FY2026Q3": {
+          "value": 23.87,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_quotes"
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "total_shares": {
+      "unit": "shares_mn",
+      "cumulative": false,
+      "values": {
+        "FY2026Q3": {
+          "value": 1200.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "weighted_avg_shares": {
+      "unit": "shares_mn",
+      "cumulative": true,
+      "values": {
+        "FY2026Q1": {
+          "value": 1193.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 1195.0,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 1196.0,
+          "source": {
+            "tier": "L1",
+            "anchor": "line",
+            "file": "sz000000/2026q3.txt",
+            "line": 112
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    },
+    "interest_expense": {
+      "unit": "CNY_mn",
+      "cumulative": true,
+      "values": {
+        "FY2023Q1": {
+          "value": 9.84,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-03-31"
+        },
+        "FY2023H1": {
+          "value": 22.5,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-06-30"
+        },
+        "FY2023Q3": {
+          "value": 36.18,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-09-30"
+        },
+        "FY2023": {
+          "value": 51.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2023-12-31"
+        },
+        "FY2024Q1": {
+          "value": 10.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-03-31"
+        },
+        "FY2024H1": {
+          "value": 24.48,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-06-30"
+        },
+        "FY2024Q3": {
+          "value": 39.54,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-09-30"
+        },
+        "FY2024": {
+          "value": 55.92,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2024-12-31"
+        },
+        "FY2025Q1": {
+          "value": 11.58,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-03-31"
+        },
+        "FY2025H1": {
+          "value": 26.94,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-06-30"
+        },
+        "FY2025Q3": {
+          "value": 43.56,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-09-30"
+        },
+        "FY2025": {
+          "value": 61.32,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2025-12-31"
+        },
+        "FY2026Q1": {
+          "value": 12.6,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-03-31"
+        },
+        "FY2026H1": {
+          "value": 28.98,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-06-30"
+        },
+        "FY2026Q3": {
+          "value": 46.5,
+          "source": {
+            "tier": "L2",
+            "anchor": "line",
+            "provider": "sample_l2_feed"
+          },
+          "period_end": "2026-09-30"
+        }
+      }
+    }
+  },
+  "issues": []
+}

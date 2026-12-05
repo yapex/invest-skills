@@ -1,0 +1,537 @@
+"""Earnings call transcript & IR minutes provider for CN / HK / US markets."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Any, Optional
+
+from core.config import PipelineConfig, load_config
+from core.http_client import http_get, http_get_bytes
+from core.io_utils import atomic_write_text, sanitize_period_token
+from core.protocol import CallerError, Envelope
+from core.symbols import bare_code, canonical_symbol, default_currency, market_code
+from storage.ir_materials import IrMaterialsStore
+
+_CN_Q: dict[str, str] = {
+    "一": "1",
+    "二": "2",
+    "三": "3",
+    "四": "4",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "4": "4",
+}
+
+_EN_Q: dict[str, str] = {
+    "first": "1",
+    "second": "2",
+    "third": "3",
+    "fourth": "4",
+}
+
+_CNINFO_HEADERS: dict[str, str] = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "Referer": "https://www.cninfo.com.cn/",
+}
+
+_JINA_HEADERS: dict[str, str] = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+}
+
+
+def _default_quarter(today: Optional[datetime.date] = None) -> tuple[int, int]:
+    d = today or datetime.date.today()
+    m = d.month
+    q = ((m - 2) % 12) // 3 + 1
+    y = d.year if m >= 2 else d.year - 1
+    return y, q
+
+
+def _extract_period(text: str, source: str = "") -> Optional[str]:
+    """Parse real reporting period (e.g. 2026Q3 / 2026H1 / 2025FY) from text head and source URL."""
+    head = (text or "")[:3000] + "\n" + (source or "")
+
+    # 1) 2026Q3 / 2026 Q3 / FY2026Q3 / FY2026 Q3 / 2026-Q3
+    m = re.search(r"\b(?:FY)?(20\d{2})\s*[-_/]?\s*Q([1-4])\b", head, re.I)
+    if m:
+        return f"{m.group(1)}Q{m.group(2)}"
+
+    # 2) Q3 2026 / Q3 FY2026 / Q3, 2026 / Q3-2026
+    m = re.search(r"\bQ([1-4])\s*[-_,/]?\s*(?:FY)?(20\d{2})\b", head, re.I)
+    if m:
+        return f"{m.group(2)}Q{m.group(1)}"
+
+    # 3) 3Q26 / 3Q2026
+    m = re.search(r"\b([1-4])Q(20\d{2}|\d{2})\b", head, re.I)
+    if m:
+        yr = m.group(2) if len(m.group(2)) == 4 else f"20{m.group(2)}"
+        return f"{yr}Q{m.group(1)}"
+
+    # 4) First/Second/Third/Fourth Quarter (of) (fiscal) (FY) 2026
+    m = re.search(
+        r"\b(first|second|third|fourth)\s+quarter\s+(?:of\s+)?(?:fiscal\s+)?(?:FY)?(20\d{2})\b",
+        head,
+        re.I,
+    )
+    if m:
+        return f"{m.group(2)}Q{_EN_Q[m.group(1).lower()]}"
+
+    # 5) Chinese quarterly: 2026年第三季度 / 2026年第3季度 / 2026年三季度
+    m = re.search(r"(20\d{2})\s*年\s*第?([一二三四1-4])\s*季", head)
+    if m:
+        return f"{m.group(1)}Q{_CN_Q[m.group(2)]}"
+
+    # 6) Chinese half-year / interim: 2026年半年度 / 2026年中期
+    m = re.search(r"(20\d{2})\s*年\s*(?:半年度|中期)", head)
+    if m:
+        return f"{m.group(1)}H1"
+
+    # 7) 2026H1 / 2026H2 / H1 2026
+    m = re.search(r"\b(20\d{2})\s*[-_/]?\s*H([12])\b", head, re.I)
+    if m:
+        return f"{m.group(1)}H{m.group(2)}"
+    m = re.search(r"\bH([12])\s*[-_/,]?\s*(?:FY)?\s*(20\d{2})\b", head, re.I)
+    if m:
+        return f"{m.group(2)}H{m.group(1)}"
+
+    # 8) Full-year fallback: 2025年度 / FY2025 / Full Year 2025
+    m = re.search(r"(20\d{2})\s*年度", head)
+    if m:
+        return f"{m.group(1)}FY"
+    m = re.search(r"\b(?:FY|Full\s+Year)\s*(20\d{2})\b", head, re.I)
+    if m:
+        return f"{m.group(1)}FY"
+
+    return None
+
+
+def _bad_page(text: str) -> bool:
+    head = (text or "")[:2000]
+    return ("404" in head and "not found" in head.lower()) or "Page not found" in head
+
+
+class TranscriptProvider:
+    """Download and archive earnings call transcripts / CN IR minutes."""
+
+    name = "transcript"
+    limitations = [
+        "A股为巨潮投关/业绩说明会公告 PDF 转文本，非逐字稿",
+        "数字以正式财报为准，电话会仅取管理层原话与前瞻指引",
+    ]
+
+    def __init__(
+        self,
+        config: Optional[PipelineConfig] = None,
+        store: Optional[IrMaterialsStore] = None,
+    ) -> None:
+        self.config = config or load_config()
+        self.store = store or IrMaterialsStore(self.config.ir_root)
+
+    def supports(self, domain: str, symbol: str) -> bool:
+        if domain != "transcript":
+            return False
+        try:
+            return market_code(symbol) in ("cn", "hk", "us")
+        except ValueError:
+            return False
+
+    def _proxy_kwargs(self) -> dict[str, Any]:
+        if self.config.proxy:
+            return {"use_proxy": True, "proxy": self.config.proxy}
+        return {"use_proxy": False, "proxy": None}
+
+    def _jina(self, url: str, timeout: float = 60.0) -> Optional[str]:
+        try:
+            text = http_get(
+                f"https://r.jina.ai/{url}",
+                headers=_JINA_HEADERS,
+                timeout=timeout,
+                **self._proxy_kwargs(),
+            )
+        except Exception:
+            return None
+        return text if text and len(text) > 500 else None
+
+    def _fetch_stockanalysis(
+        self,
+        canon: str,
+        req_period: Optional[str] = None,
+    ) -> Optional[dict[str, str]]:
+        mkt = market_code(canon)
+        bare = bare_code(canon)
+        if mkt == "hk":
+            code4 = str(int(bare)).zfill(4)
+            base = f"https://stockanalysis.com/quote/hkg/{code4}/transcripts/"
+        else:
+            base = f"https://stockanalysis.com/quote/{bare}/transcripts/"
+
+        idx = self._jina(base, timeout=60.0)
+        if not idx or _bad_page(idx):
+            return None
+
+        links = re.findall(
+            r"\((https://stockanalysis\.com/quote/[^)\s]+/transcripts/[^)\s]+)\)",
+            idx,
+        )
+        links = [lnk for lnk in dict.fromkeys(links) if not lnk.rstrip("/").endswith("/transcripts")]
+        if not links:
+            return None
+
+        chosen = links[0]
+        if req_period:
+            for lnk in links:
+                if _extract_period("", lnk) == req_period:
+                    chosen = lnk
+                    break
+
+        body = self._jina(chosen, timeout=60.0)
+        if not body or _bad_page(body):
+            return None
+        return {"content": body, "source": f"stockanalysis.com ({chosen})"}
+
+    def _fetch_yahoo(
+        self,
+        canon: str,
+        *,
+        name: Optional[str] = None,
+        url: Optional[str] = None,
+    ) -> Optional[dict[str, str]]:
+        urls: list[str] = []
+        if url:
+            urls.append(url)
+        else:
+            y, q = _default_quarter()
+            bare = bare_code(canon)
+            ticker = f"{str(int(bare)).zfill(4)}.HK" if market_code(canon) == "hk" else bare
+            query = f"{name or ''} {ticker} Q{q} {y} earnings call transcript yahoo".strip()
+            search_url = f"https://search.yahoo.com/search?p={urllib.parse.quote(query)}"
+            raw_search = self._jina(search_url, timeout=40.0)
+            if raw_search:
+                urls.extend(
+                    re.findall(
+                        r"https://finance\.yahoo\.com/quote/[^)\s\"']+earnings_call[^)\s\"']*\.html",
+                        raw_search,
+                    )
+                )
+
+        for target_url in dict.fromkeys(urls):
+            body = self._jina(target_url, timeout=90.0)
+            min_len = 500 if url else 5000
+            if body and len(body) > min_len and "Sign in" not in body[:500] and not _bad_page(body):
+                src_label = f"direct ({target_url})" if url and "yahoo.com" not in target_url else f"Yahoo Finance ({target_url})"
+                return {"content": body, "source": src_label}
+        return None
+
+    # Search-engine discovery: stockanalysis/Yahoo index pages are JS shells (or 403 behind
+    # Cloudflare), so links to the actual transcript pages come from a plain-HTML search SERP.
+    _SEARCH_TARGET_DOMAINS: tuple[str, ...] = (
+        "fool.com",
+        "stockanalysis.com",
+        "finance.yahoo.com",
+        "seekingalpha.com",
+        "aastocks.com",
+        "zhitongcaijing.com",
+        "gelonghui.com",
+        "hket.com",
+        "xueqiu.com",
+    )
+
+    @staticmethod
+    def _decode_search_links(raw: str) -> list[str]:
+        """Decode DuckDuckGo redirect links (…/l/?uddg=<urlencoded>) into target URLs."""
+        out: list[str] = []
+        for m in re.finditer(r"uddg=([^&\"')\s]+)", raw or ""):
+            try:
+                url = urllib.parse.unquote(m.group(1))
+            except Exception:
+                continue
+            if url.startswith("http") and url not in out:
+                out.append(url)
+        return out
+
+    def _fetch_search(
+        self,
+        canon: str,
+        *,
+        name: Optional[str] = None,
+        req_period: Optional[str] = None,
+    ) -> Optional[dict[str, str]]:
+        """Locate a transcript page through a plain-HTML search result page."""
+        mkt = market_code(canon)
+        bare = bare_code(canon)
+        label = ""
+        if req_period:
+            m = re.match(r"^(20\d{2})Q([1-4])$", req_period.upper())
+            label = f"Q{m.group(2)} {m.group(1)}" if m else req_period
+        queries: list[str] = []
+        if mkt == "us":
+            queries.append(f"{bare} {label} earnings call transcript".strip())
+        else:
+            code4 = str(int(bare)).zfill(4)
+            queries.append(f"{code4}.HK {name or ''} {label} earnings call transcript".strip())
+            queries.append(f"{name or code4} {label} 業績 電話會議 紀要".strip())
+
+        for query in queries:
+            serp = self._jina(
+                f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}",
+                timeout=45.0,
+            )
+            if not serp:
+                continue
+            for url in self._decode_search_links(serp):
+                if not any(dom in url for dom in self._SEARCH_TARGET_DOMAINS):
+                    continue
+                body = self._jina(url, timeout=75.0)
+                if not body or _bad_page(body) or len(body) < 4000:
+                    continue
+                if "Sign in" in body[:400] or "Subscribe to continue" in body[:4000]:
+                    continue
+                return {"content": body, "source": f"搜索命中 ({url})"}
+        return None
+
+    def _fetch_cninfo_ir(
+        self,
+        canon: str,
+        tdir: Path,
+        *,
+        name: Optional[str] = None,
+        req_period: Optional[str] = None,
+    ) -> Optional[dict[str, str]]:
+        code6 = bare_code(canon)
+        queries: list[str] = [
+            f"{code6} 投资者关系",
+            f"{code6} 业绩说明会",
+            f"{code6} 电话会议",
+        ]
+        if name:
+            queries.insert(0, f"{name} 投资者关系")
+
+        tdir.mkdir(parents=True, exist_ok=True)
+
+        for kw in queries:
+            try:
+                raw = http_get(
+                    "https://www.cninfo.com.cn/new/fulltextSearch/full",
+                    params={
+                        "searchkey": kw,
+                        "sdate": "",
+                        "edate": "",
+                        "isfulltext": "false",
+                        "sortName": "nothing",
+                        "sortType": "desc",
+                        "pageNum": 1,
+                        "pageSize": 10,
+                        "type": "shj",
+                    },
+                    headers=_CNINFO_HEADERS,
+                    timeout=30.0,
+                    use_proxy=False,
+                )
+                parsed = json.loads(raw)
+            except Exception:
+                continue
+
+            announcements = parsed.get("announcements") if isinstance(parsed, dict) else None
+            if not isinstance(announcements, list):
+                continue
+
+            # Filter candidates matching this stock code
+            matched_ann: list[dict[str, Any]] = []
+            for ann in announcements:
+                if not isinstance(ann, dict):
+                    continue
+                title = re.sub(r"</?em>", "", str(ann.get("announcementTitle") or "")).strip()
+                sec_code = str(ann.get("secCode") or "").strip()
+                adjunct = str(ann.get("adjunctUrl") or "").strip()
+                if not title or not adjunct:
+                    continue
+                if sec_code != code6 and code6 not in title:
+                    continue
+                if not any(tag in title for tag in ("投资者关系", "业绩说明会", "电话会议", "调研")):
+                    continue
+                matched_ann.append({"title": title, "adjunct": adjunct})
+
+            if req_period:
+                period_first = [a for a in matched_ann if _extract_period(a["title"]) == req_period]
+                if period_first:
+                    matched_ann = period_first + [a for a in matched_ann if a not in period_first]
+
+            for ann in matched_ann:
+                pdf_url = f"https://static.cninfo.com.cn/{ann['adjunct'].lstrip('/')}"
+                pdf_name = Path(ann["adjunct"]).name or f"{code6}_ir.pdf"
+                pdf_path = tdir / pdf_name
+                txt_path = pdf_path.with_suffix(".txt")
+                try:
+                    pdf_bytes = http_get_bytes(
+                        pdf_url,
+                        headers=_CNINFO_HEADERS,
+                        timeout=120.0,
+                        use_proxy=False,
+                    )
+                    if not pdf_bytes or not pdf_bytes.startswith(b"%PDF"):
+                        continue
+                    pdf_path.write_bytes(pdf_bytes)
+                    self.store.pdf_to_txt(pdf_path, txt_path, min_pages=1, min_chars=50)
+                    content = txt_path.read_text(encoding="utf-8")
+                    return {
+                        "content": content,
+                        "source": f"巨潮公告 {ann['title']} ({pdf_url})",
+                        "pdf_path": str(pdf_path),
+                    }
+                except Exception:
+                    pdf_path.unlink(missing_ok=True)
+                    txt_path.unlink(missing_ok=True)
+                    continue
+        return None
+
+    def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+        if domain != "transcript":
+            raise CallerError(f"TranscriptProvider only supports domain='transcript', got {domain!r}")
+
+        canon = canonical_symbol(symbol)
+        mkt = market_code(canon)
+        if mkt not in ("cn", "hk", "us"):
+            raise CallerError(f"TranscriptProvider does not support market {mkt!r} ({canon})")
+
+        name = str(params.get("name")).strip() if params.get("name") else None
+        raw_period = params.get("period")
+        req_period: Optional[str] = None
+        if raw_period is not None and str(raw_period).strip():
+            try:
+                req_period = sanitize_period_token(str(raw_period).strip().upper())
+            except ValueError as exc:
+                raise CallerError(f"Invalid transcript period: {raw_period!r}") from exc
+        transcript_url = str(params.get("transcript_url")).strip() if params.get("transcript_url") else None
+        force = bool(params.get("force", False)) or (params.get("use_cache", True) is False)
+
+        tdir = self.store.transcript_dir(canon)
+        tdir.mkdir(parents=True, exist_ok=True)
+        existing = sorted(tdir.glob("*_transcript.md"))
+
+        # 0) Local archive check: never short-circuit when transcript_url or force/no-cache;
+        # when period is explicitly requested, only return an exact period match.
+        if existing and not transcript_url and not force:
+            if req_period:
+                matched = [p for p in existing if p.name.upper().startswith(f"{req_period}_")]
+                if matched:
+                    return Envelope(
+                        domain="transcript",
+                        symbol=canon,
+                        provider=self.name,
+                        data={
+                            "kind": "file",
+                            "path": str(matched[-1]),
+                            "files": [str(p) for p in existing],
+                            "period": req_period,
+                            "source": "本地存档",
+                        },
+                        ccy=default_currency(canon),
+                        notes=[f"命中本地存档 {req_period}，重取可传 use_cache=False"],
+                    )
+            else:
+                latest = existing[-1]
+                latest_tag = latest.name[: -len("_transcript.md")]
+                return Envelope(
+                    domain="transcript",
+                    symbol=canon,
+                    provider=self.name,
+                    data={
+                        "kind": "file",
+                        "path": str(latest),
+                        "files": [str(p) for p in existing],
+                        "period": latest_tag,
+                        "source": "本地存档",
+                    },
+                    ccy=default_currency(canon),
+                    notes=[f"命中本地存档 ({latest_tag})，指定新季请传 period 或 use_cache=False"],
+                )
+
+        # 1) Online retrieval
+        tried: list[str] = []
+        result: Optional[dict[str, str]] = None
+
+        if transcript_url:
+            host = urllib.parse.urlparse(transcript_url).netloc or transcript_url
+            tried.append(host)
+            result = self._fetch_yahoo(canon, name=name, url=transcript_url)
+
+        if result is None and mkt in ("hk", "us"):
+            tried.append("stockanalysis.com")
+            result = self._fetch_stockanalysis(canon, req_period=req_period)
+            if result is None:
+                tried.append("搜索直连(DDG)")
+                result = self._fetch_search(canon, name=name, req_period=req_period)
+            if result is None:
+                tried.append("Yahoo Finance")
+                result = self._fetch_yahoo(canon, name=name)
+
+        if result is None and mkt == "cn":
+            tried.append("巨潮投关公告")
+            result = self._fetch_cninfo_ir(canon, tdir, name=name, req_period=req_period)
+
+        # 2) Persist & return
+        if result is not None:
+            detected = _extract_period(result["content"], result.get("source", ""))
+            notes: list[str] = [f"已在线获取并存档至 {tdir}"]
+            if detected:
+                tag = detected
+                if req_period and detected != req_period:
+                    notes.append(
+                        f"告警：抓取内容期号 ({detected}) 与请求期 ({req_period}) 不一致，已按正文实际期号落盘"
+                    )
+            elif req_period:
+                tag = req_period
+                notes.append(f"正文未识别到期号，暂按请求期 {req_period} 命名，请人工核对正文首段")
+            else:
+                y, q = _default_quarter()
+                tag = f"{y}Q{q}"
+                notes.append(f"告警：正文未识别到期号，暂按当前日期推断 {tag}，引用前务必核对正文首句")
+
+            try:
+                safe_tag = sanitize_period_token(tag)
+            except ValueError as exc:
+                raise CallerError(f"Invalid transcript period tag: {tag!r}") from exc
+            today_str = datetime.date.today().isoformat()
+            out_path = tdir / f"{safe_tag}_transcript.md"
+            header = f"# {canon} {safe_tag} transcript\n来源: {result['source']}\n拉取: {today_str}\n\n"
+            atomic_write_text(out_path, header + result["content"])
+            tag = safe_tag
+
+            data: dict[str, Any] = {
+                "kind": "file",
+                "path": str(out_path),
+                "period": tag,
+                "source": result["source"],
+            }
+            if result.get("pdf_path"):
+                data["pdf_path"] = result["pdf_path"]
+
+            return Envelope(
+                domain="transcript",
+                symbol=canon,
+                provider=self.name,
+                data=data,
+                as_of=today_str,
+                ccy=default_currency(canon),
+                notes=notes,
+            )
+
+        # 3) All sources exhausted: explicit report & manual retrieval guide
+        return Envelope(
+            domain="transcript",
+            symbol=canon,
+            provider=self.name,
+            data={"kind": "none", "files": [], "period": None},
+            ccy=default_currency(canon),
+            notes=[
+                f"已试源均无结果：{', '.join(tried) if tried else '无可用源'}。",
+                "人工检索指引：A股请搜索「公司名 业绩说明会纪要 / 投资者关系活动记录表」；"
+                "港股/美股请检索 Yahoo Finance Earnings Calls 或 Seeking Alpha / Motley Fool，"
+                f"取得后存至 {tdir}/{{YYYYQN}}_transcript.md 即可被本域自动命中。",
+            ],
+        )

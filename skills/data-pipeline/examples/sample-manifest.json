@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0",
+  "symbol": "00700.HK",
+  "period": "FY2025",
+  "as_of": "2026-03-31",
+  "events": {
+    "provider": "westock",
+    "as_of": "2026-03-31",
+    "notices": [
+      {
+        "date": "2026-03-19",
+        "title": "截至二零二五年十二月三十一日止年度全年业绩公告"
+      },
+      {
+        "date": "2026-03-25",
+        "title": "翌日披露报表 — 股份购回"
+      }
+    ],
+    "risks": []
+  },
+  "ir_materials": {
+    "company_dir_name": "00700",
+    "filings": [
+      "00700/2025_annual.pdf",
+      "00700/2025_annual.txt"
+    ],
+    "transcripts": [
+      "00700/transcripts/2025Q4_earnings_call.txt"
+    ]
+  },
+  "fx": {
+    "symbol": "fxHKDCNY",
+    "provider": "fx_direct",
+    "as_of": "2026-03-31",
+    "ccy": "CNY",
+    "data": {
+      "pair": "HKDCNY",
+      "rate": 0.9285,
+      "source": "chinamoney_ccpr"
+    }
+  },
+  "invest_db": {
+    "disclosures": [
+      "2025-FY-annual-summary.json"
+    ],
+    "quotes": [
+      "2026-03-31.json"
+    ],
+    "snapshots": [
+      "2026-03-31.json"
+    ],
+    "bundles": [
+      "FY2025.json",
+      "FY2025_manifest.json"
+    ]
+  },
+  "fallback_notes": [
+    "capital_expenditure[FY2025] backfilled from L1 filing 00700/2025_annual.txt (ppe + intangible)"
+  ],
+  "validation": {
+    "passed": true,
+    "targets": [
+      "earnings-teardown",
+      "risk-scan",
+      "3r-framework"
+    ],
+    "errors": 0,
+    "warnings": 0,
+    "gaps": 0
+  }
+}

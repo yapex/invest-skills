@@ -1,0 +1,1051 @@
+{
+ "version": "1.0",
+ "source_keys": {
+  "quote": {"type": "string", "min_len": 6, "note": "该行原文片段，用于 line+quote 双匹配；check_sources.py 在 line ±2 行内按 NFKC+去空白+大小写不敏感比对（契约 §4 溯源锚）"},
+  "column": {"enum": ["cur", "prev", "na"], "note": "同一行多列时指明本期/上期；单列报表写 na。check_sources 只作提示（COLUMN_UNSURE），不判错"},
+  "render_of": {"type": "string", "note": "file 是渲染/转换本时必填，写原件路径；原件与渲染本的行号不通用"}
+ },
+ "fields": {
+  "total_revenue": {
+   "zh": "营业总收入",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalOperatingRevenue"
+   ],
+   "note": "A 股含财务子公司利息收入等，系统性高于年报「营业收入」；精确比对用 operating_revenue（年报口径）"
+  },
+  "operating_revenue": {
+   "zh": "营业收入",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OperatingRevenue",
+    "OperatingIncome",
+    "Revenue",
+    "主营业务收入"
+   ],
+   "note": "A股口径=营业收入；营业总收入另列（见坑点 1）"
+  },
+  "operating_cost": {
+   "zh": "营业成本",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OperatingCost",
+    "OperExpenses",
+    "Cost of revenue"
+   ]
+  },
+  "gross_profit": {
+   "zh": "毛利",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "GrossProfit"
+   ],
+   "note": "港股/美股直接披露；A股=营业收入−营业成本"
+  },
+  "sell_expense": {
+   "zh": "销售费用",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OperatingExpense",
+    "SalesExpense",
+    "SellingDistributionExpenses"
+   ],
+   "note": "A 股结构化源常缺此值→回原文利润表；美股用 sga_expense 替代（原文只列合并 SG&A），两者不得同时填"
+  },
+  "admin_expense": {
+   "zh": "管理费用",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalAdminExpense",
+    "AdministrationExpense",
+    "administrative_expenses"
+   ],
+   "note": "港股叫行政开支；美股用 sga_expense 替代（原文只列合并 SG&A），两者不得同时填"
+  },
+  "sga_expense": {
+   "zh": "销售及管理费用合计",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "SellingGeneralAndAdministrativeExpense"
+   ],
+   "note": "美股利润表只列合并的 SG&A，不拆销售/管理；拆分会双扣。A 股/港股不使用本字段"
+  },
+  "rd_expense": {
+   "zh": "研发费用",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "RAndD",
+    "Research and development expense"
+   ],
+   "note": "A 股结构化源常缺此值→回原文利润表"
+  },
+  "finance_expense": {
+   "zh": "财务费用",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "FinancialExpense",
+    "FinancialCost",
+    "finance_cost"
+   ],
+   "note": "港股叫融资成本；为负=净收益"
+  },
+  "tax_surcharge": {
+   "zh": "税金及附加",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TaxSurcharge",
+    "Taxes and surcharges"
+   ],
+   "note": "A 股结构化源常缺此科目→回原文利润表"
+  },
+  "other_income": {
+   "zh": "其他收益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OtherIncome"
+   ]
+  },
+  "investment_income": {
+   "zh": "投资收益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "InvestmentIncome"
+   ]
+  },
+  "fair_value_change": {
+   "zh": "公允价值变动损益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "FairValueChange"
+   ]
+  },
+  "asset_impairment_loss": {
+   "zh": "资产减值损失",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "AssetImpairmentLoss"
+   ]
+  },
+  "goodwill_impairment": {
+   "zh": "商誉减值",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "GoodwillImpairment"
+   ],
+   "note": "A股含在资产减值损失内；港股单列"
+  },
+  "credit_impairment_loss": {
+   "zh": "信用减值损失",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "CreditImpairmentLoss"
+   ]
+  },
+  "non_operating_income": {
+   "zh": "营业外收入",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NonOperatingIncome"
+   ]
+  },
+  "non_operating_expense": {
+   "zh": "营业外支出",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NonOperatingExpense"
+   ]
+  },
+  "operating_profit": {
+   "zh": "营业利润",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OperatingProfit"
+   ],
+   "note": "A股=营业总收入−成本费用±其他收益等；美股 EBIT 近似"
+  },
+  "total_profit": {
+   "zh": "利润总额",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalProfit",
+    "ProfitBeforeTax",
+    "profit_before_tax"
+   ],
+   "note": "=营业利润+营业外收支；港股叫除税前溢利"
+  },
+  "income_tax": {
+   "zh": "所得税费用",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "IncomeTaxExpense"
+   ]
+  },
+  "net_profit": {
+   "zh": "净利润（含少数股东损益）",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "EarningAfterTax",
+    "NetIncome",
+    "NP"
+   ],
+   "note": "=归母净利润+少数股东损益；勿与归母混；港股叫除税后溢利"
+  },
+  "parent_net_profit": {
+   "zh": "归属于母公司股东的净利润",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NPParentCompanyOwners",
+    "ProfitToShareholders",
+    "ProfitAttributableToOwners"
+   ],
+   "note": "=归母口径；net_profit − parent_net_profit = 少数股东损益"
+  },
+  "minority_interest_income": {
+   "zh": "少数股东损益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "ProfitToMinority",
+    "NonControllingInterests"
+   ],
+   "note": "A 股结构化源常缺此科目→回原文「按所有权归属分类」段，或 net_profit − parent_net_profit 倒算"
+  },
+  "deduct_profit": {
+   "zh": "扣非净利润",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NPDeductNonRecurringPL",
+    "AdjustedNetProfit"
+   ],
+   "note": "A 股特有；某些结构化源把它放在资产负债表而非利润表里，只扫利润表会空手"
+  },
+  "basic_eps": {
+   "zh": "基本每股收益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "BasicEPS"
+   ],
+   "note": "单位 <CCY>_ps；归母口径"
+  },
+  "diluted_eps": {
+   "zh": "稀释每股收益",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "DilutedEPS"
+   ],
+   "note": "单位 <CCY>_ps"
+  },
+  "weighted_avg_shares": {
+   "zh": "加权平均股数（基本）",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "WeightedAverageShares",
+    "BasicWeightedAverageShares"
+   ],
+   "note": "EPS 分母口径；只用于每股指标勾稽（净利÷EPS≈股数），不得用于市值/每股净资产。与 total_shares 语义不同，禁混填"
+  },
+  "depreciation_amortization": {
+   "zh": "折旧及摊销",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "DepreciationAndAmortization",
+    "D&A"
+   ],
+   "note": "通常在附注/现金流量表附注"
+  },
+  "interest_expense": {
+   "zh": "利息支出",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "InterestExpense"
+   ]
+  },
+  "interest_income": {
+   "zh": "利息收入",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "InterestIncome"
+   ]
+  },
+  "total_assets": {
+   "zh": "资产总计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalAssets"
+   ]
+  },
+  "total_liabilities": {
+   "zh": "负债合计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalLiability",
+    "TotalLiabilities"
+   ]
+  },
+  "total_equity": {
+   "zh": "所有者权益合计（含少数股东权益）",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalShareholderEquity",
+    "TotalEquity",
+    "TotalOwnersEquity"
+   ]
+  },
+  "parent_equity": {
+   "zh": "归属于母公司所有者权益",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "SEWithoutMI",
+    "SeWithoutMinority",
+    "EquityAttributableToOwners"
+   ],
+   "note": "ROE 的分母；少数股东权益 = total_equity − parent_equity"
+  },
+  "minority_interest_equity": {
+   "zh": "少数股东权益",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "MinorityInterest",
+    "MinorityInterestEquity"
+   ],
+   "note": "注意不是少数股东损益（那是 income 项）"
+  },
+  "current_assets": {
+   "zh": "流动资产合计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalCurrentAssets"
+   ]
+  },
+  "non_current_assets": {
+   "zh": "非流动资产合计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalNonCurrentAssets"
+   ]
+  },
+  "current_liabilities": {
+   "zh": "流动负债合计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalCurrentLiability"
+   ]
+  },
+  "non_current_liabilities": {
+   "zh": "非流动负债合计",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalNonCurrentLiabilities"
+   ]
+  },
+  "non_current_liabilities_due_1y": {
+   "zh": "一年内到期的非流动负债",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NonCurrentLiabilityDue1y"
+   ]
+  },
+  "cash_and_equivalents": {
+   "zh": "货币资金 / 期末现金",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "CashEquivalents",
+    "Cash",
+    "cash_end"
+   ],
+   "note": "港股现金流量表期末现金≈货币资金（受限资金另看附注）"
+  },
+  "inventory": {
+   "zh": "存货",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "Inventories"
+   ]
+  },
+  "accounts_receivable": {
+   "zh": "应收账款（含应收票据）",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "BillAccReceivable",
+    "TotalAccountReceivable",
+    "AccountsReceivable"
+   ],
+   "note": "部分结构化源给的是应收票据及应收账款合计，取数时确认是否含票据"
+  },
+  "notes_receivable": {
+   "zh": "应收票据",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NotesReceivable"
+   ],
+   "note": "A 股资产负债表单列项；港美股无此科目，缺则在 issues 点名，公式里按 0 处理并标注"
+  },
+  "prepayment": {
+   "zh": "预付款项",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "AdvancePayment"
+   ]
+  },
+  "other_receivables": {
+   "zh": "其他应收款",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OtherReceivablesED"
+   ],
+   "note": "关联方占用资金的常见藏身处"
+  },
+  "other_current_assets": {
+   "zh": "其他流动资产",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "OtherCurrentAssets"
+   ],
+   "note": "边缘科目扫描用（资产扩张归因）：理财/结构化存款常落在此，占比跳变须回附注"
+  },
+  "contract_assets": {
+   "zh": "合同资产",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "ContractAssets"
+   ]
+  },
+  "adv_receipts": {
+   "zh": "预收款项",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "AdvanceReceipts"
+   ]
+  },
+  "contract_liab": {
+   "zh": "合同负债",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "ContractLiability"
+   ]
+  },
+  "deferred_revenue": {
+   "zh": "递延收入",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "DeferredRevenue",
+    "DeferredIncome"
+   ],
+   "basis_enum": [
+    "current",
+    "total"
+   ],
+   "note": "港股 / IFRS 口径的客户预收类递延收入，收现比近似法用；A 股无此单列项，用 contract_liab + adv_receipts 合计替代；勿与「递延收益」（政府补助）混淆。**口径必须用 basis 声明**：`current`=资产负债表流动项（如苹果 9,538），`total`=附注流动+非流动合计（如苹果 14.9B）——一个包里只能选一个口径，且所有期间一致；未声明 basis 校验 WARN"
+  },
+  "accounts_payable": {
+   "zh": "应付账款（含应付票据）",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NotAccountsPayable",
+    "AccountsPayable"
+   ],
+   "note": "部分结构化源给的是应付票据及应付账款合计"
+  },
+  "notes_payable": {
+   "zh": "应付票据",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NotesPayable"
+   ],
+   "note": "A 股单列项；部分结构化源把它并进 accounts_payable 合计，取数时确认不重复计"
+  },
+  "fixed_assets": {
+   "zh": "固定资产",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TotalFixedAsset",
+    "FixedAssets"
+   ]
+  },
+  "construction_in_progress": {
+   "zh": "在建工程",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TConstruInProcess",
+    "ConstruInProcess"
+   ],
+   "note": "A 股结构化源常缺此值→回原文资产负债表"
+  },
+  "intangible_assets": {
+   "zh": "无形资产",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "IntangibleAssets"
+   ]
+  },
+  "long_term_deferred_expenses": {
+   "zh": "长期待摊费用",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "LongTermDeferredExpenses"
+   ],
+   "note": "A 股单列项；占总资产比异常（单字段极值排查 P1）须查构成"
+  },
+  "goodwill": {
+   "zh": "商誉",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "Goodwill",
+    "GoodWill"
+   ],
+   "note": "无商誉写 0.0 不写 null"
+  },
+  "long_term_investment": {
+   "zh": "长期股权投资",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "LongTermInvestment",
+    "InvestmentInAssociates",
+    "InvestmentInJointVentures"
+   ],
+   "note": "含联营/合营；港股联营+合营权益对应此项"
+  },
+  "short_term_debt": {
+   "zh": "短期借款",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "ShortTermDebt",
+    "ShortTermBorrowings"
+   ]
+  },
+  "long_term_debt": {
+   "zh": "长期借款",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "LongTermDebt",
+    "LongTermLoan"
+   ]
+  },
+  "bond_payable": {
+   "zh": "应付债券",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "BondPayable"
+   ]
+  },
+  "interest_bearing_debt": {
+   "zh": "带息债务",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "InterestBearDebt"
+   ]
+  },
+  "share_capital": {
+   "zh": "股本 / 实收资本",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "ShareCapital",
+    "PaidInCapital"
+   ]
+  },
+  "capital_reserve": {
+   "zh": "资本公积 / 股本溢价",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "CapitalReserveFund",
+    "SharePremium"
+   ]
+  },
+  "retained_earnings": {
+   "zh": "留存收益 / 保留溢利",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "RetainedProfit",
+    "RetainedEarnings"
+   ],
+   "note": "A股=盈余公积+未分配利润"
+  },
+  "accounts_receivable_related_party": {
+   "zh": "应收关联方款项",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "AccountsReceivableRelatedParty"
+   ]
+  },
+  "accounts_payable_related_party": {
+   "zh": "应付关联方款项",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "AccountsPayableRelatedParty"
+   ]
+  },
+  "operating_cash_flow": {
+   "zh": "经营活动现金流量净额",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NetOperateCashFlow",
+    "CFO",
+    "OperatingCashFlow"
+   ]
+  },
+  "investing_cash_flow": {
+   "zh": "投资活动现金流量净额",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NetInvestCashFlow",
+    "CFI"
+   ]
+  },
+  "financing_cash_flow": {
+   "zh": "筹资活动现金流量净额",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NetFinanceCashFlow",
+    "CFF"
+   ]
+  },
+  "capital_expenditure": {
+   "zh": "购建固定资产、无形资产和其他长期资产支付的现金",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "Purcapitalassents",
+    "capital_expenditure_intangible",
+    "Purchases of property and equipment"
+   ],
+   "note": "现金付款口径，三市场映射：A 股=现金流量表「购建固定资产、无形资产和其他长期资产支付的现金」；美股='Purchases of property and equipment'；港股=年报/H1 现金流量表 CFI『購置物業、設備及器材』+『購置無形資產』两行合计（结构化层常只给前者，低约 22%），季报主表无此行 → 用 capital_expenditure_accrual 或登记缺口。A 股结构化源常只给三个净额→回原文；取不到写 null 禁写 0"
+  },
+  "capital_expenditure_accrual": {
+   "zh": "资本开支（投入/计提口径）",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "CapitalExpenditureAccrual"
+   ],
+   "note": "港股 MD&A『資本開支』这类投入/计提口径，与现金付款口径同期可差 20%+（腾讯 2026Q3：计提 814.33 亿 vs 付款 651 亿）。禁止与 capital_expenditure 混填同一字段；FCF 一律用现金口径，缺时用本字段须在报告标『(计提口径)』"
+  },
+  "cash_from_sales": {
+   "zh": "销售商品、提供劳务收到的现金",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "GoodsSaleServiceRenderCash"
+   ],
+   "note": "港股 CashReceiptsfope 是收现比（比率）不是金额，禁映射到此"
+  },
+  "dividends_paid": {
+   "zh": "分配股利、利润或偿付利息支付的现金",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "DividendsPaid",
+    "DiviProfDistCash",
+    "CashDiviPaid"
+   ],
+   "note": "A 股这一行含偿付利息；港股 DividendsPaid 纯股息——生产者须在 note 标明口径"
+  },
+  "buyback_paid": {
+   "zh": "回购支付的现金",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "RepurchaseOfCommonStock",
+    "ShareRepurchase"
+   ]
+  },
+  "taxes_paid": {
+   "zh": "已付税项",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TaxesPaid"
+   ]
+  },
+  "interest_paid": {
+   "zh": "已付利息",
+   "statement": "cashflow",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "InterestPaid"
+   ],
+   "note": "港股分经营/融资两行列示，此处合并；A股在“分配股利、利润或偿付利息”附注内"
+  },
+  "close": {
+   "zh": "收盘价",
+   "statement": "market",
+   "tiers": [
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "Close"
+   ],
+   "note": "as_of 当日收盘；禁用记忆旧价；行情不是财报数据，来源 tier 可到 L3；币种取 meta.quote_currency（缺省同 meta.currency），港股中资公司为 HKD"
+  },
+  "market_cap": {
+   "zh": "总市值",
+   "statement": "market",
+   "tiers": [
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "MarketCap",
+    "hk_market_cap"
+   ],
+   "note": "港股为港元计；币种取 meta.quote_currency（缺省同 meta.currency），港股中资公司为 HKD"
+  },
+  "circ_market_cap": {
+   "zh": "流通市值",
+   "statement": "market",
+   "tiers": [
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "CircMarketCap"
+   ],
+   "note": "币种取 meta.quote_currency（缺省同 meta.currency），港股中资公司为 HKD"
+  },
+  "total_shares": {
+   "zh": "总股本",
+   "statement": "market",
+   "tiers": [
+    "L1",
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "TotalShares"
+   ],
+   "note": "**期末已发行股本，剔除库存股**。A 股取资产负债表股本/交易所披露，港股取月报表或公告封面，美股取 10-K/10-Q 封面页。**不得用加权平均**（那是 weighted_avg_shares）。单位 shares / shares_mn"
+  },
+  "circ_shares": {
+   "zh": "流通股本",
+   "statement": "market",
+   "tiers": [
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "CircShares"
+   ]
+  },
+  "dividend_per_share": {
+   "zh": "每股股息（TTM）",
+   "statement": "market",
+   "tiers": [
+    "L2",
+    "L3"
+   ],
+   "aliases": [
+    "DPS",
+    "hk_dividend_per_share"
+   ],
+   "note": "单位 <CCY>_ps；币种取 meta.quote_currency（缺省同 meta.currency），港股中资公司为 HKD"
+  }
+ }
+}

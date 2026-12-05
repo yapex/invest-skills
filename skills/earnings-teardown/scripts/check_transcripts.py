@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""电话会转写覆盖清单：扫 transcripts/{公司}/ 下 *_transcript*.md，列期间/层级/字符数/Q&A。
+
+用法：
+    python3 check_transcripts.py                       # 全量清单，退出码恒 0
+    python3 check_transcripts.py --company 00700        # 单家公司（接受 hk00700 / 00700）
+    python3 check_transcripts.py --json                 # 机读格式
+    python3 check_transcripts.py --company 00700 --require 2025Q2,2025Q3,2025Q4
+                                                            # 缺期 → stderr 报缺失期 + 退出码 1
+    python3 check_transcripts.py --transcripts-dir <转写根>
+
+转写根目录不写死：`--transcripts-dir` 优先，缺省依次读环境变量 `TRANSCRIPTS_DIR`、`IR_MATERIALS`
+（本地与云端同一开关；`IR_MATERIALS` 命中嵌套布局 `<root>/<company>/transcripts/`）；两者都没给 → 报错退出（exit 2）。
+
+统计口径：
+- 目录布局：<root>/<company>/*.md 与 ir-materials 嵌套 <root>/<company>/transcripts/*.md 都支持；
+  --transcripts-dir 也可直接指到 <company> 或 <company>/transcripts。只扫 *_transcript*.md。
+- 字符数 = len(读入全文)，不是字节数。
+- 期间从文件名解析 YYYYQn / YYYYHn / YYYYFY（大小写均可），输出统一大写；解析不出的文件进「格式不合规」区。
+- 头部字段取标题行之后、到首个空行为止的前 6 行（≤6），检查 来源 / URL / 拉取日 / 层级 四项；
+  缺「层级」标 L?，缺任一项进「头部不合规」区。
+
+--require 语义：给了 --company 就只查那家公司；不给则对每个公司目录分别查（缺哪家报哪家）。
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+# 以脚本方式直接运行与被 pytest 导入都要能找到同目录的 _transcript_util
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+# 兼容旧调用方：这些名字原先定义在本模块，现统一由 _transcript_util 提供并在此 re-export
+from _transcript_util import (  # noqa: E402,F401
+    HEADER_FIELDS,
+    HEADER_MAX_LINES,
+    LEVEL_RE,
+    header_block,
+    norm_period,
+    parse_header,
+)
+
+DEFAULT_DIR_ENV = "TRANSCRIPTS_DIR"   # 转写根目录的配置开关（本地 / 云端同一口径）
+IR_MATERIALS_ENV = "IR_MATERIALS"     # 备用开关：原料归档根（支持 <root>/<company>/transcripts/ 嵌套布局）
+TRANSCRIPTS_SUBDIR = "transcripts"  # ir-materials 嵌套布局：<root>/<company>/transcripts/*.md
+QA_RE = re.compile(r"Q&A|Question|问答", re.I)
+
+
+def default_transcripts_dir():
+    """转写根目录默认值：TRANSCRIPTS_DIR > IR_MATERIALS；都未配置返回 None（由调用方报错）。"""
+    for var in (DEFAULT_DIR_ENV, IR_MATERIALS_ENV):
+        raw = os.environ.get(var)
+        if raw:
+            return Path(raw).expanduser()
+    return None
+
+
+def _company_name(d):
+    """公司名：目录叫 transcripts 时取上层（--transcripts-dir 指到 <company>/transcripts 也认）。"""
+    return d.parent.name if d.name == TRANSCRIPTS_SUBDIR else d.name
+
+
+def _has_transcripts(d):
+    return d.is_dir() and any(d.glob("*_transcript*.md"))
+
+
+def company_dirs(root):
+    """返回 [(公司名, 转写目录)]。
+
+    兼容三种布局：① 扁平 <root>/<company>/*.md；② ir-materials 嵌套 <root>/<company>/transcripts/*.md；
+    ③ root 自身就是公司目录（直接含 *_transcript*.md，或含 transcripts/ 子目录）。只认 *.md 转写文件。
+    """
+    if not root.is_dir():
+        return []
+    sub = root / TRANSCRIPTS_SUBDIR
+    if _has_transcripts(sub):
+        return [(_company_name(root), sub)]
+    if _has_transcripts(root):
+        return [(_company_name(root), root)]
+    units = []
+    for p in sorted(root.iterdir()):
+        if not p.is_dir() or p.name.startswith("."):
+            continue
+        psub = p / TRANSCRIPTS_SUBDIR
+        if _has_transcripts(psub):
+            units.append((p.name, psub))
+        elif _has_transcripts(p):
+            units.append((p.name, p))
+    return units
+
+
+def resolve_companies(root, company):
+    """过滤公司（接受 hk00700 / 00700），返回 [(公司名, 转写目录)]。"""
+    units = company_dirs(root)
+    if not company:
+        return units
+    key = company.strip()
+    return [(n, d) for n, d in units if n == key or n.endswith(key) or key in n]
+
+
+def scan(root, company=None):
+    """返回 (rows, noncompliant, incomplete)。"""
+    rows, noncompliant, incomplete = [], [], []
+    for name, cdir in resolve_companies(root, company):
+        for f in sorted(cdir.glob("*_transcript*.md")):
+            try:
+                text = f.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                noncompliant.append({"company": name, "file": f.name, "reason": f"读取失败：{exc}"})
+                continue
+            period = norm_period(f.name)
+            level, missing = parse_header(text)
+            qa = bool(QA_RE.search(text))
+            chars = len(text)
+            if period is None:
+                noncompliant.append({"company": name, "file": f.name,
+                                     "reason": "文件名解析不出 YYYYQn 期间", "chars": chars, "level": level})
+            else:
+                rows.append({"company": name, "period": period, "file": f.name,
+                             "path": str(f), "level": level, "chars": chars, "has_qa": qa,
+                             "missing_fields": missing})
+            if missing:
+                incomplete.append({"company": name, "file": f.name, "period": period,
+                                   "missing": missing})
+    rows.sort(key=lambda r: (r["company"], r["period"], r["file"]))
+    return rows, noncompliant, incomplete
+
+
+def check_require(rows, companies, required):
+    """返回 {(company, period)} 缺失集合；不给 company 时对每个目录分别查。"""
+    have = {(r["company"], r["period"]) for r in rows}
+    missing = set()
+    targets = [name for name, _ in companies] or sorted({r["company"] for r in rows})
+    for comp in targets:
+        for p in required:
+            if (comp, p) not in have:
+                missing.add((comp, p))
+    return missing
+
+
+def main():
+    ap = argparse.ArgumentParser(description="电话会转写覆盖清单（期间/层级/字符数/Q&A）")
+    ap.add_argument("--transcripts-dir", default=None,
+                    help=f"转写根目录（缺省读环境变量 {DEFAULT_DIR_ENV}，再退 {IR_MATERIALS_ENV}）")
+    ap.add_argument("--company", help="只查一家公司（接受 hk00700 / 00700）")
+    ap.add_argument("--json", action="store_true", help="输出机读 JSON")
+    ap.add_argument("--require", help="逗号分隔的期间，如 2025Q2,2025Q3；缺 → 退出码 1")
+    a = ap.parse_args()
+
+    if a.transcripts_dir is None:
+        default_dir = default_transcripts_dir()
+        if default_dir is None:
+            ap.error(f"缺转写根目录：传 --transcripts-dir 或设环境变量 {DEFAULT_DIR_ENV} / {IR_MATERIALS_ENV}"
+                     "（本地与云端同一开关）")
+        a.transcripts_dir = str(default_dir)
+
+    root = Path(a.transcripts_dir).expanduser()
+    if not root.is_dir():
+        print(f"错误：转写根目录不存在：{root}", file=sys.stderr)
+        sys.exit(2)
+
+    required = []
+    if a.require:
+        for item in [x.strip() for x in a.require.split(",") if x.strip()]:
+            p = norm_period(item)
+            if p is None:
+                print(f"错误：--require 期间格式不合规：{item}（要 YYYYQn / YYYYHn / YYYYFY，如 2025Q2、2026H1、2025FY）", file=sys.stderr)
+                sys.exit(2)
+            required.append(p)
+
+    companies = resolve_companies(root, a.company)
+    if a.company and not companies:
+        print(f"错误：--company {a.company} 在 {root} 下找不到对应目录", file=sys.stderr)
+        sys.exit(2)
+
+    rows, noncompliant, incomplete = scan(root, a.company)
+    missing = check_require(rows, companies, required) if required else set()
+
+    if a.json:
+        print(json.dumps({
+            "transcripts_dir": str(root),
+            "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "company_filter": a.company,
+            "rows": rows,
+            "noncompliant": noncompliant,
+            "incomplete_headers": incomplete,
+            "require": required,
+            "missing": [{"company": c, "period": p} for c, p in sorted(missing)],
+            "exit": 1 if missing else 0,
+        }, ensure_ascii=False, indent=2))
+    else:
+        print(f"# 电话会转写覆盖清单  root={root}  " + (f"company={a.company}  " if a.company else "company=ALL"))
+        print("公司代码 | 期间 | 文件名 | 层级 | 字符数 | Q&A")
+        print("---|---|---|---|---|---")
+        for r in rows:
+            print(f"{r['company']} | {r['period']} | {r['file']} | {r['level']} | {r['chars']} | {'Y' if r['has_qa'] else 'N'}")
+        print(f"\n合计 {len(rows)} 份转写，覆盖 {len({r['company'] for r in rows})} 家公司"
+              f"（字符数按 len(read()) 计，非字节数）")
+
+        if noncompliant:
+            print("\n## 格式不合规（文件名解析不出期间，未计入上表）")
+            for n in noncompliant:
+                print(f"- {n['company']}/{n['file']}：{n['reason']}")
+        if incomplete:
+            print("\n## 头部不合规（缺 来源/URL/拉取日/层级 之一，层级标 L?）")
+            for n in incomplete:
+                print(f"- {n['company']}/{n['file']}（期间 {n['period']}）：缺 {'、'.join(n['missing'])}")
+        if required:
+            print(f"\n## --require 检查：{', '.join(required)}")
+            if missing:
+                for comp, p in sorted(missing):
+                    print(f"- 缺：{comp} {p}")
+            else:
+                print("- 全部齐全")
+
+    if missing:
+        for comp, p in sorted(missing):
+            print(f"缺失期间：{comp} {p}", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

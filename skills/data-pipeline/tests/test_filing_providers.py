@@ -1,0 +1,664 @@
+"""Offline unit tests for Phase 3 filing and transcript providers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+import pytest
+
+from core.config import PipelineConfig
+from core.protocol import CallerError
+from core.validator import check_envelope
+from providers import cninfo as cninfo_mod
+from providers import hkex as hkex_mod
+from providers import sec_edgar as sec_mod
+from providers import transcript as transcript_mod
+from providers.cninfo import CninfoProvider, _pick_announcement
+from providers.hkex import HkexProvider, is_q3_title
+from providers.sec_edgar import SecEdgarProvider, _check_html_integrity
+from providers.transcript import TranscriptProvider, _extract_period
+from storage.ir_materials import IrMaterialsStore
+
+
+def _make_pdf_bytes(
+    text: str,
+    *,
+    fontname: str = "china-s",
+    min_bytes: int = 0,
+    pages: int = 1,
+) -> bytes:
+    """Create a genuine PDF in memory with PyMuPDF, optionally padded to min_bytes."""
+    doc = pymupdf.open()
+    for page_idx in range(pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"{text} (p{page_idx + 1})", fontname=fontname, fontsize=11)
+        if min_bytes > 0:
+            # Add enough distinct lines so compressed PDF stream comfortably exceeds min_bytes
+            y = 96
+            line_no = 0
+            while y < 780:
+                page.insert_text(
+                    (72, y),
+                    f"Line {line_no:04d} {text} 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ {line_no * 7919}",
+                    fontname=fontname,
+                    fontsize=9,
+                )
+                y += 12
+                line_no += 1
+    raw = doc.tobytes(deflate=False)
+    if min_bytes > 0 and len(raw) < min_bytes:
+        # Append valid PDF comment bytes before %%EOF so fitz opens it cleanly
+        pad_len = min_bytes - len(raw) + 256
+        eof_idx = raw.rfind(b"%%EOF")
+        comment = b"\n%" + (b"P" * pad_len) + b"\n"
+        raw = raw[:eof_idx] + comment + raw[eof_idx:]
+    return raw
+
+
+def _make_config(tmp_path: Path, *, proxy: str | None = None) -> PipelineConfig:
+    return PipelineConfig(
+        ir_root=tmp_path / "ir-materials",
+        db_root=tmp_path / "invest-db",
+        cache_dir=tmp_path / "cache",
+        proxy=proxy,
+        sec_user_agent="test-suite qa@example.com",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. CninfoProvider tests
+# ---------------------------------------------------------------------------
+
+
+def test_cninfo_pick_announcement_filtering() -> None:
+    items = [
+        {"announcementTitle": "<em>贵州茅台</em>2025年年度报告摘要", "adjunctUrl": "finalpage/2026-04-01/abs.PDF"},
+        {"announcementTitle": "贵州茅台2025年年度报告（英文版）", "adjunctUrl": "finalpage/2026-04-01/en.PDF"},
+        {"announcementTitle": "关于取消2025年年度报告说明会的公告", "adjunctUrl": "finalpage/2026-04-01/cancel.PDF"},
+        {"announcementTitle": "贵州茅台2025年年度报告（更正前）", "adjunctUrl": "finalpage/2026-04-01/old.PDF"},
+        {"announcementTitle": "<em>贵州茅台</em>2025年年度报告", "adjunctUrl": "finalpage/2026-04-02/full.PDF"},
+        {"announcementTitle": "贵州茅台2025年半年度报告", "adjunctUrl": "finalpage/2025-08-20/hb.PDF"},
+        {"announcementTitle": "贵州茅台2025年第一季度报告", "adjunctUrl": "finalpage/2025-04-28/q1.PDF"},
+        {"announcementTitle": "贵州茅台2025年第三季度报告", "adjunctUrl": "finalpage/2025-10-28/q3.PDF"},
+        {"announcementTitle": "贵州茅台关于回购注销股份的临时公告", "adjunctUrl": "finalpage/2025-11-01/notice.PDF"},
+    ]
+
+    an = _pick_announcement(items, kind="report", year=2025)
+    assert an is not None and an["adjunctUrl"].endswith("full.PDF")
+
+    hb = _pick_announcement(items, kind="semiannual", year=2025)
+    assert hb is not None and hb["adjunctUrl"].endswith("hb.PDF")
+
+    q1 = _pick_announcement(items, kind="quarterly", year=2025, quarter="Q1")
+    assert q1 is not None and q1["adjunctUrl"].endswith("q1.PDF")
+
+    q3 = _pick_announcement(items, kind="quarterly", year=2025, quarter=3)
+    assert q3 is not None and q3["adjunctUrl"].endswith("q3.PDF")
+
+    notice = _pick_announcement(items, kind="notice", keyword="回购注销")
+    assert notice is not None and notice["adjunctUrl"].endswith("notice.PDF")
+
+
+def test_cninfo_end_to_end_all_kinds_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = CninfoProvider(config=cfg, store=store)
+
+    assert provider.supports("filings", "sh600519")
+    assert not provider.supports("filings", "hk00700")
+    assert not provider.supports("quote", "sh600519")
+
+    announcements = [
+        {
+            "announcementTitle": "贵州茅台2025年年度报告摘要",
+            "adjunctUrl": "finalpage/2026-04-01/abs.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1775001600000,
+        },
+        {
+            "announcementTitle": "贵州茅台2025年年度报告",
+            "adjunctUrl": "finalpage/2026-04-02/2025_an.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1775088000000,
+        },
+        {
+            "announcementTitle": "贵州茅台2025年半年度报告",
+            "adjunctUrl": "finalpage/2025-08-20/2025_hb.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1755648000000,
+        },
+        {
+            "announcementTitle": "贵州茅台2025年第一季度报告",
+            "adjunctUrl": "finalpage/2025-04-28/2025_q1.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1745798400000,
+        },
+        {
+            "announcementTitle": "贵州茅台2025年第三季度报告",
+            "adjunctUrl": "finalpage/2025-10-28/2025_q3.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1761609600000,
+        },
+        {
+            "announcementTitle": "贵州茅台关于中期分红实施的公告",
+            "adjunctUrl": "finalpage/2025-11-15/dividend.PDF",
+            "secName": "贵州茅台",
+            "announcementTime": 1763164800000,
+        },
+    ]
+
+    http_calls: list[str] = []
+
+    def fake_post(url: str, data: dict[str, Any], **kwargs: Any) -> str:
+        assert kwargs.get("use_proxy") is False
+        http_calls.append(url)
+        if "topSearch" in url:
+            return json.dumps([{"code": "600519", "orgId": "gssh0600519"}])
+        return json.dumps({"announcements": announcements})
+
+    sample_pdf = _make_pdf_bytes(
+        "贵州茅台酒股份有限公司二零二五年财务报告正文营业收入与归母净利润详细财务数据核验内容完整无缺",
+        pages=2,
+    )
+
+    def fake_get_bytes(url: str, **kwargs: Any) -> bytes:
+        assert kwargs.get("use_proxy") is False
+        http_calls.append(url)
+        return sample_pdf
+
+    monkeypatch.setattr(cninfo_mod, "http_post_form", fake_post)
+    monkeypatch.setattr(cninfo_mod, "http_get_bytes", fake_get_bytes)
+
+    # Annual report
+    env_an = provider.fetch("filings", "600519", kind="report", year=2025, name="贵州茅台")
+    ok, errs = check_envelope("filings", env_an.to_dict())
+    assert ok, errs
+    assert Path(env_an.data["pdf_path"]).name == "600519_贵州茅台_2025_an.pdf"
+    assert Path(env_an.data["txt_path"]).name == "600519_贵州茅台_2025_an.txt"
+    assert "营业收入" in Path(env_an.data["txt_path"]).read_text(encoding="utf-8")
+
+    # Cache hit should make 0 HTTP calls
+    calls_before = len(http_calls)
+    env_cached = provider.fetch("filings", "sh600519", kind="report", year=2025, name="贵州茅台")
+    assert len(http_calls) == calls_before
+    assert "本地缓存" in env_cached.notes[0]
+
+    # use_cache=False bypasses cache
+    provider.fetch("filings", "sh600519", kind="report", year=2025, name="贵州茅台", use_cache=False)
+    assert len(http_calls) > calls_before
+
+    # Semiannual
+    env_hb = provider.fetch("filings", "sh600519", kind="semiannual", year=2025, name="贵州茅台")
+    assert Path(env_hb.data["pdf_path"]).name == "600519_贵州茅台_2025_hb.pdf"
+
+    # Quarterly Q1 vs Q3
+    env_q1 = provider.fetch("filings", "sh600519", kind="quarterly", year=2025, quarter="Q1", name="贵州茅台")
+    assert Path(env_q1.data["pdf_path"]).name == "600519_贵州茅台_2025_q1.pdf"
+
+    env_q3 = provider.fetch("filings", "sh600519", kind="quarterly", year=2025, quarter="Q3", name="贵州茅台")
+    assert Path(env_q3.data["pdf_path"]).name == "600519_贵州茅台_2025_q3.pdf"
+
+    # Notice with keyword
+    env_notice = provider.fetch("filings", "sh600519", kind="notice", keyword="中期分红", name="贵州茅台")
+    assert "_notice_" in Path(env_notice.data["pdf_path"]).name
+    assert "中期分红" in Path(env_notice.data["pdf_path"]).name
+
+
+def test_cninfo_rejects_scanned_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_config(tmp_path)
+    provider = CninfoProvider(config=cfg)
+
+    monkeypatch.setattr(
+        cninfo_mod,
+        "http_post_form",
+        lambda url, data, **kw: json.dumps([{"code": "600519", "orgId": "org1"}])
+        if "topSearch" in url
+        else json.dumps(
+            {
+                "announcements": [
+                    {
+                        "announcementTitle": "贵州茅台2025年年度报告",
+                        "adjunctUrl": "finalpage/2026-04-02/scan.PDF",
+                        "secName": "贵州茅台",
+                    }
+                ]
+            }
+        ),
+    )
+    # Blank/English-only PDF fails Chinese char threshold
+    blank_pdf = _make_pdf_bytes("scan only 12345", fontname="helv")
+    monkeypatch.setattr(cninfo_mod, "http_get_bytes", lambda url, **kw: blank_pdf)
+
+    with pytest.raises(RuntimeError, match="validation/conversion failed"):
+        provider.fetch("filings", "sh600519", kind="report", year=2025, name="贵州茅台")
+
+
+# ---------------------------------------------------------------------------
+# 2. HkexProvider tests
+# ---------------------------------------------------------------------------
+
+
+def test_hkex_year_from_title_and_q3_filter() -> None:
+    assert HkexProvider._year_from_title("2025年報") == 2025
+    assert HkexProvider._year_from_title("二零二五年年度報告") == 2025
+    assert HkexProvider._year_from_title("二〇二四年中期報告") == 2024
+    assert HkexProvider._year_from_title("二○二三年第三季度最新業務狀況") == 2023
+
+    # Reject Alibaba-style Q1 / H1 three-month notices
+    assert is_q3_title("截至二零二六年六月三十日止三個月季度業績公佈") is False
+    assert is_q3_title("截至二零二五年三月三十一日止三個月季度業績") is False
+    assert is_q3_title("二零二五年第一季度業績公佈") is False
+
+    # Accept Tencent 3M+9M and HKEX 9M quarterly results
+    assert is_q3_title("截至二零二五年九月三十日止三個月及九個月業績公佈") is True
+    assert is_q3_title("截至2025年9月30日止九個月的季度業績") is True
+    assert is_q3_title("二零二五年第三季度最新業務狀況") is True
+
+
+def test_hkex_end_to_end_traditional_zh_and_pdf_to_txt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path, proxy="http://127.0.0.1:7890")
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = HkexProvider(config=cfg, store=store)
+
+    assert provider.supports("filings", "hk00700")
+    assert not provider.supports("filings", "sh600519")
+
+    search_rows = [
+        {
+            "TITLE": "二零二五年環境、社會及管治報告 (ESG)",
+            "DATE_TIME": "25/03/2026 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2026/0325/esg_c.pdf",
+        },
+        {
+            "TITLE": "2025 Annual Report",
+            "DATE_TIME": "25/03/2026 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2026/0325/ar_e.pdf",
+        },
+        {
+            "TITLE": "二零二五年年報",
+            "DATE_TIME": "25/03/2026 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2026/0325/ar_c.pdf",
+        },
+        {
+            "TITLE": "二零二五年中期報告",
+            "DATE_TIME": "20/08/2025 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2025/0820/ir_c.pdf",
+        },
+        {
+            "TITLE": "截至二零二五年六月三十日止三個月季度業績",
+            "DATE_TIME": "15/08/2025 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2025/0815/bad_q1_c.pdf",
+        },
+        {
+            "TITLE": "截至二零二五年九月三十日止三個月及九個月業績公佈",
+            "DATE_TIME": "13/11/2025 18:00",
+            "FILE_LINK": "/listedco/listconews/sehk/2025/1113/q3_c.pdf",
+        },
+    ]
+
+    downloaded_urls: list[str] = []
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        assert kwargs.get("use_proxy") is True
+        assert kwargs.get("proxy") == "http://127.0.0.1:7890"
+        if "prefix.do" in url:
+            return 'cb({"stockInfo":[{"stockId":1000000700,"code":"00700"}]})'
+        return json.dumps({"result": json.dumps(search_rows)})
+
+    big_pdf = _make_pdf_bytes("騰訊控股有限公司二零二五年財務業績報告正文營業收入及溢利數據", min_bytes=55_000)
+    q3_pdf = _make_pdf_bytes("騰訊控股截至二零二五年九月三十日止三個月及九個月業績公佈", min_bytes=25_000)
+
+    def fake_get_bytes(url: str, **kwargs: Any) -> bytes:
+        downloaded_urls.append(url)
+        return q3_pdf if "q3_c.pdf" in url else big_pdf
+
+    monkeypatch.setattr(hkex_mod, "http_get", fake_get)
+    monkeypatch.setattr(hkex_mod, "http_get_bytes", fake_get_bytes)
+
+    # Annual report prefers Traditional Chinese _c.pdf over English _e.pdf and skips ESG
+    env_an = provider.fetch("filings", "hk00700", kind="report", year=2025, name="腾讯控股")
+    ok, errs = check_envelope("filings", env_an.to_dict())
+    assert ok, errs
+    assert downloaded_urls[-1].endswith("ar_c.pdf")
+    assert Path(env_an.data["pdf_path"]).name == "00700_腾讯控股_2025_an.pdf"
+    assert Path(env_an.data["txt_path"]).is_file()
+
+    # Semiannual
+    env_ir = provider.fetch("filings", "hk00700", kind="semiannual", year=2025, name="腾讯控股")
+    assert downloaded_urls[-1].endswith("ir_c.pdf")
+    assert Path(env_ir.data["pdf_path"]).name == "00700_腾讯控股_2025_ir.pdf"
+
+    # Quarterly filters out June 3-month notice and picks 3M+9M Q3 announcement
+    env_q3 = provider.fetch("filings", "hk00700", kind="quarterly", year=2025, name="腾讯控股")
+    assert downloaded_urls[-1].endswith("q3_c.pdf")
+    assert Path(env_q3.data["pdf_path"]).name == "00700_腾讯控股_2025_q3.pdf"
+
+
+# ---------------------------------------------------------------------------
+# 3. SecEdgarProvider tests
+# ---------------------------------------------------------------------------
+
+
+def test_sec_html_integrity_accepts_legacy_sec_ending() -> None:
+    body = b"<html><body>" + (b"Financial statement revenue data. " * 4000) + b"</html>\n</TEXT>\n</DOCUMENT>\n"
+    assert len(body) >= 100_000
+    assert _check_html_integrity(body, min_size=100_000) is True
+    assert _check_html_integrity(b"<html><body>short</body></html>", min_size=100_000) is False
+    truncated = b"<html><body>" + (b"x" * 120_000)
+    assert _check_html_integrity(truncated, min_size=100_000) is False
+
+
+def test_sec_edgar_archive_chunks_20f_10q_and_cache_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = SecEdgarProvider(config=cfg, store=store)
+
+    assert provider.supports("filings", "usV")
+    assert provider.supports("filings", "usBRK.B")
+    assert not provider.supports("filings", "sh600519")
+
+    tickers_json = {
+        "0": {"cik_str": 1403161, "ticker": "V", "title": "VISA INC."},
+        "1": {"cik_str": 1577552, "ticker": "BABA", "title": "Alibaba Group Holding Ltd"},
+    }
+    visa_main = {
+        "filings": {
+            "recent": {
+                "form": ["10-K", "10-Q"],
+                "filingDate": ["2025-11-12", "2026-01-30"],
+                "accessionNumber": ["0001403161-25-000090", "0001403161-26-000010"],
+                "primaryDocument": ["v-20250930.htm", "v-20251231.htm"],
+                "reportDate": ["2025-09-30", "2025-12-31"],
+            },
+            "files": [{"name": "CIK0001403161-submissions-001.json"}],
+        }
+    }
+    visa_archive = {
+        "form": ["10-K"],
+        "filingDate": ["2013-11-22"],
+        "accessionNumber": ["0001403161-13-000011"],
+        "primaryDocument": ["v-20130930.htm"],
+        "reportDate": ["2013-09-30"],
+    }
+    baba_main = {
+        "filings": {
+            "recent": {
+                "form": ["20-F"],
+                "filingDate": ["2025-06-26"],
+                "accessionNumber": ["0001577552-25-000020"],
+                "primaryDocument": ["baba-20250331.htm"],
+                "reportDate": ["2025-03-31"],
+            },
+            "files": [],
+        }
+    }
+
+    fail_tickers = {"flag": False}
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        assert kwargs.get("headers", {}).get("User-Agent") == "test-suite qa@example.com"
+        assert kwargs.get("use_proxy") is False
+        if "company_tickers.json" in url:
+            if fail_tickers["flag"]:
+                raise RuntimeError("transient 503 on company_tickers.json")
+            return json.dumps(tickers_json)
+        if "CIK0001403161.json" in url:
+            return json.dumps(visa_main)
+        if "CIK0001403161-submissions-001.json" in url:
+            return json.dumps(visa_archive)
+        if "CIK0001577552.json" in url:
+            return json.dumps(baba_main)
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    legacy_10k_html = (
+        b"<html><body><h1>Visa Form 10-K FY2013</h1><p>"
+        + (b"Consolidated statements of operations and net revenues. " * 2500)
+        + b"</p></html>\n</TEXT>\n</DOCUMENT>\n"
+    )
+    tenq_html = (
+        b"<html><body><h1>Visa Form 10-Q Q1 FY2026</h1><p>"
+        + (b"Quarterly condensed consolidated financial statements. " * 1500)
+        + b"</p></body></html>"
+    )
+    baba_20f_html = (
+        b"<html><body><h1>Alibaba Form 20-F FY2025</h1><p>"
+        + (b"Annual report pursuant to Section 13 or 15(d) of the Exchange Act. " * 2000)
+        + b"</p></body></html>"
+    )
+
+    def fake_get_bytes(url: str, **kwargs: Any) -> bytes:
+        if "v-20130930.htm" in url:
+            return legacy_10k_html
+        if "v-20251231.htm" in url:
+            return tenq_html
+        if "baba-20250331.htm" in url:
+            return baba_20f_html
+        raise RuntimeError(f"Unexpected archive URL: {url}")
+
+    monkeypatch.setattr(sec_mod, "http_get", fake_get)
+    monkeypatch.setattr(sec_mod, "http_get_bytes", fake_get_bytes)
+
+    # 1) Old FY2013 10-K located in filings.files[] archive chunk + legacy </DOCUMENT> tail
+    env_2013 = provider.fetch("filings", "usV", kind="report", year=2013, name="Visa")
+    ok, errs = check_envelope("filings", env_2013.to_dict())
+    assert ok, errs
+    assert Path(env_2013.data["html_path"]).name == "V_Visa_2013_an.html"
+    assert Path(env_2013.data["txt_path"]).name == "V_Visa_2013_an.txt"
+    assert "Visa Form 10-K FY2013" in Path(env_2013.data["txt_path"]).read_text(encoding="utf-8")
+
+    # 2) 10-Q quarterly filing
+    env_10q = provider.fetch("filings", "usV", kind="quarterly", year=2025, name="Visa")
+    assert Path(env_10q.data["html_path"]).name == "V_Visa_2025-12-31_10q.html"
+    assert env_10q.data["form"] == "10-Q"
+
+    # 3) Simulate company_tickers.json transient failure -> fallback to cached file + 20-F ADR compatibility
+    fail_tickers["flag"] = True
+    provider_fresh = SecEdgarProvider(config=cfg, store=store)
+    env_baba = provider_fresh.fetch("filings", "usBABA", kind="report", year=2025, name="Alibaba")
+    ok, errs = check_envelope("filings", env_baba.to_dict())
+    assert ok, errs
+    assert env_baba.data["form"] == "20-F"
+    assert Path(env_baba.data["html_path"]).name == "BABA_Alibaba_2025_an.html"
+
+
+# ---------------------------------------------------------------------------
+# 4. TranscriptProvider tests
+# ---------------------------------------------------------------------------
+
+
+def test_transcript_extract_period_formats() -> None:
+    assert _extract_period("Apple Inc. FY2026Q3 Earnings Call Transcript") == "2026Q3"
+    assert _extract_period("Q3 2026 Financial Results Conference Call") == "2026Q3"
+    assert _extract_period("Tencent 3Q26 Earnings Call") == "2026Q3"
+    assert _extract_period("Third Quarter 2026 Earnings Conference Call") == "2026Q3"
+    assert _extract_period("贵州茅台2026年第三季度业绩说明会纪要") == "2026Q3"
+    assert _extract_period("贵州茅台2026年半年度业绩说明会") == "2026H1"
+    assert _extract_period("Interim Results 2026H2 Update") == "2026H2"
+    assert _extract_period("2025年度业绩说明会记录") == "2025FY"
+
+
+def test_transcript_no_stale_cache_short_circuit_and_stockanalysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = TranscriptProvider(config=cfg, store=store)
+
+    # Seed an older 2026Q2 archive
+    tdir = store.transcript_dir("usAAPL")
+    tdir.mkdir(parents=True, exist_ok=True)
+    old_file = tdir / "2026Q2_transcript.md"
+    old_file.write_text("# usAAPL 2026Q2 transcript\nOld quarter content", encoding="utf-8")
+
+    # Requesting period="2026Q3" MUST NOT short-circuit to 2026Q2
+    index_md = (
+        "# Apple Transcripts\n"
+        "- [Q3 2026](https://stockanalysis.com/quote/AAPL/transcripts/q3-2026/)\n"
+        "- [Q2 2026](https://stockanalysis.com/quote/AAPL/transcripts/q2-2026/)\n"
+        + ("padding " * 100)
+    )
+    body_md = (
+        "Apple Inc. Third Quarter 2026 Earnings Call Transcript\n"
+        "Tim Cook: Revenue grew strongly across Services and iPhone.\n"
+        + ("Detailed Q&A discussion on gross margin and capital allocation. " * 20)
+    )
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if url.endswith("/transcripts/"):
+            return index_md
+        if "q3-2026" in url:
+            return body_md
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(transcript_mod, "http_get", fake_get)
+
+    env = provider.fetch("transcript", "usAAPL", period="2026Q3")
+    ok, errs = check_envelope("transcript", env.to_dict())
+    assert ok, errs
+    assert env.data["period"] == "2026Q3"
+    saved = Path(env.data["path"])
+    assert saved.name == "2026Q3_transcript.md"
+    assert "Tim Cook" in saved.read_text(encoding="utf-8")
+
+    # Now requesting period="2026Q3" again hits local cache without HTTP
+    monkeypatch.setattr(
+        transcript_mod,
+        "http_get",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit cache")),
+    )
+    env_cached = provider.fetch("transcript", "usAAPL", period="2026Q3")
+    assert env_cached.data["source"] == "本地存档"
+    assert env_cached.data["period"] == "2026Q3"
+
+
+def test_transcript_cninfo_ir_pdf_to_txt_and_empty_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = TranscriptProvider(config=cfg, store=store)
+
+    ir_pdf = _make_pdf_bytes(
+        "贵州茅台2026年半年度业绩说明会及投资者关系活动记录表管理层回答关于渠道库存与分红政策问题详细纪要",
+        pages=2,
+    )
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        assert kwargs.get("use_proxy") is False
+        return json.dumps(
+            {
+                "announcements": [
+                    {
+                        "secCode": "600519",
+                        "announcementTitle": "贵州茅台2026年半年度业绩说明会投资者关系活动记录表",
+                        "adjunctUrl": "finalpage/2026-08-25/ir_2026h1.PDF",
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(transcript_mod, "http_get", fake_get)
+    monkeypatch.setattr(transcript_mod, "http_get_bytes", lambda url, **kw: ir_pdf)
+
+    # Requesting 2026Q3 when actual PDF says 2026年半年度 -> saves as 2026H1 with mismatch warning
+    env = provider.fetch("transcript", "sh600519", period="2026Q3", name="贵州茅台")
+    ok, errs = check_envelope("transcript", env.to_dict())
+    assert ok, errs
+    assert env.data["period"] == "2026H1"
+    assert any("不一致" in n for n in env.notes)
+    assert Path(env.data["path"]).name == "2026H1_transcript.md"
+    assert "渠道库存" in Path(env.data["path"]).read_text(encoding="utf-8")
+
+    # Exhausted all sources -> explicit not-found payload (must still pass envelope validation,
+    # otherwise the whole domain aborts instead of returning the manual retrieval guide)
+    monkeypatch.setattr(transcript_mod, "http_get", lambda *a, **kw: json.dumps({"announcements": []}))
+    env_empty = provider.fetch("transcript", "sh600519", period="2026Q4", use_cache=False)
+    assert env_empty.data["kind"] == "none"
+    assert env_empty.data["files"] == []
+    assert "path" not in env_empty.data
+    empty_ok, empty_errs = check_envelope("transcript", env_empty.to_dict())
+    assert empty_ok, empty_errs
+    assert any("巨潮投关公告" in n for n in env_empty.notes)
+    assert any("人工检索指引" in n for n in env_empty.notes)
+
+
+def test_providers_caller_error_and_hygiene() -> None:
+    p = CninfoProvider()
+    with pytest.raises(CallerError):
+        p.fetch("quote", "sh600519")
+    with pytest.raises(CallerError):
+        p.fetch("filings", "usAAPL")
+
+    root = Path(__file__).resolve().parents[1] / "scripts" / "providers"
+    forbidden = (
+        "/Users/",
+        "/home/",
+        "yapex-skills",
+        "acorn-mono",
+        ".hermes",
+        ".workbuddy",
+        "openspace-shared",
+        "subprocess",
+    )
+    for fname in ("cninfo.py", "hkex.py", "sec_edgar.py", "transcript.py"):
+        content = (root / fname).read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in content, f"Forbidden token {token!r} found in {fname}"
+
+
+def test_transcript_rejects_path_traversal_and_sec_edgar_honors_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path, proxy="http://127.0.0.1:7890")
+    store = IrMaterialsStore(cfg.ir_root)
+
+    # 1) TranscriptProvider 拒绝路径穿越 period
+    t_prov = TranscriptProvider(config=cfg, store=store)
+    with pytest.raises(CallerError):
+        t_prov.fetch("transcript", "usAAPL", period="../evil")
+
+    # 2) SecEdgarProvider 在配置 proxy 时透传 use_proxy=True, proxy=cfg.proxy（不得写死 False）
+    import providers.sec_edgar as sec_edgar_mod
+
+    seen_proxy: list[tuple[bool, Any]] = []
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        seen_proxy.append((bool(kwargs.get("use_proxy")), kwargs.get("proxy")))
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}})
+        return json.dumps(
+            {
+                "filings": {
+                    "recent": {
+                        "form": ["10-K"],
+                        "filingDate": ["2025-11-01"],
+                        "accessionNumber": ["0000320193-25-000010"],
+                        "primaryDocument": ["aapl-20250927.htm"],
+                        "reportDate": ["2025-09-27"],
+                    },
+                    "files": [],
+                }
+            }
+        )
+
+    def fake_get_bytes(url: str, **kwargs: Any) -> bytes:
+        seen_proxy.append((bool(kwargs.get("use_proxy")), kwargs.get("proxy")))
+        return b"<html><body>" + (b"Apple Annual Report. " * 6000) + b"</html>"
+
+    monkeypatch.setattr(sec_edgar_mod, "http_get", fake_get)
+    monkeypatch.setattr(sec_edgar_mod, "http_get_bytes", fake_get_bytes)
+    s_prov = SecEdgarProvider(config=cfg, store=store)
+    env = s_prov.fetch("filings", "usAAPL", year=2025, kind="report")
+    assert env.data["kind"] == "txt"
+    assert env.data["format"] == "sec_10k_html"
+    assert seen_proxy and all(u is True and p == "http://127.0.0.1:7890" for u, p in seen_proxy), seen_proxy
+

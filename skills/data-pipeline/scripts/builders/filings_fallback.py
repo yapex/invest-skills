@@ -1,0 +1,1764 @@
+"""Table-driven L1 original filing extractor for full three-statement financials (CN & HK)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+import re
+from typing import Any, Optional, Sequence
+
+from builders._shared import load_standard_fields
+from builders.field_mapper import (
+    CUMULATIVE_BY_STATEMENT,
+    PER_SHARE_FIELDS,
+    POSITIVE_NORMALIZED_FIELDS,
+    SHARES_FIELDS,
+)
+from builders.l1_cache import L1ParseCache
+from core.symbols import canonical_symbol, market_code
+from storage.ir_materials import IrMaterialsStore
+
+PARSER_VERSION = "2.5"
+
+# Numeric token pattern: optional parens or minus, digits with optional commas and decimals
+_NUM_RE = re.compile(r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|-?\d[\d,]*(?:\.\d+)?")
+_NUM_OR_DASH_RE = re.compile(
+    r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|-?\d[\d,]*(?:\.\d+)?|(?<!\S)[–—](?!\S)"
+)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_NOTE_REF_RE = re.compile(r"[（(]?\s*附[註注]\s*\d{0,3}(?:\([a-z0-9]+\))*\s*[）)]?", re.IGNORECASE)
+_SUB_NOTE_RE = re.compile(r"(?:\([a-z]{1,3}\)|\([ivx]{1,4}\))+", re.IGNORECASE)
+_CN_HINT_PAREN_RE = re.compile(
+    r"[（(][^）)\n]{0,24}(?:填列|股东权益|所有者权益|亏损|损失|减少)[^）)\n]{0,12}[）)]"
+)
+_MAX_VALUE_GAP = 16
+_YEAR_LIKE_RE = re.compile(r"^(?:19|20)\d{2}$")
+
+# Unit multiplier -> raw currency units (before converting to {currency}_mn)
+# Single scanner for every unit marker we understand. One match => one scale, so the
+# document's dominant unit can be counted without the patterns shadowing each other
+# (「单位：千元」 would otherwise also satisfy the looser 「单位：元」 rule).
+_UNIT_ANY_RE = re.compile(
+    r"(?:单位|單位)\s*[：:]\s*[^\n]{0,20}?(亿元|億元|百万元|百萬元|万元|萬元|千元|元)"
+    r"|(人民幣百萬元|人民币百万元|RMB\s*million|人民幣千元|人民币千元|RMB\s*thousand"
+    r"|港幣百萬元|港元百萬元|HK\$\s*million|港幣千元|港元千元|HK\$\s*thousand"
+    r"|美元百萬元|美元百万元|US\$\s*million|美元千元|US\$\s*thousand)",
+    re.IGNORECASE,
+)
+_UNIT_WORD_SCALE: dict[str, float] = {
+    "亿元": 1e8,
+    "億元": 1e8,
+    "百万元": 1e6,
+    "百萬元": 1e6,
+    "万元": 1e4,
+    "萬元": 1e4,
+    "千元": 1e3,
+    "元": 1.0,
+}
+_UNIT_CONTEXT_SCALE: dict[str, float] = {
+    "人民幣百萬元": 1e6,
+    "人民币百万元": 1e6,
+    "rmb million": 1e6,
+    "人民幣千元": 1e3,
+    "人民币千元": 1e3,
+    "rmb thousand": 1e3,
+    "港幣百萬元": 1e6,
+    "港元百萬元": 1e6,
+    "hk$ million": 1e6,
+    "港幣千元": 1e3,
+    "港元千元": 1e3,
+    "hk$ thousand": 1e3,
+    "美元百萬元": 1e6,
+    "美元百万元": 1e6,
+    "us$ million": 1e6,
+    "美元千元": 1e3,
+    "us$ thousand": 1e3,
+}
+
+# Currency detection in unit declarations (statement headers / currency clauses)
+_CCY_DECLARATION_RE = re.compile(
+    r"(?:币种|幣種)\s*[：:]\s*(人民币|人民幣|RMB|港元|港币|港幣|HK\$|美元|US\$)"
+    r"|(?:单位|單位)\s*[：:]\s*[^\n]{0,24}?(人民币|人民幣|RMB|港元|港币|港幣|HK\$|美元|US\$)"
+    r"|(人民幣|人民币|RMB)\s*(?:百萬元|百万元|千元|萬元|万元|億元|亿元|million|thousand)"
+    r"|(港幣|港币|港元|HK\$)\s*(?:百萬元|百万元|千元|萬元|万元|億元|亿元|million|thousand)"
+    r"|(美元|US\$)\s*(?:百萬元|百万元|千元|萬元|万元|億元|亿元|million|thousand)"
+    r"|以\s*(人民幣|人民币|RMB|港元|港幣|港币|美元)\s*列[示報报]",
+    re.IGNORECASE,
+)
+_CCY_BROAD_RE = re.compile(
+    r"(人民幣|人民币|\bRMB\b)|(港幣|港币|港元|HK\$)|(美元|US\$)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_ccy_token(tok: str) -> Optional[str]:
+    low = tok.strip().lower()
+    if low in ("人民币", "人民幣", "rmb"):
+        return "CNY"
+    if low in ("港币", "港幣", "港元", "hk$"):
+        return "HKD"
+    if low in ("美元", "us$"):
+        return "USD"
+    return None
+
+
+def detect_filing_currency(text: str) -> Optional[str]:
+    """Detect dominant reporting currency from unit/currency declarations in a filing.
+
+    Counts currency occurrences in statement unit declarations first (e.g.
+    「单位：元 币种：人民币」, 「人民幣百萬元」, 「HK$ million」, 「美元千元」);
+    falls back to broad currency token frequency only when no unit declaration exists.
+    """
+    if not text:
+        return None
+
+    counts: dict[str, int] = {}
+    for m in _CCY_DECLARATION_RE.finditer(text):
+        for grp in m.groups():
+            if grp:
+                ccy = _normalize_ccy_token(grp)
+                if ccy:
+                    counts[ccy] = counts.get(ccy, 0) + 1
+                break
+
+    if not counts:
+        for m in _CCY_BROAD_RE.finditer(text):
+            for grp in m.groups():
+                if grp:
+                    ccy = _normalize_ccy_token(grp)
+                    if ccy:
+                        counts[ccy] = counts.get(ccy, 0) + 1
+                    break
+
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def _scale_of_unit_match(m: "re.Match[str]") -> Optional[float]:
+    word = (m.group(1) or "").strip()
+    if word:
+        return _UNIT_WORD_SCALE.get(word)
+    ctx = (m.group(2) or "").strip().lower()
+    ctx = re.sub(r"\s+", " ", ctx)
+    return _UNIT_CONTEXT_SCALE.get(ctx)
+
+
+@dataclass(frozen=True)
+class ExtractionHit:
+    value_mn: float
+    source: dict[str, Any]
+    note: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# CN (A-share Simplified Chinese) full three-statement extraction rules
+# ---------------------------------------------------------------------------
+# Labels are matched against the compacted stream (see `_compact`), so no line-boundary
+# anchors: PDF text extraction routinely splits a label across two or three lines.
+CN_EXTRACTION_RULES: dict[str, tuple[tuple[re.Pattern[str], ...], tuple[str, ...]]] = {
+    # Income statement
+    "total_revenue": (
+        (re.compile(r"营业总收入"),),
+        ("合并利润表", "利润表"),
+    ),
+    "operating_revenue": (
+        (re.compile(r"(?<![总非他主])营业收入"),),
+        ("合并利润表", "利润表"),
+    ),
+    "operating_cost": (
+        (re.compile(r"(?<![总非他主])营业成本"),),
+        ("合并利润表", "利润表"),
+    ),
+    "sell_expense": (
+        (re.compile(r"销售费用"),),
+        ("合并利润表", "利润表"),
+    ),
+    "admin_expense": (
+        (re.compile(r"管理费用"),),
+        ("合并利润表", "利润表"),
+    ),
+    "rd_expense": (
+        (re.compile(r"研发费用"),),
+        ("合并利润表", "利润表"),
+    ),
+    "finance_expense": (
+        (re.compile(r"财务费用"),),
+        ("合并利润表", "利润表"),
+    ),
+    "tax_surcharge": (
+        (re.compile(r"税金及附加"),),
+        ("合并利润表", "利润表"),
+    ),
+    "operating_profit": (
+        (re.compile(r"营业利润"),),
+        ("合并利润表", "利润表"),
+    ),
+    "total_profit": (
+        (re.compile(r"利润总额"),),
+        ("合并利润表", "利润表"),
+    ),
+    "income_tax": (
+        (re.compile(r"所得税费用"),),
+        ("合并利润表", "利润表"),
+    ),
+    "net_profit": (
+        (re.compile(r"(?<![的营扣])净利润"),),
+        ("合并利润表", "利润表"),
+    ),
+    "parent_net_profit": (
+        (
+            re.compile(r"归属于母公司(?:股东|所有者)的净利润"),
+            re.compile(r"归属于上市公司股东的净利润"),
+        ),
+        ("合并利润表", "利润表"),
+    ),
+    "minority_interest_income": (
+        (
+            re.compile(r"少数股东损益"),
+            re.compile(r"归属于少数股东的(?:净利润|损益)"),
+        ),
+        ("合并利润表", "利润表"),
+    ),
+    # Balance sheet
+    "cash_and_equivalents": (
+        (re.compile(r"货币资金"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "accounts_receivable": (
+        (re.compile(r"(?<![他及和])应收账款"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "inventory": (
+        (re.compile(r"存货"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "contract_liab": (
+        (re.compile(r"合同负债"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "fixed_assets": (
+        (re.compile(r"(?<![建置买])固定资产(?!清理|折旧|减值)"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "construction_in_progress": (
+        (re.compile(r"在建工程"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "goodwill": (
+        (re.compile(r"商誉(?!减值)"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "total_assets": (
+        (re.compile(r"资产总计"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "total_liabilities": (
+        (re.compile(r"(?<![动動])负债合计"),),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "parent_equity": (
+        (
+            re.compile(r"归属于母公司(?:所有者|股东)权益(?:[（(][^）)]{0,10}[）)])?合计"),
+            re.compile(r"归属于母公司(?:所有者|股东)权益"),
+        ),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    "total_equity": (
+        (
+            re.compile(r"(?<![司和])(?:所有者|股东)权益(?:[（(][^）)]{0,10}[）)])?合计"),
+        ),
+        ("合并资产负债表", "资产负债表"),
+    ),
+    # Cash flow statement
+    "operating_cash_flow": (
+        (re.compile(r"经营活动产生的现金流量净额"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "investing_cash_flow": (
+        (re.compile(r"投资活动产生的现金流量净额"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "financing_cash_flow": (
+        (re.compile(r"筹资活动产生的现金流量净额"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "capital_expenditure": (
+        (
+            re.compile(r"购建固定资产、无形资产和其他长期资产所?支付的现金"),
+            re.compile(r"购建固定资产、无形资产和其他长期资产所?支付现金"),
+        ),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "cash_from_sales": (
+        (re.compile(r"销售商品、提供劳务收到的现金"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "dividends_paid": (
+        (re.compile(r"分配股利、利润或偿付利息所?支付的现金"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+    "buyback_paid": (
+        (re.compile(r"回购股份所?支付的现金"),),
+        ("合并现金流量表", "现金流量表"),
+    ),
+}
+
+# Optional field-level notes for CN L1 extraction
+_CN_FIELD_NOTES: dict[str, str] = {
+    "dividends_paid": "A股合并现金流量表口径含偿付利息",
+}
+
+# CN consolidated statement stop-markers so empty rows in consolidated statements
+# never spill over into parent-only statements.
+_CN_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
+    "合并资产负债表": ("母公司资产负债表", "合并利润表"),
+    "合并利润表": ("母公司利润表", "合并现金流量表"),
+    "合并现金流量表": ("母公司现金流量表", "合并所有者权益变动表"),
+}
+
+# CN fields that may legitimately be absent/blank on a statement; do not scan
+# outside the matched consolidated statement into footnotes/narrative.
+_CN_STRICT_SECTION_FIELDS: frozenset[str] = frozenset(
+    {"goodwill", "buyback_paid", "contract_liab", "accounts_receivable", "rd_expense"}
+)
+
+# ---------------------------------------------------------------------------
+# HK (Traditional Chinese) full three-statement extraction rules
+# ---------------------------------------------------------------------------
+# For HK capital_expenditure, sum two lines from Consolidated Cash Flow Statement (綜合現金流量表)
+HK_CAPEX_LINE_PATTERNS: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
+    (
+        "ppe",
+        (
+            re.compile(r"購[置物買]物業[、,，]?設備及器材"),
+            re.compile(r"購[置物買]物業[、,，]?廠房及設備"),
+        ),
+    ),
+    (
+        "intangible",
+        (
+            re.compile(r"購[置買]無形資產"),
+        ),
+    ),
+)
+
+_HK_INCOME_HINTS: tuple[str, ...] = (
+    "綜合收益表",
+    "綜合損益及其他全面收益表",
+    "綜合損益表",
+    "合併損益表",
+    "損益表",
+    "收益表",
+)
+_HK_BALANCE_HINTS: tuple[str, ...] = (
+    "綜合財務狀況表",
+    "綜合資產負債表",
+    "合併資產負債表",
+    "資產負債表",
+)
+_HK_CASHFLOW_HINTS: tuple[str, ...] = (
+    "綜合現金流量表",
+    "現金流量表",
+)
+
+_HK_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
+    "綜合收益表": ("綜合全面收益表", "綜合財務狀況表", "綜合權益變動表"),
+    "綜合損益及其他全面收益表": ("綜合財務狀況表", "綜合權益變動表"),
+    "綜合損益表": ("綜合全面收益表", "綜合財務狀況表", "綜合權益變動表"),
+    "綜合財務狀況表": ("綜合權益變動表", "綜合現金流量表", "綜合財務報表附註", "財務報表附註"),
+    "綜合資產負債表": ("綜合權益變動表", "綜合現金流量表", "綜合財務報表附註", "財務報表附註"),
+    "綜合現金流量表": ("綜合財務報表附註", "財務報表附註"),
+}
+
+# Table-driven HK (Traditional Chinese) three-statement extraction rules.
+# The structured HK source exposes `TotalAccountReceivable`, which is poisoned on purpose
+# (it bundles prepayments and other receivables), so trade receivables must come from L1.
+HK_EXTRACTION_RULES: dict[str, tuple[re.Pattern[str], tuple[str, ...]]] = {
+    # Income statement
+    "operating_revenue": (
+        re.compile(r"(?<![淨净其分業业總总息他面全延金])(?:收入|收益|營業額)(?!成本)"),
+        _HK_INCOME_HINTS,
+    ),
+    "total_revenue": (
+        re.compile(r"(?<![淨净其分業业總总息他面全延金])(?:收入|收益|營業額)(?!成本)"),
+        _HK_INCOME_HINTS,
+    ),
+    "operating_cost": (
+        re.compile(r"收入成本|銷售成本"),
+        _HK_INCOME_HINTS,
+    ),
+    "gross_profit": (
+        re.compile(r"毛利(?!率)"),
+        _HK_INCOME_HINTS,
+    ),
+    "sell_expense": (
+        re.compile(r"銷售及市場推廣開支|銷售及分銷開支|銷售開支"),
+        _HK_INCOME_HINTS,
+    ),
+    "admin_expense": (
+        re.compile(r"一般及行政開支|行政開支"),
+        _HK_INCOME_HINTS,
+    ),
+    "finance_expense": (
+        re.compile(r"財務成本|融資成本"),
+        _HK_INCOME_HINTS,
+    ),
+    "operating_profit": (
+        re.compile(r"經營盈利|經營溢利"),
+        _HK_INCOME_HINTS,
+    ),
+    "total_profit": (
+        re.compile(r"除稅前盈利|除稅前溢利"),
+        _HK_INCOME_HINTS,
+    ),
+    "income_tax": (
+        re.compile(r"所得稅開支|所得稅(?!資產|負債)|(?<![得遞延即期])稅項(?!資產|負債)"),
+        _HK_INCOME_HINTS,
+    ),
+    "net_profit": (
+        re.compile(r"期內盈利|年度盈利|年內溢利|期內溢利"),
+        _HK_INCOME_HINTS,
+    ),
+    "parent_net_profit": (
+        re.compile(
+            r"(?<!準則)本公司權益持有人應佔盈利|(?<!準則)本公司擁有人應佔溢利|(?<!準則)本公司股東應佔溢利"
+            r"|本公司權益持有人(?!應佔)|本公司股東(?!應佔)"
+        ),
+        _HK_INCOME_HINTS,
+    ),
+    "minority_interest_income": (
+        re.compile(r"非控制性權益應佔盈利|非控股權益應佔溢利|非控制性權益|非控股權益"),
+        _HK_INCOME_HINTS,
+    ),
+    # Balance sheet
+    "cash_and_equivalents": (
+        re.compile(r"現金及現金等價物"),
+        _HK_BALANCE_HINTS,
+    ),
+    "accounts_receivable": (
+        re.compile(r"應收貿易賬款|貿易應收賬款|應收賬款|應收貿易款項"),
+        _HK_BALANCE_HINTS,
+    ),
+    "inventory": (
+        re.compile(r"存貨(?!撇|減|估)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "deferred_revenue": (
+        re.compile(r"遞延收入"),
+        ("流動負債",) + _HK_BALANCE_HINTS,
+    ),
+    "contract_liab": (
+        re.compile(r"合約負債"),
+        _HK_BALANCE_HINTS,
+    ),
+    "accounts_payable": (
+        re.compile(r"應付貿易賬款|貿易應付賬款|應付賬款"),
+        _HK_BALANCE_HINTS,
+    ),
+    "fixed_assets": (
+        re.compile(r"物業[、,，]?設備及器材|物業[、,，]?廠房及設備"),
+        _HK_BALANCE_HINTS,
+    ),
+    "goodwill": (
+        re.compile(r"商譽(?!減值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "total_assets": (
+        re.compile(r"(?<!平均)(?:資產總額|總資產|資產總值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "total_liabilities": (
+        re.compile(r"(?<![動动及])負債總額|(?<![動动及])總負債|(?<![動动及])負債總值"),
+        _HK_BALANCE_HINTS,
+    ),
+    "parent_equity": (
+        re.compile(
+            r"本公司權益持有人應佔權益(?:總額|總值)?|本公司擁有人應佔權益(?:總額|總值)?"
+            r"|本公司股東應佔權益(?:總額|總值)?"
+        ),
+        _HK_BALANCE_HINTS,
+    ),
+    "total_equity": (
+        re.compile(r"(?<![債及佔占])權益總額|(?<![債及佔占])總權益|(?<![債及佔占])權益總值|(?<![動动])資產淨值"),
+        _HK_BALANCE_HINTS,
+    ),
+    # Balance-sheet section totals & items the first V2 pass missed
+    "current_assets": (
+        # 必須排除「非流動資產合計」，否则取到非流动资产小计
+        re.compile(r"(?<!非)流動資產(?:合計|總額|總值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "current_liabilities": (
+        re.compile(r"(?<!非)流動負債(?:合計|總額|總值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "non_current_assets": (
+        re.compile(r"非流動資產(?:合計|總額|總值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "non_current_liabilities": (
+        re.compile(r"非流動負債(?:合計|總額|總值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "minority_interest_equity": (
+        re.compile(r"非控制性權益(?!應佔)|非控股權益(?!應佔)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "intangible_assets": (
+        re.compile(r"無形資產(?!攤銷|減值)"),
+        _HK_BALANCE_HINTS,
+    ),
+    "construction_in_progress": (
+        re.compile(r"在建工程|在建物業"),
+        _HK_BALANCE_HINTS,
+    ),
+    "long_term_debt": (
+        re.compile(r"長期借款|長期借貸|非流動借款|長期銀行借款"),
+        _HK_BALANCE_HINTS,
+    ),
+    "other_current_assets": (
+        re.compile(r"其他流動資產"),
+        _HK_BALANCE_HINTS,
+    ),
+    "basic_eps": (
+        re.compile(r"每股基本盈利|基本每股盈利|[－\-—]\s*基本"),
+        _HK_INCOME_HINTS,
+    ),
+    "diluted_eps": (
+        re.compile(r"每股攤薄盈利|攤薄每股盈利|[－\-—]\s*攤薄"),
+        _HK_INCOME_HINTS,
+    ),
+    # Cash flow statement
+    "operating_cash_flow": (
+        re.compile(r"經營活動所得現金流量淨額|經營活動產生之?現金淨額|經營活動所得現金淨額"),
+        _HK_CASHFLOW_HINTS,
+    ),
+    "investing_cash_flow": (
+        re.compile(r"投資活動(?:所用|耗用)[之的]?現金(?:流量)?淨額"),
+        _HK_CASHFLOW_HINTS,
+    ),
+    "financing_cash_flow": (
+        re.compile(r"融資活動(?:所用|所得|耗用)[之的]?現金(?:流量)?淨額"),
+        _HK_CASHFLOW_HINTS,
+    ),
+    # 現金流量表「融資活動」中的派息行：向本公司股東支付股息（不含少數股東股息）
+    "dividends_paid": (
+        re.compile(r"已付本公司股東之股息|向本公司股東支付股息|向股東支付股息|已付股息|派付股息|支付股息|已付股息款項"),
+        ("融資活動", "綜合現金流量表", "現金流量表"),
+    ),
+    "buyback_paid": (
+        re.compile(r"購回股份所付款項|回購股份所付款項|購回股份|回購股份"),
+        ("融資活動", "綜合現金流量表", "現金流量表"),
+    ),
+}
+
+# HK fields that must stay inside their matched statement section (prevent matching
+# unrelated footnote/narrative numbers when a company has no goodwill/contract_liab/etc.)
+_HK_STRICT_SECTION_FIELDS: frozenset[str] = frozenset(
+    {
+        "operating_revenue",
+        "total_revenue",
+        "operating_cost",
+        "gross_profit",
+        "sell_expense",
+        "admin_expense",
+        "finance_expense",
+        "operating_profit",
+        "total_profit",
+        "income_tax",
+        "net_profit",
+        "parent_net_profit",
+        "minority_interest_income",
+        "basic_eps",
+        "diluted_eps",
+        "goodwill",
+        "contract_liab",
+        "deferred_revenue",
+        "inventory",
+        "parent_equity",
+        "minority_interest_equity",
+        "intangible_assets",
+        "construction_in_progress",
+        "long_term_debt",
+        "other_current_assets",
+        "current_assets",
+        "current_liabilities",
+        "non_current_assets",
+        "non_current_liabilities",
+    }
+)
+
+# Short HK labels that appear as suffixes inside unrelated line items (e.g. 價值變動收益,
+# 遞延收入, 利息收入, 存貨撇減); require them to start their source line.
+_HK_LINE_START_FIELDS: frozenset[str] = frozenset(
+    {"operating_revenue", "total_revenue", "gross_profit", "inventory"}
+)
+
+# 「於二零二五年十二月三十一日，已發行股份總數為 9,120,235,999股。」
+HK_TOTAL_SHARES_RE = re.compile(r"已發行股份總數為\s*([\d,]+)\s*股")
+HK_ISSUED_SHARES_RE = re.compile(r"已發行股份(?:數目|总数|總數)[為为]?\s*([\d,]{6,})")
+
+# Multi-year summary table detector (e.g. 5-year summary ordered oldest -> newest)
+_CN_YEAR_RE = re.compile(r"二零[一二]\d年|20\d{2}年?")
+
+
+def _parse_amount_token(token: str) -> Optional[float]:
+    s = token.strip()
+    neg = False
+    if s.startswith("(") and s.endswith(")"):
+        neg = True
+        s = s[1:-1].strip()
+    s = s.replace(",", "")
+    try:
+        val = float(s)
+    except ValueError:
+        return None
+    return -val if neg else val
+
+
+def _detect_dominant_unit_scale(lines: Sequence[str]) -> float:
+    counts: dict[float, int] = {}
+    for m in _UNIT_ANY_RE.finditer("\n".join(lines)):
+        scale = _scale_of_unit_match(m)
+        if scale:
+            counts[scale] = counts.get(scale, 0) + 1
+    if counts:
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+    return 1.0
+
+
+def _detect_unit_scale(
+    lines: Sequence[str],
+    near_index: int,
+    *,
+    dominant_scale: Optional[float] = None,
+) -> float:
+    """Detect the statement unit (to raw currency units) for the row at `near_index`.
+
+    1. nearest 「单位：千元」 / 「人民幣百萬元」 marker above the row (statements put it in the header);
+    2. otherwise the document's dominant marker (a statement header may be hundreds of lines above,
+       and long annual reports repeat it per statement);
+    3. otherwise 1.0 (raw currency units).
+    """
+    start = max(0, near_index - 600)
+    window = "\n".join(lines[start : near_index + 1])
+    nearest = list(_UNIT_ANY_RE.finditer(window))
+    if nearest:
+        scale = _scale_of_unit_match(nearest[-1])
+        if scale:
+            return scale
+
+    if dominant_scale is not None:
+        return dominant_scale
+    return _detect_dominant_unit_scale(lines)
+
+
+class _Text:
+    """Two views of one filing text, both needed by the extractors.
+
+    PDF->TXT conversion produces two annoying layouts:
+      * a long Chinese label wrapped across lines (「购建固定资产、无形资产和其他长期资」 + 「产支付的现金」);
+      * one table cell per line (「應收貿易賬款」 / 「18」 / 「4,616」).
+    Labels are therefore matched on `flat` (all whitespace removed), while numbers are read
+    from `stream` (lines joined by a single space) so that adjacent cells never merge into a
+    bogus token ("18" + "4,616" must not become "184,616").
+    """
+
+    __slots__ = ("lines", "stream", "flat", "flat_to_stream", "flat_line", "_dominant_unit_scale")
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        self.lines = list(lines)
+        parts: list[str] = []
+        flat_chars: list[str] = []
+        flat_to_stream: list[int] = []
+        flat_line: list[int] = []
+        pos = 0
+        for idx, raw in enumerate(self.lines):
+            text = raw.strip()
+            if not text:
+                continue
+            if parts:
+                parts.append(" ")
+                pos += 1
+            for offset, ch in enumerate(text):
+                if ch.isspace():
+                    continue
+                flat_chars.append(ch)
+                flat_to_stream.append(pos + offset)
+                flat_line.append(idx)
+            parts.append(text)
+            pos += len(text)
+        self.stream = "".join(parts)
+        self.flat = "".join(flat_chars)
+        self.flat_to_stream = flat_to_stream
+        self.flat_line = flat_line
+        self._dominant_unit_scale: Optional[float] = None
+
+    @property
+    def dominant_unit_scale(self) -> float:
+        if self._dominant_unit_scale is None:
+            self._dominant_unit_scale = _detect_dominant_unit_scale(self.lines)
+        return self._dominant_unit_scale
+
+    def stream_pos(self, flat_pos: int) -> int:
+        if not self.flat_to_stream:
+            return 0
+        idx = min(max(flat_pos, 0), len(self.flat_to_stream) - 1)
+        return self.flat_to_stream[idx]
+
+    def line_of(self, flat_pos: int) -> int:
+        if not self.flat_line:
+            return 0
+        idx = min(max(flat_pos, 0), len(self.flat_line) - 1)
+        return self.flat_line[idx]
+
+    def quote(self, flat_pos: int) -> str:
+        line_no = self.line_of(flat_pos)
+        text = _make_quote(self.lines[line_no]) if line_no < len(self.lines) else ""
+        if len(text) < 6:
+            text = _make_quote(" ".join(self.lines[line_no : line_no + 3]))
+        return text
+
+
+def _compact(lines: Sequence[str]) -> _Text:
+    return _Text(lines)
+
+
+_TOC_OTHER_STATEMENTS: tuple[str, ...] = (
+    "綜合全面收益表",
+    "綜合財務狀況表",
+    "綜合權益變動表",
+    "綜合現金流量表",
+    "財務報表附註",
+)
+
+
+def _is_summary_span(doc: _Text, pos: int) -> bool:
+    """Return True if the heading at `pos` belongs to a 5-year summary, TOC/auditor list, or prose mention."""
+    line_no = doc.line_of(pos)
+    line_text = doc.lines[line_no].strip() if line_no < len(doc.lines) else ""
+    if len(line_text) > 36 or any(p in line_text for p in ("。", "，", "；", "：", "確認", "載於", "貸入")):
+        return True
+    around = doc.flat[max(0, pos - 16) : min(pos + 32, len(doc.flat))]
+    if "摘要" in around or "概要" in around:
+        return True
+    header = doc.flat[pos : min(pos + 220, len(doc.flat))]
+    years = list(dict.fromkeys(_CN_YEAR_RE.findall(header)))
+    if len(years) >= 4:
+        return True
+    # Table-of-contents or auditor report listing multiple statement titles within 120 chars
+    near = doc.flat[pos : min(pos + 120, len(doc.flat))]
+    other_stmts = sum(1 for tok in _TOC_OTHER_STATEMENTS if tok in near)
+    if other_stmts >= 2:
+        return True
+    return False
+
+
+def _find_section_spans(
+    doc: _Text,
+    section_hints: Sequence[str],
+    *,
+    window: int = 12000,
+    stop_hints_map: Optional[dict[str, tuple[str, ...]]] = None,
+    skip_summary: bool = False,
+) -> list[tuple[int, int]]:
+    """Return (start_flat, end_flat) spans anchored on the requested statement headings."""
+    if not section_hints:
+        return [(0, len(doc.flat))]
+    for hint in section_hints:
+        spans: list[tuple[int, int]] = []
+        non_condensed: list[tuple[int, int]] = []
+        start = 0
+        while len(spans) < 40:
+            pos = doc.flat.find(hint, start)
+            if pos < 0:
+                break
+            # Do not let "流動負債" match inside "非流動負債"
+            if hint == "流動負債" and pos > 0 and doc.flat[pos - 1] == "非":
+                start = pos + 1
+                continue
+            if skip_summary and _is_summary_span(doc, pos):
+                start = pos + 1
+                continue
+            end = min(pos + window, len(doc.flat))
+            if stop_hints_map and hint in stop_hints_map:
+                for stop_h in stop_hints_map[hint]:
+                    stop_pos = doc.flat.find(stop_h, pos + len(hint), end)
+                    if stop_pos > pos:
+                        end = min(end, stop_pos)
+            spans.append((pos, end))
+            prefix = doc.flat[max(0, pos - 4) : pos]
+            if "簡明" not in prefix and "简明" not in prefix:
+                non_condensed.append((pos, end))
+            start = pos + 1
+        if non_condensed:
+            return non_condensed
+        if spans:
+            return spans
+    return [(0, len(doc.flat))]
+
+
+def _candidate_windows(
+    doc: _Text,
+    section_hints: Sequence[str],
+    *,
+    window: int = 8000,
+) -> list[tuple[int, int]]:
+    """Windows worth scanning: anchored on section hints when present, else sliding over the doc.
+
+    PDF text extraction frequently drops statement titles (Tencent's 綜合資產負債表 heading is
+    lost), so a hint-only scan finds nothing; sliding windows plus a best-hit selection keeps
+    the extraction working without silently falling back to 「first number in the document」.
+    """
+    spans = _find_section_spans(doc, section_hints, window=window, skip_summary=True)
+    whole_doc = len(spans) == 1 and spans[0][1] >= len(doc.flat) - 1
+    if not whole_doc:
+        return [(start, min(start + window, len(doc.flat))) for start, _ in spans[:40]]
+    step = max(window // 2, 1)
+    return [
+        (pos, min(pos + window, len(doc.flat)))
+        for pos in range(0, max(len(doc.flat), 1), step)
+    ]
+
+
+def _extract_first_amount(
+    line: str,
+    label_end: int,
+    next_line: Optional[str] = None,
+    *,
+    relaxed: bool = False,
+    col_index: int = 0,
+) -> Optional[float]:
+    """Extract the `col_index`-th numeric value after a label, rejecting narrative false positives.
+
+    The characters between the label and the first number must be blank, a footnote
+    reference (including sub-note markers like `12(a)` or `6(c)(i)`), or a standard CN
+    parenthetical sign-convention hint; if real prose intervenes, the match is rejected.
+    """
+    pat = _NUM_OR_DASH_RE if col_index > 0 else _NUM_RE
+    tail = line[label_end:]
+    matches = list(pat.finditer(tail))
+    if not matches and next_line is not None:
+        tail = next_line
+        matches = list(pat.finditer(tail))
+    if not matches:
+        return None
+
+    scan_start = 0
+    collected: list[float] = []
+    for i, m in enumerate(matches):
+        raw_gap = tail[scan_start : m.start()]
+        gap = _NOTE_REF_RE.sub("", raw_gap)
+        gap = _CN_HINT_PAREN_RE.sub("", gap)
+        gap = _SUB_NOTE_RE.sub("", gap)
+        if relaxed:
+            # 港股现金流量表科目常把补充说明写在同一行（「購買物業、廠房及設備所付款項 (1,208)」），
+            # 放宽中文字符限制，但仍限制间距长度以排除正文句子。
+            if len(gap) > 60 or gap.rstrip().endswith(("。", "，")):
+                break
+        elif len(gap) > _MAX_VALUE_GAP or _CJK_RE.search(gap):
+            break
+        token = m.group(0).strip()
+        if token in ("–", "—"):
+            if not collected and col_index == 0:
+                return None
+            collected.append(0.0)
+            scan_start = m.end()
+            if len(collected) > col_index:
+                return collected[col_index]
+            continue
+        # A bare 4-digit year (「税金及附加 2025 年度」) is section prose, never an amount.
+        if _YEAR_LIKE_RE.match(token) and not collected:
+            return None
+        # Footnote index like 「應收賬款 31 49,930」 or 「所得稅開支 12(a) (47,448)」:
+        # skip the bare 1-2 digit note index when followed by a formatted amount.
+        if not collected and i < len(matches) - 1 and token.isdigit() and len(token) <= 2:
+            nxt = matches[i + 1].group(0).strip()
+            if "," in nxt or "." in nxt or nxt.startswith("(") or nxt.startswith("-") or nxt in ("–", "—"):
+                scan_start = m.end()
+                continue
+        val = _parse_amount_token(token)
+        if val is None:
+            break
+        collected.append(val)
+        scan_start = m.end()
+        if len(collected) > col_index:
+            return collected[col_index]
+    return None
+
+
+def _make_quote(line: str) -> str:
+    cleaned = " ".join(line.strip().split())
+    if len(cleaned) > 120:
+        return cleaned[:120]
+    return cleaned
+
+
+def _find_section_ranges(lines: Sequence[str], section_hints: Sequence[str]) -> list[tuple[int, int]]:
+    """Return candidate line ranges preferring sections matching section_hints."""
+    if not section_hints:
+        return [(0, len(lines))]
+    starts: list[int] = []
+    for idx, line in enumerate(lines):
+        for hint in section_hints:
+            if hint in line:
+                starts.append(idx)
+                break
+    if not starts:
+        return [(0, len(lines))]
+    return [(s, min(len(lines), s + 250)) for s in starts]
+
+
+def _hit_from_flat(
+    doc: _Text,
+    flat_pos: int,
+    raw_value: float,
+    rel_file: str,
+    *,
+    field_name: str,
+    as_shares: bool = False,
+    note: Optional[str] = None,
+    relax_quote: bool = True,
+) -> ExtractionHit:
+    line_no = doc.line_of(flat_pos)
+    unit_scale = _detect_unit_scale(
+        doc.lines,
+        line_no,
+        dominant_scale=doc.dominant_unit_scale,
+    )
+    if as_shares or field_name in PER_SHARE_FIELDS:
+        value = float(raw_value)
+    else:
+        value = round((raw_value * unit_scale) / 1e6, 4)
+        if field_name in POSITIVE_NORMALIZED_FIELDS:
+            value = abs(value)
+    source = {
+        "tier": "L1",
+        "file": rel_file,
+        "line": line_no + 1,
+        "quote": doc.quote(flat_pos) if relax_quote else _make_quote(doc.lines[line_no]),
+    }
+    return ExtractionHit(value_mn=value, source=source, note=note)
+
+
+def _extract_cn_field_from_doc(
+    doc: _Text,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    rule = CN_EXTRACTION_RULES.get(field_name)
+    if rule is None:
+        return None, f"不支持的 A 股原文抽取字段: {field_name}"
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    patterns, section_hints = rule
+    anchored = _find_section_spans(
+        doc,
+        section_hints,
+        stop_hints_map=_CN_STATEMENT_STOP_HINTS,
+    )
+    has_statement_anchor = not (len(anchored) == 1 and anchored[0] == (0, len(doc.flat)))
+
+    if has_statement_anchor and field_name in _CN_STRICT_SECTION_FIELDS:
+        scan_rounds: tuple[list[tuple[int, int]], ...] = (anchored,)
+    else:
+        scan_rounds = (anchored, [(0, len(doc.flat))])
+
+    field_note = _CN_FIELD_NOTES.get(field_name)
+    for spans in scan_rounds:
+        for span_start, span_end in spans:
+            window = doc.flat[span_start:span_end]
+            for pat in patterns:
+                for m in pat.finditer(window):
+                    flat_end = span_start + m.end()
+                    stream_pos = doc.stream_pos(flat_end)
+                    raw_val = _extract_first_amount(doc.stream[stream_pos : stream_pos + 160], 0)
+                    if raw_val is None:
+                        continue
+                    return (
+                        _hit_from_flat(
+                            doc,
+                            span_start + m.start(),
+                            raw_val,
+                            rel_file,
+                            field_name=field_name,
+                            note=field_note,
+                        ),
+                        None,
+                    )
+
+    return None, f"原文 {rel_file} 未匹配到 {field_name} 对应科目行"
+
+
+def extract_cn_field_from_text(
+    text: str,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract a single CN standard field from filing plain text."""
+    return _extract_cn_field_from_doc(_compact(text.splitlines()), field_name, rel_file)
+
+
+def _is_multi_year_row(doc: _Text, flat_pos: int) -> bool:
+    """Return True if the source line at `flat_pos` carries >= 5 formatted amounts (5-year summary row)."""
+    line_no = doc.line_of(flat_pos)
+    raw_line = doc.lines[line_no] if line_no < len(doc.lines) else ""
+    nums = _NUM_RE.findall(raw_line)
+    formatted = [t for t in nums if "," in t or "." in t]
+    return len(formatted) >= 5
+
+
+# Statements that print a section subtotal as a bare number line (Tencent: the
+# current-asset block ends with 「595,460 496,180」 and no 「流動資產合計」 label) need a
+# structural fallback: take the last all-numeric line before the next section header.
+_HK_SECTION_TOTAL_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "current_assets": (("流動資產",), ("流動負債", "非流動資產", "資產總額", "權益")),
+    "current_liabilities": (("流動負債",), ("非流動負債", "負債總額", "權益", "資產總額")),
+    "non_current_assets": (("非流動資產",), ("流動資產", "資產總額", "權益")),
+    "non_current_liabilities": (("非流動負債",), ("流動負債", "負債總額", "權益")),
+}
+
+_NUMERIC_LINE_RE = re.compile(r"^[\s\d,\.\(\)\-–]+$")
+
+
+def _numeric_tokens(line: str) -> list[str]:
+    if not line or not _NUMERIC_LINE_RE.match(line):
+        return []
+    return _NUM_RE.findall(line)
+
+
+def _extract_hk_section_total_from_doc(
+    doc: _Text,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Take a balance-sheet section subtotal from the layout (no label on the total line)."""
+    spec = _HK_SECTION_TOTAL_SPECS.get(field_name)
+    if spec is None:
+        return None, None
+    header_hints, stop_hints = spec
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    spans = _find_section_spans(
+        doc,
+        _HK_BALANCE_HINTS,
+        stop_hints_map=_HK_STATEMENT_STOP_HINTS,
+        skip_summary=True,
+    )
+    for span_start, span_end in spans:
+        line_from = doc.line_of(span_start)
+        line_to = min(doc.line_of(span_end), len(doc.lines) - 1)
+
+        header_idx: Optional[int] = None
+        for idx in range(line_from, line_to + 1):
+            stripped = doc.lines[idx].strip()
+            if any(stripped == hint or stripped.startswith(hint) for hint in header_hints):
+                if _numeric_tokens(stripped):  # a labelled total, handled by the label rules
+                    continue
+                header_idx = idx
+                break
+        if header_idx is None:
+            continue
+
+        last_numeric: Optional[int] = None
+        for idx in range(header_idx + 1, min(header_idx + 120, len(doc.lines))):
+            stripped = doc.lines[idx].strip()
+            if not stripped:
+                continue
+            if any(stripped.startswith(hint) for hint in stop_hints):
+                break
+            tokens = _numeric_tokens(stripped)
+            if tokens and abs(_parse_amount_token(tokens[0]) or 0.0) >= 100:
+                last_numeric = idx
+        if last_numeric is None:
+            continue
+
+        tokens = _numeric_tokens(doc.lines[last_numeric])
+        raw_val = _parse_amount_token(tokens[0])
+        if raw_val is None:
+            continue
+        unit_scale = _detect_unit_scale(
+            doc.lines,
+            last_numeric,
+            dominant_scale=doc.dominant_unit_scale,
+        )
+        value_mn = abs(round((raw_val * unit_scale) / 1e6, 4))
+        source = {
+            "tier": "L1",
+            "file": rel_file,
+            "line": last_numeric + 1,
+            "quote": _make_quote(doc.lines[last_numeric]),
+        }
+        note = (
+            f"资产负债表小节合计（原表无科目名，取「{header_hints[0]}」段内合计行 "
+            f"L{last_numeric + 1}）"
+        )
+        return ExtractionHit(value_mn=value_mn, source=source, note=note), None
+
+    return None, f"原文 {rel_file} 未在「{header_hints[0]}」段内找到小计行"
+
+
+def _hk_cumulative_col_index(window: str) -> int:
+    """Return 2 when an HK condensed income statement puts [3M, 3M] before [6M/9M, 6M/9M], else 0."""
+    header = window[:350]
+    pos_3m = -1
+    for tok in ("三個月", "三个月"):
+        p = header.find(tok)
+        if p >= 0:
+            pos_3m = p if pos_3m < 0 else min(pos_3m, p)
+    if pos_3m < 0:
+        return 0
+    pos_cum = -1
+    for tok in ("六個月", "六个月", "九個月", "九个月"):
+        p = header.find(tok)
+        if p >= 0:
+            pos_cum = p if pos_cum < 0 else min(pos_cum, p)
+    if pos_cum > pos_3m:
+        return 2
+    return 0
+
+
+def _extract_hk_revenue_subtotal_from_span(
+    doc: _Text,
+    span_start: int,
+    span_end: int,
+    rel_file: str,
+    field_name: str,
+    col_index: int,
+) -> Optional[ExtractionHit]:
+    """Handle Tencent-style HK income statements where `收入` is an un-numbered header followed by segment rows and a bare total row before `收入成本`/`銷售成本`."""
+    line_from = doc.line_of(span_start)
+    line_to = min(doc.line_of(span_end), len(doc.lines) - 1)
+    rev_idx: Optional[int] = None
+    cost_idx: Optional[int] = None
+    for idx in range(line_from, line_to + 1):
+        s = doc.lines[idx].strip()
+        if rev_idx is None and s == "收入":
+            rev_idx = idx
+            continue
+        if rev_idx is not None and (s.startswith("收入成本") or s.startswith("銷售成本")):
+            cost_idx = idx
+            break
+        if rev_idx is not None and idx - rev_idx > 30:
+            break
+    if rev_idx is None or cost_idx is None:
+        return None
+
+    # Collect trailing numeric-only lines right before cost_idx (after the last CJK sub-row).
+    tail_lines: list[int] = []
+    for idx in range(cost_idx - 1, rev_idx, -1):
+        s = doc.lines[idx].strip()
+        if not s:
+            continue
+        if _CJK_RE.search(s):
+            break
+        tail_lines.append(idx)
+    if not tail_lines:
+        return None
+    tail_lines.reverse()
+    joined = " ".join(doc.lines[i].strip() for i in tail_lines)
+    expected_cols = 4 if col_index == 2 else 2
+    formatted_vals: list[float] = []
+    for tok in _NUM_RE.findall(joined):
+        s = tok.strip()
+        if "," not in s and "." not in s and s.isdigit() and len(s) <= 2:
+            continue
+        val = _parse_amount_token(s)
+        if val is not None:
+            formatted_vals.append(val)
+    if len(formatted_vals) >= expected_cols:
+        raw_val: Optional[float] = formatted_vals[-2]
+    else:
+        raw_val = _extract_first_amount(joined, 0, col_index=col_index)
+    if raw_val is None or abs(raw_val) < 100:
+        return None
+    anchor_idx = tail_lines[0] if len(tail_lines) == 1 else tail_lines[min(1, len(tail_lines) - 1)]
+    unit_scale = _detect_unit_scale(
+        doc.lines,
+        anchor_idx,
+        dominant_scale=doc.dominant_unit_scale,
+    )
+    value_mn = abs(round((raw_val * unit_scale) / 1e6, 4))
+    source = {
+        "tier": "L1",
+        "file": rel_file,
+        "line": anchor_idx + 1,
+        "quote": _make_quote(joined),
+    }
+    return ExtractionHit(value_mn=value_mn, source=source, note="综合收益表分部汇总后收入合计行")
+
+
+def _extract_hk_field_from_doc(
+    doc: _Text,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    rule = HK_EXTRACTION_RULES.get(field_name)
+    if rule is None:
+        return None, f"不支持的港股原文抽取字段: {field_name}"
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    pattern, section_hints = rule
+    anchored = _find_section_spans(
+        doc,
+        section_hints,
+        stop_hints_map=_HK_STATEMENT_STOP_HINTS,
+        skip_summary=True,
+    )
+    has_statement_anchor = not (len(anchored) == 1 and anchored[0] == (0, len(doc.flat)))
+
+    if has_statement_anchor and field_name in _HK_STRICT_SECTION_FIELDS:
+        scan_rounds: tuple[list[tuple[int, int]], ...] = (anchored,)
+    else:
+        scan_rounds = (anchored, [(0, len(doc.flat))])
+
+    for spans in scan_rounds:
+        for span_start, span_end in spans:
+            window = doc.flat[span_start:span_end]
+            col_index = (
+                _hk_cumulative_col_index(window)
+                if has_statement_anchor and section_hints is _HK_INCOME_HINTS
+                else 0
+            )
+            for m in pattern.finditer(window):
+                flat_start = span_start + m.start()
+                flat_end = span_start + m.end()
+                if field_name in _HK_LINE_START_FIELDS:
+                    line_no = doc.line_of(flat_start)
+                    raw_line = doc.lines[line_no].lstrip() if line_no < len(doc.lines) else ""
+                    if not raw_line.startswith(m.group(0)):
+                        continue
+                stream_pos = doc.stream_pos(flat_end)
+                snippet = doc.stream[stream_pos : stream_pos + 240]
+                if _is_multi_year_row(doc, flat_start):
+                    continue
+                raw_val = _extract_first_amount(snippet, 0, col_index=col_index)
+                if raw_val is None:
+                    continue
+                # Guard against picking footnote numbers or tiny stray integers in prose
+                if (
+                    field_name not in PER_SHARE_FIELDS
+                    and abs(raw_val) < 100
+                    and "," not in snippet[:40]
+                    and "." not in snippet[:40]
+                ):
+                    continue
+                return (
+                    _hit_from_flat(
+                        doc,
+                        flat_start,
+                        raw_val,
+                        rel_file,
+                        field_name=field_name,
+                    ),
+                    None,
+                )
+            if has_statement_anchor and field_name in ("operating_revenue", "total_revenue"):
+                sub_hit = _extract_hk_revenue_subtotal_from_span(
+                    doc, span_start, span_end, rel_file, field_name, col_index
+                )
+                if sub_hit is not None:
+                    return sub_hit, None
+
+    return None, f"原文 {rel_file} 未匹配到 {field_name} 对应科目行"
+
+
+def extract_hk_field_from_text(
+    text: str,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract a single HK standard field from filing plain text."""
+    return _extract_hk_field_from_doc(_compact(text.splitlines()), field_name, rel_file)
+
+
+def _extract_hk_total_shares_from_doc(
+    doc: _Text,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    for pattern in (HK_TOTAL_SHARES_RE, HK_ISSUED_SHARES_RE):
+        m = pattern.search(doc.flat)
+        if not m:
+            continue
+        try:
+            shares = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        if shares <= 0:
+            continue
+        line_no = doc.line_of(m.start())
+        source = {
+            "tier": "L1",
+            "file": rel_file,
+            "line": line_no + 1,
+            "quote": _make_quote(doc.flat[m.start() : m.end() + 8]),
+        }
+        return ExtractionHit(value_mn=shares, source=source), None
+    return None, f"原文 {rel_file} 未匹配到已发行股份总数"
+
+
+def extract_hk_total_shares_from_text(
+    text: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract HK issued share count from the annual report (已發行股份總數為 9,120,235,999股)."""
+    return _extract_hk_total_shares_from_doc(_compact(text.splitlines()), rel_file)
+
+
+# 有息負債 = 借貸/借款 + 應付票據 (+ 應付債券)。年報 MD&A 對「債務總額」的定義即借款及應付票據；
+# 不同公司用詞不同（騰訊「借款」、安踏「借貸」）。
+HK_DEBT_LABELS: tuple[str, ...] = ("借貸", "借款", "應付票據", "應付債券")
+
+
+def _extract_hk_interest_bearing_debt_from_doc(
+    doc: _Text,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    spans = _candidate_windows(doc, ("非流動負債", "流動負債", "總權益", "資產淨值", "權益總額"))
+    best: Optional[tuple[int, float, list[tuple[str, float, int]]]] = None
+    for span_start, span_end in spans:
+        seen: dict[str, int] = {}
+        hits: list[tuple[str, float, int]] = []
+        total = 0.0
+        for label in HK_DEBT_LABELS:
+            limit = 2 if label != "應付債券" else 3
+            for m in re.finditer(label, doc.flat[span_start:span_end]):
+                if seen.get(label, 0) >= limit:
+                    break
+                flat_end = span_start + m.end()
+                stream_pos = doc.stream_pos(flat_end)
+                val = _extract_first_amount(doc.stream[stream_pos : stream_pos + 120], 0)
+                if val is None or abs(val) < 100:
+                    continue
+                # The label's own line decides whether this is a movement line
+                # (「償還短期借款 (121,385)」) — the value may sit on the next line.
+                label_line = doc.line_of(flat_end - 1)
+                head = doc.lines[label_line] if label_line < len(doc.lines) else ""
+                if any(tok in head for tok in ("償還", "所得款項", "發行", "還款")):
+                    continue
+                seen[label] = seen.get(label, 0) + 1
+                hits.append((label, abs(val), label_line))
+                total += abs(val)
+        if total <= 0:
+            continue
+        if best is None or len(hits) > best[0]:
+            best = (len(hits), total, hits)
+
+    if best is None:
+        return None, f"原文 {rel_file} 未匹配到借款/借貸/应付票据科目行"
+
+    _count, total, hits = best
+    unit_scale = _detect_unit_scale(
+        doc.lines,
+        hits[0][2],
+        dominant_scale=doc.dominant_unit_scale,
+    )
+    val_mn = round((total * unit_scale) / 1e6, 4)
+    first_line = hits[0][2]
+    detail = " + ".join(f"{ln}{v:,.0f}(L{i + 1})" for ln, v, i in hits)
+    source = {
+        "tier": "L1",
+        "file": rel_file,
+        "line": first_line + 1,
+        "quote": _make_quote(doc.lines[first_line]) if first_line < len(doc.lines) else rel_file,
+    }
+    return (
+        ExtractionHit(value_mn=val_mn, source=source, note=f"有息负债合计: {detail}"),
+        None,
+    )
+
+
+def extract_hk_interest_bearing_debt_from_text(
+    text: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Sum the consolidated balance-sheet borrowing lines into interest_bearing_debt."""
+    return _extract_hk_interest_bearing_debt_from_doc(_compact(text.splitlines()), rel_file)
+
+
+def _extract_hk_capex_from_doc(
+    doc: _Text,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    found: dict[str, tuple[float, int]] = {}
+    for hint in ("投資活動", "融資活動", "現金流量表", None):
+        for span_start, span_end in _find_section_spans(
+            doc, (hint,) if hint else (), window=20000, skip_summary=True
+        ):
+            window = doc.flat[span_start:span_end]
+            for part_name, pats in HK_CAPEX_LINE_PATTERNS:
+                if part_name in found:
+                    continue
+                for pat in pats:
+                    matched = False
+                    for m in pat.finditer(window):
+                        flat_end = span_start + m.end()
+                        stream_pos = doc.stream_pos(flat_end)
+                        raw_val = _extract_first_amount(
+                            doc.stream[stream_pos : stream_pos + 120], 0, relaxed=True
+                        )
+                        if raw_val is None or abs(raw_val) < 10:
+                            continue
+                        found[part_name] = (abs(raw_val), doc.line_of(flat_end))
+                        matched = True
+                        break
+                    if matched:
+                        break
+        if "ppe" in found and "intangible" in found:
+            break
+
+    if "ppe" not in found or "intangible" not in found:
+        missing = [p for p in ("ppe", "intangible") if p not in found]
+        return None, f"港股原文 {rel_file} 缺少 CapEx 组成项: {', '.join(missing)}"
+
+    ppe_val, ppe_line = found["ppe"]
+    int_val, int_line = found["intangible"]
+    unit_scale = _detect_unit_scale(
+        doc.lines,
+        ppe_line,
+        dominant_scale=doc.dominant_unit_scale,
+    )
+    total_mn = round(((ppe_val + int_val) * unit_scale) / 1e6, 4)
+    source = {
+        "tier": "L1",
+        "file": rel_file,
+        "line": ppe_line + 1,
+        "quote": _make_quote(f"{doc.lines[ppe_line]} + {doc.lines[int_line]}"),
+    }
+    note = (
+        f"港股两行合计: 購置物業設備({ppe_val}, L{ppe_line + 1}) + "
+        f"購置無形資產({int_val}, L{int_line + 1})"
+    )
+    return ExtractionHit(value_mn=total_mn, source=source, note=note), None
+
+
+def extract_hk_capex_from_text(
+    text: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract HK capital_expenditure as sum of PPE + Intangible asset purchases (cash-flow basis)."""
+    return _extract_hk_capex_from_doc(_compact(text.splitlines()), rel_file)
+
+
+# Filename tokens that identify the report kind. `filings` writes `<code>_<name>_<year>_<an|q1|q3|interim>`
+# while legacy archives use `2025_annual.txt`; both must be recognised.
+_KIND_TOKENS: dict[str, tuple[str, ...]] = {
+    "FY": ("annual", "_an.", "_an_", "年报", "年報", "10-k", "10k"),
+    "H1": ("interim", "semiannual", "半年", "中报", "中期", "_h1", "_hb", "_ir.", "_ir_", "10-q", "10q"),
+    "Q1": ("_q1", "q1", "一季", "第一季"),
+    "Q3": ("_q3", "q3", "三季", "第三季"),
+}
+_EXCLUDED_NAME_TOKENS: tuple[str, ...] = ("摘要", "英文", "english", "annotated", "取消", "更正前")
+
+
+def _filing_kind(name: str) -> Optional[str]:
+    """Best-effort report kind from a filing filename; None when the name carries no tag."""
+    lowered = name.lower()
+    if any(tok in lowered for tok in _EXCLUDED_NAME_TOKENS):
+        return None
+    for kind in ("Q1", "Q3", "H1", "FY"):
+        for tok in _KIND_TOKENS[kind]:
+            if tok in lowered:
+                return kind
+    return None
+
+
+def _pick_filing_for_period(files: Sequence[Path], period: str) -> Optional[Path]:
+    """Select the .txt filing that actually corresponds to a period key (FY2025 / FY2025Q3 / FY2025H1).
+
+    Returns None rather than a best-effort guess: attaching an annual-report figure to a
+    quarterly period is silent data corruption, and the caller records the miss as a note.
+    """
+    txt_files = [p for p in files if p.suffix.lower() == ".txt"]
+    if not txt_files:
+        return None
+    m = re.match(r"^FY(\d{4})(Q[1-4]|H[12])?$", period)
+    if not m:
+        return None
+    year = m.group(1)
+    suffix = m.group(2) or "FY"
+    wanted_kind = {"FY": "FY", "H1": "H1", "H2": "FY", "Q1": "Q1", "Q2": "H1", "Q3": "Q3", "Q4": "FY"}[suffix]
+
+    year_matches = [p for p in txt_files if year in p.name]
+    if not year_matches:
+        return None
+
+    exact = [p for p in year_matches if _filing_kind(p.name) == wanted_kind]
+    if exact:
+        # Prefer the plain report over annotated/derived copies.
+        exact.sort(key=lambda p: (len(p.name), p.name))
+        return exact[0]
+
+    if wanted_kind == "FY":
+        untagged = [p for p in year_matches if _filing_kind(p.name) is None]
+        if untagged:
+            untagged.sort(key=lambda p: (len(p.name), p.name))
+            return untagged[0]
+    return None
+
+
+def _default_period_end(period: str) -> Optional[str]:
+    m = re.match(r"^FY(\d{4})(Q[1-4]|H[12])?$", period)
+    if not m:
+        return None
+    y = m.group(1)
+    suf = m.group(2) or "FY"
+    md = {
+        "FY": "12-31",
+        "Q4": "12-31",
+        "H2": "12-31",
+        "Q1": "03-31",
+        "Q2": "06-30",
+        "H1": "06-30",
+        "Q3": "09-30",
+    }.get(suf)
+    return f"{y}-{md}" if md else None
+
+
+def _default_fields_for_market(mkt: str) -> list[str]:
+    if mkt == "cn":
+        return list(CN_EXTRACTION_RULES.keys())
+    if mkt == "hk":
+        hk_fields = list(HK_EXTRACTION_RULES.keys())
+        for special in ("capital_expenditure", "total_shares", "interest_bearing_debt"):
+            if special not in hk_fields:
+                hk_fields.append(special)
+        return hk_fields
+    return []
+
+
+def _extract_one_field_from_doc(
+    doc: _Text,
+    mkt: str,
+    fname: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    if mkt == "cn":
+        return _extract_cn_field_from_doc(doc, fname, rel_file)
+    if mkt == "hk":
+        if fname == "capital_expenditure":
+            return _extract_hk_capex_from_doc(doc, rel_file)
+        if fname == "total_shares":
+            return _extract_hk_total_shares_from_doc(doc, rel_file)
+        if fname == "interest_bearing_debt":
+            return _extract_hk_interest_bearing_debt_from_doc(doc, rel_file)
+        hit, reason = _extract_hk_field_from_doc(doc, fname, rel_file)
+        if hit is not None or fname not in _HK_SECTION_TOTAL_SPECS:
+            return hit, reason
+        struct_hit, struct_reason = _extract_hk_section_total_from_doc(doc, fname, rel_file)
+        if struct_hit is not None:
+            return struct_hit, None
+        return struct_hit, f"{reason}；{struct_reason}"
+    return None, None
+
+
+def _parse_filing_cached(
+    filing_path: Path,
+    rel_file: str,
+    mkt: str,
+    fields_to_try: Sequence[str],
+    cache: Optional[L1ParseCache],
+) -> tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str]]:
+    """Parse one filing with optional persistent L1ParseCache lookup & write-back.
+
+    Returns ``(detected_currency, hits_map, misses_map)``.
+    """
+    cache_ver = f"{PARSER_VERSION}:{mkt}"
+    cached_payload = cache.load(filing_path, cache_ver) if cache is not None else None
+
+    hits_map: dict[str, dict[str, Any]] = {}
+    misses_map: dict[str, str] = {}
+    detected_ccy: Optional[str] = None
+    cached_fields: set[str] = set()
+
+    if isinstance(cached_payload, dict):
+        raw_ccy = cached_payload.get("detected_currency")
+        detected_ccy = raw_ccy if isinstance(raw_ccy, str) else None
+        raw_hits = cached_payload.get("hits")
+        if isinstance(raw_hits, dict):
+            hits_map = dict(raw_hits)
+        raw_misses = cached_payload.get("misses")
+        if isinstance(raw_misses, dict):
+            misses_map = dict(raw_misses)
+        raw_done = cached_payload.get("extracted_fields")
+        if isinstance(raw_done, list):
+            cached_fields = {str(x) for x in raw_done}
+
+    remaining = [f for f in fields_to_try if f not in cached_fields]
+    if not remaining and cached_payload is not None:
+        return detected_ccy, hits_map, misses_map
+
+    try:
+        text = filing_path.read_text(encoding="utf-8")
+    except OSError:
+        return detected_ccy, hits_map, misses_map
+
+    if detected_ccy is None:
+        detected_ccy = detect_filing_currency(text)
+
+    doc = _compact(text.splitlines())
+    for fname in remaining:
+        hit, reason = _extract_one_field_from_doc(doc, mkt, fname, rel_file)
+        if hit is not None:
+            entry: dict[str, Any] = {
+                "value_mn": hit.value_mn,
+                "source": hit.source,
+            }
+            if hit.note:
+                entry["note"] = hit.note
+            hits_map[fname] = entry
+            misses_map.pop(fname, None)
+        elif reason:
+            misses_map[fname] = reason
+        cached_fields.add(fname)
+
+    if cache is not None:
+        cache.save(
+            filing_path,
+            cache_ver,
+            {
+                "detected_currency": detected_ccy,
+                "hits": hits_map,
+                "misses": misses_map,
+                "extracted_fields": sorted(cached_fields),
+            },
+        )
+
+    return detected_ccy, hits_map, misses_map
+
+
+def build_fallback_patch(
+    symbol: str,
+    periods: Sequence[str],
+    ir_store: IrMaterialsStore,
+    currency: str,
+    *,
+    period_ends: Optional[dict[str, str]] = None,
+    market: Optional[str] = None,
+    target_fields: Optional[Sequence[str]] = None,
+    cache_dir: Optional[Path] = None,
+    max_workers: int = 4,
+) -> dict[str, Any]:
+    """Build an incremental L1 patch bundle from local IR filing .txt files.
+
+    Designed to be merged with `bundle_io.merge_bundles(base, patch)` so existing
+    non-null values are never overwritten. Supports persistent `L1ParseCache`
+    lookup and multi-threaded parallel parsing across periods.
+    """
+    canon = canonical_symbol(symbol)
+    mkt = (market or market_code(canon)).lower()
+    ccy = currency.upper()
+    std_fields = load_standard_fields()
+    all_files = ir_store.find_filings(canon)
+    cdir = ir_store.company_dir(canon)
+
+    if target_fields is not None:
+        fields_to_try = [f for f in target_fields if f in std_fields]
+    else:
+        fields_to_try = [f for f in _default_fields_for_market(mkt) if f in std_fields]
+
+    cache = L1ParseCache(cache_dir) if cache_dir is not None else None
+
+    tasks: list[tuple[str, Path, str]] = []
+    for period in periods:
+        filing_path = _pick_filing_for_period(all_files, period)
+        if filing_path is None:
+            continue
+        try:
+            rel_file = filing_path.relative_to(cdir.parent).as_posix()
+        except ValueError:
+            rel_file = filing_path.name
+        tasks.append((period, filing_path, rel_file))
+
+    parsed_by_period: dict[str, tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str]]] = {}
+    if len(tasks) <= 1:
+        for period, filing_path, rel_file in tasks:
+            parsed_by_period[period] = _parse_filing_cached(
+                filing_path, rel_file, mkt, fields_to_try, cache
+            )
+    else:
+        workers = max(1, min(max_workers, len(tasks)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fut_map = {
+                period: pool.submit(
+                    _parse_filing_cached, filing_path, rel_file, mkt, fields_to_try, cache
+                )
+                for period, filing_path, rel_file in tasks
+            }
+            for period, fut in fut_map.items():
+                parsed_by_period[period] = fut.result()
+
+    ccy_counts: dict[str, int] = {}
+    for _period, (det_ccy, _hits, _misses) in parsed_by_period.items():
+        if det_ccy:
+            ccy_counts[det_ccy] = ccy_counts.get(det_ccy, 0) + 1
+    detected_currency: Optional[str] = (
+        max(ccy_counts.items(), key=lambda kv: kv[1])[0] if ccy_counts else None
+    )
+
+    patch_fields: dict[str, dict[str, Any]] = {}
+    notes: list[str] = []
+
+    for period, _filing_path, _rel_file in tasks:
+        _det_ccy, hits_map, misses_map = parsed_by_period[period]
+        pe = (period_ends or {}).get(period) or _default_period_end(period)
+
+        for fname in fields_to_try:
+            spec = std_fields.get(fname)
+            if spec is None:
+                continue
+            hit_data = hits_map.get(fname)
+            if hit_data is None:
+                reason = misses_map.get(fname)
+                if reason:
+                    notes.append(f"{fname}@{period}: {reason}")
+                continue
+
+            is_shares = fname in SHARES_FIELDS
+            unit_val = (
+                "shares"
+                if is_shares
+                else (f"{ccy}_ps" if fname in PER_SHARE_FIELDS else f"{ccy}_mn")
+            )
+            entry = patch_fields.setdefault(
+                fname,
+                {
+                    "unit": unit_val,
+                    "cumulative": CUMULATIVE_BY_STATEMENT[spec["statement"]],
+                    "values": {},
+                },
+            )
+            if fname == "deferred_revenue":
+                entry.setdefault("basis", "current")
+            val_num = float(hit_data["value_mn"])
+            cell: dict[str, Any] = {
+                "value": val_num,
+                "source": dict(hit_data["source"]),
+            }
+            if pe:
+                cell["period_end"] = pe
+            if hit_data.get("note"):
+                cell["note"] = hit_data["note"]
+            if val_num == 0.0:
+                cell["asserted_zero"] = True
+            entry["values"][period] = cell
+
+    return {
+        "schema_version": "1.0",
+        "meta": {},
+        "fields": patch_fields,
+        "issues": [],
+        "_fallback_notes": notes,
+        "_detected_currency": detected_currency,
+    }

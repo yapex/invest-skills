@@ -1,0 +1,16 @@
+# invest 域跨平台配置（可选本机适配器，2026-09-24 建立；零本机绝对路径硬编码）
+#
+# 三层解析优先级（paths.py 实现）：
+#   1. 环境变量直接覆盖（如 INVEST_TMP=/your/path，临时调试/本机目录覆写）
+#   2. 平台探测：WORKBUDDY_* 环境特征 → workbuddy；否则 → hermes（默认）
+#   3. 本文件 [platform.<平台>] 段的值（相对路径挂在系统临时目录 tempfile.gettempdir() 下）
+#
+# 维护铁律：
+# - 改本文件必须核对 paths.py 消费者与 test_bundle.py 中的 PathsTest
+# - 散文侧（SKILL.md 里的 🔀 分叉、工具映射）规范见同目录 platform-adapters.md
+
+[platform.hermes]
+invest_tmp = "invest-skills/hermes"
+
+[platform.workbuddy]
+invest_tmp = "invest-skills/workbuddy"
