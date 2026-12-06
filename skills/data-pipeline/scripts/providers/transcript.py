@@ -115,6 +115,14 @@ def _bad_page(text: str) -> bool:
     return ("404" in head and "not found" in head.lower()) or "Page not found" in head
 
 
+def _infer_transcript_tier(source: str) -> str:
+    """Infer H8-compliant evidence tier label (`L1` for official CNINFO IR PDFs, `L3` for third-party web)."""
+    low = (source or "").lower()
+    if "cninfo.com.cn" in low or "巨潮公告" in source:
+        return "L1"
+    return "L3（单源第三方转写，公告数字对账后升 L1.5）"
+
+
 class TranscriptProvider:
     """Download and archive earnings call transcripts / CN IR minutes."""
 
@@ -498,7 +506,16 @@ class TranscriptProvider:
                 raise CallerError(f"Invalid transcript period tag: {tag!r}") from exc
             today_str = datetime.date.today().isoformat()
             out_path = tdir / f"{safe_tag}_transcript.md"
-            header = f"# {canon} {safe_tag} transcript\n来源: {result['source']}\n拉取: {today_str}\n\n"
+            url_match = re.search(r"https?://[^\s)]+", result["source"])
+            url_val = url_match.group(0) if url_match else result["source"]
+            tier_val = _infer_transcript_tier(result["source"])
+            header = (
+                f"# {canon} {safe_tag} transcript\n"
+                f"来源: {result['source']}\n"
+                f"URL: {url_val}\n"
+                f"拉取日: {today_str}\n"
+                f"层级: {tier_val}\n\n"
+            )
             atomic_write_text(out_path, header + result["content"])
             tag = safe_tag
 
@@ -507,6 +524,7 @@ class TranscriptProvider:
                 "path": str(out_path),
                 "period": tag,
                 "source": result["source"],
+                "tier": "L1" if tier_val.startswith("L1") else "L3",
             }
             if result.get("pdf_path"):
                 data["pdf_path"] = result["pdf_path"]

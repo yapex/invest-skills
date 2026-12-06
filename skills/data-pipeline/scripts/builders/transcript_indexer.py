@@ -13,7 +13,7 @@ _INDEXABLE_EXTS = frozenset({".md", ".txt"})
 
 _SOURCE_LINE_RE = re.compile(r"^\s*(?:来源|來源|source)\s*[:：]\s*(.+?)\s*$", re.IGNORECASE)
 _META_LINE_RE = re.compile(
-    r"^\s*(?:#.*|(?:来源|來源|拉取|抓取|日期|时间|source|fetched|date|url)\s*[:：].*|[-=*_]{3,})\s*$",
+    r"^\s*(?:#.*|(?:来源|來源|拉取日|拉取|抓取|日期|时间|层级|層級|source|fetched|date|url|tier)\s*[:：].*|[-=*_]{3,})\s*$",
     re.IGNORECASE,
 )
 

@@ -501,6 +501,9 @@ def _extract_table(
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     # key = (end_iso, period_type, field) -> (priority_idx, filed_iso, form_rank)
     best_meta: dict[tuple[str, str, str], tuple[int, str, int]] = {}
+    # Earliest first-filing date per period (for point-in-time pe_ttm disclosure gating;
+    # later 10-K/10-Q comparative rows repeat historical ends with newer filed dates).
+    earliest_filed: dict[tuple[str, str], str] = {}
     detected_ccy: Optional[str] = None
 
     candidates: list[tuple[str, int, dict[str, Any], str, Optional[int], float]] = []
@@ -548,6 +551,11 @@ def _extract_table(
         amend_rank = 1 if form.endswith("/A") else 0
         row_key = (end_iso, period_type)
         cell_key = (end_iso, period_type, field_name)
+
+        if filed_iso and filed_iso >= end_iso and not item.get("_fp_trusted"):
+            prev_ef = earliest_filed.get(row_key)
+            if prev_ef is None or filed_iso < prev_ef:
+                earliest_filed[row_key] = filed_iso
 
         prev = best_meta.get(cell_key)
         if prev is not None:
@@ -606,6 +614,10 @@ def _extract_table(
             st = row.get("ShortTermDebt")
             if lt is not None or st is not None:
                 row["TotalDebt"] = float(lt or 0.0) + float(st or 0.0)
+
+    # Record earliest original filing date in `disclosed_at` while keeping latest `filed`
+    for row_key, row in rows_by_key.items():
+        row["disclosed_at"] = earliest_filed.get(row_key) or row.get("filed")
 
     # Sort descending by _date, with FY before Q on tie
     ordered = sorted(

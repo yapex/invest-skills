@@ -19,7 +19,7 @@ from builders.l1_cache import L1ParseCache
 from core.symbols import canonical_symbol, market_code
 from storage.ir_materials import IrMaterialsStore
 
-PARSER_VERSION = "2.5"
+PARSER_VERSION = "2.6"
 
 # Numeric token pattern: optional parens or minus, digits with optional commas and decimals
 _NUM_RE = re.compile(r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|-?\d[\d,]*(?:\.\d+)?")
@@ -28,10 +28,15 @@ _NUM_OR_DASH_RE = re.compile(
 )
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _NOTE_REF_RE = re.compile(r"[（(]?\s*附[註注]\s*\d{0,3}(?:\([a-z0-9]+\))*\s*[）)]?", re.IGNORECASE)
+_CN_SEC_NOTE_REF_RE = re.compile(
+    r"(?:[一二三四五六七八九十百]+[、.．]?[（(]\d{1,3}[）)](?:[（(][a-z0-9]{1,4}[）)])*[\s,，、;；]*)+",
+    re.IGNORECASE,
+)
 _SUB_NOTE_RE = re.compile(r"(?:\([a-z]{1,3}\)|\([ivx]{1,4}\))+", re.IGNORECASE)
 _CN_HINT_PAREN_RE = re.compile(
     r"[（(][^）)\n]{0,24}(?:填列|股东权益|所有者权益|亏损|损失|减少)[^）)\n]{0,12}[）)]"
 )
+_PROSE_UNIT_SUFFIX_RE = re.compile(r"^\s*[亿億万萬%％倍年月日个個家项項]")
 _MAX_VALUE_GAP = 16
 _YEAR_LIKE_RE = re.compile(r"^(?:19|20)\d{2}$")
 
@@ -40,7 +45,7 @@ _YEAR_LIKE_RE = re.compile(r"^(?:19|20)\d{2}$")
 # document's dominant unit can be counted without the patterns shadowing each other
 # (「单位：千元」 would otherwise also satisfy the looser 「单位：元」 rule).
 _UNIT_ANY_RE = re.compile(
-    r"(?:单位|單位)\s*[：:]\s*[^\n]{0,20}?(亿元|億元|百万元|百萬元|万元|萬元|千元|元)"
+    r"(?:单位|單位)\s*(?:[：:]|为|為)\s*[^\n]{0,20}?(亿元|億元|百万元|百萬元|万元|萬元|千元|元)"
     r"|(人民幣百萬元|人民币百万元|RMB\s*million|人民幣千元|人民币千元|RMB\s*thousand"
     r"|港幣百萬元|港元百萬元|HK\$\s*million|港幣千元|港元千元|HK\$\s*thousand"
     r"|美元百萬元|美元百万元|US\$\s*million|美元千元|US\$\s*thousand)",
@@ -157,151 +162,167 @@ class ExtractionHit:
 # ---------------------------------------------------------------------------
 # Labels are matched against the compacted stream (see `_compact`), so no line-boundary
 # anchors: PDF text extraction routinely splits a label across two or three lines.
+_CN_INCOME_HINTS: tuple[str, ...] = ("合并及公司利润表", "合并利润表", "利润表")
+_CN_BALANCE_HINTS: tuple[str, ...] = ("合并及公司资产负债表", "合并资产负债表", "资产负债表")
+_CN_CASHFLOW_HINTS: tuple[str, ...] = ("合并及公司现金流量表", "合并现金流量表", "现金流量表")
+
 CN_EXTRACTION_RULES: dict[str, tuple[tuple[re.Pattern[str], ...], tuple[str, ...]]] = {
     # Income statement
     "total_revenue": (
         (re.compile(r"营业总收入"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "operating_revenue": (
         (re.compile(r"(?<![总非他主])营业收入"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "operating_cost": (
         (re.compile(r"(?<![总非他主])营业成本"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "sell_expense": (
         (re.compile(r"销售费用"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "admin_expense": (
         (re.compile(r"管理费用"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "rd_expense": (
         (re.compile(r"研发费用"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "finance_expense": (
         (re.compile(r"财务费用"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "tax_surcharge": (
         (re.compile(r"税金及附加"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "operating_profit": (
         (re.compile(r"营业利润"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "total_profit": (
         (re.compile(r"利润总额"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "income_tax": (
         (re.compile(r"所得税费用"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "net_profit": (
         (re.compile(r"(?<![的营扣])净利润"),),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "parent_net_profit": (
         (
             re.compile(r"归属于母公司(?:股东|所有者)的净利润"),
             re.compile(r"归属于上市公司股东的净利润"),
         ),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     "minority_interest_income": (
         (
             re.compile(r"少数股东损益"),
             re.compile(r"归属于少数股东的(?:净利润|损益)"),
         ),
-        ("合并利润表", "利润表"),
+        _CN_INCOME_HINTS,
     ),
     # Balance sheet
     "cash_and_equivalents": (
         (re.compile(r"货币资金"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "accounts_receivable": (
         (re.compile(r"(?<![他及和])应收账款"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "inventory": (
         (re.compile(r"存货"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "contract_liab": (
         (re.compile(r"合同负债"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "fixed_assets": (
         (re.compile(r"(?<![建置买])固定资产(?!清理|折旧|减值)"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "construction_in_progress": (
         (re.compile(r"在建工程"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "goodwill": (
         (re.compile(r"商誉(?!减值)"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "total_assets": (
         (re.compile(r"资产总计"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "total_liabilities": (
         (re.compile(r"(?<![动動])负债合计"),),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "parent_equity": (
         (
             re.compile(r"归属于母公司(?:所有者|股东)权益(?:[（(][^）)]{0,10}[）)])?合计"),
             re.compile(r"归属于母公司(?:所有者|股东)权益"),
         ),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     "total_equity": (
         (
             re.compile(r"(?<![司和])(?:所有者|股东)权益(?:[（(][^）)]{0,10}[）)])?合计"),
         ),
-        ("合并资产负债表", "资产负债表"),
+        _CN_BALANCE_HINTS,
     ),
     # Cash flow statement
     "operating_cash_flow": (
-        (re.compile(r"经营活动产生的现金流量净额"),),
-        ("合并现金流量表", "现金流量表"),
+        (
+            re.compile(
+                r"经营活动(?:产生(?:[/╱][（(]使用[）)])?|[（(]使用[）)][/╱]产生)的现金流量净额"
+            ),
+        ),
+        _CN_CASHFLOW_HINTS,
     ),
     "investing_cash_flow": (
-        (re.compile(r"投资活动产生的现金流量净额"),),
-        ("合并现金流量表", "现金流量表"),
+        (
+            re.compile(
+                r"投资活动(?:产生(?:[/╱][（(]使用[）)])?|[（(]使用[）)][/╱]产生)的现金流量净额"
+            ),
+        ),
+        _CN_CASHFLOW_HINTS,
     ),
     "financing_cash_flow": (
-        (re.compile(r"筹资活动产生的现金流量净额"),),
-        ("合并现金流量表", "现金流量表"),
+        (
+            re.compile(
+                r"筹资活动(?:产生(?:[/╱][（(]使用[）)])?|[（(]使用[）)][/╱]产生)的现金流量净额"
+            ),
+        ),
+        _CN_CASHFLOW_HINTS,
     ),
     "capital_expenditure": (
         (
             re.compile(r"购建固定资产、无形资产和其他长期资产所?支付的现金"),
             re.compile(r"购建固定资产、无形资产和其他长期资产所?支付现金"),
         ),
-        ("合并现金流量表", "现金流量表"),
+        _CN_CASHFLOW_HINTS,
     ),
     "cash_from_sales": (
         (re.compile(r"销售商品、提供劳务收到的现金"),),
-        ("合并现金流量表", "现金流量表"),
+        _CN_CASHFLOW_HINTS,
     ),
     "dividends_paid": (
         (re.compile(r"分配股利、利润或偿付利息所?支付的现金"),),
-        ("合并现金流量表", "现金流量表"),
+        _CN_CASHFLOW_HINTS,
     ),
     "buyback_paid": (
         (re.compile(r"回购股份所?支付的现金"),),
-        ("合并现金流量表", "现金流量表"),
+        _CN_CASHFLOW_HINTS,
     ),
 }
 
@@ -311,11 +332,24 @@ _CN_FIELD_NOTES: dict[str, str] = {
 }
 
 # CN consolidated statement stop-markers so empty rows in consolidated statements
-# never spill over into parent-only statements.
+# never spill over into parent-only statements or subsequent statements.
 _CN_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
-    "合并资产负债表": ("母公司资产负债表", "合并利润表"),
-    "合并利润表": ("母公司利润表", "合并现金流量表"),
-    "合并现金流量表": ("母公司现金流量表", "合并所有者权益变动表"),
+    "合并资产负债表": ("母公司资产负债表", "合并利润表", "合并及公司利润表"),
+    "合并及公司资产负债表": ("合并及公司利润表", "合并利润表"),
+    "合并利润表": ("母公司利润表", "合并现金流量表", "合并及公司现金流量表"),
+    "合并及公司利润表": ("合并及公司现金流量表", "合并现金流量表", "母公司利润表"),
+    "合并现金流量表": (
+        "母公司现金流量表",
+        "合并所有者权益变动表",
+        "合并及公司股东权益变动表",
+        "合并及公司所有者权益变动表",
+    ),
+    "合并及公司现金流量表": (
+        "合并及公司股东权益变动表",
+        "合并及公司所有者权益变动表",
+        "合并所有者权益变动表",
+        "财务报表附注",
+    ),
 }
 
 # CN fields that may legitimately be absent/blank on a statement; do not scan
@@ -732,6 +766,16 @@ _TOC_OTHER_STATEMENTS: tuple[str, ...] = (
     "綜合權益變動表",
     "綜合現金流量表",
     "財務報表附註",
+    "合并资产负债表",
+    "合并利润表",
+    "合并现金流量表",
+    "母公司资产负债表",
+    "母公司利润表",
+    "合并所有者权益变动表",
+    "合并及公司资产负债表",
+    "合并及公司利润表",
+    "合并及公司现金流量表",
+    "财务报表附注",
 )
 
 
@@ -739,10 +783,14 @@ def _is_summary_span(doc: _Text, pos: int) -> bool:
     """Return True if the heading at `pos` belongs to a 5-year summary, TOC/auditor list, or prose mention."""
     line_no = doc.line_of(pos)
     line_text = doc.lines[line_no].strip() if line_no < len(doc.lines) else ""
-    if len(line_text) > 36 or any(p in line_text for p in ("。", "，", "；", "：", "確認", "載於", "貸入")):
+    if len(line_text) > 36 or any(
+        p in line_text for p in ("。", "，", "；", "：", "確認", "載於", "貸入", "确认", "载于")
+    ):
         return True
-    around = doc.flat[max(0, pos - 16) : min(pos + 32, len(doc.flat))]
-    if "摘要" in around or "概要" in around:
+    if re.search(r"[\.·…]{3,}\s*\d+$", line_text):
+        return True
+    around = doc.flat[max(0, pos - 24) : min(pos + 32, len(doc.flat))]
+    if any(tok in around for tok in ("摘要", "概要", "分季度", "主要会计数据", "主要财务指标", "目录")):
         return True
     header = doc.flat[pos : min(pos + 220, len(doc.flat))]
     years = list(dict.fromkeys(_CN_YEAR_RE.findall(header)))
@@ -839,6 +887,15 @@ def _extract_first_amount(
     """
     pat = _NUM_OR_DASH_RE if col_index > 0 else _NUM_RE
     tail = line[label_end:]
+    while tail:
+        stripped = tail.lstrip(" ,，、;；")
+        for prefix_re in (_CN_SEC_NOTE_REF_RE, _NOTE_REF_RE, _CN_HINT_PAREN_RE):
+            pm = prefix_re.match(stripped)
+            if pm:
+                stripped = stripped[pm.end() :]
+        if stripped == tail:
+            break
+        tail = stripped
     matches = list(pat.finditer(tail))
     if not matches and next_line is not None:
         tail = next_line
@@ -850,7 +907,8 @@ def _extract_first_amount(
     collected: list[float] = []
     for i, m in enumerate(matches):
         raw_gap = tail[scan_start : m.start()]
-        gap = _NOTE_REF_RE.sub("", raw_gap)
+        gap = _CN_SEC_NOTE_REF_RE.sub("", raw_gap)
+        gap = _NOTE_REF_RE.sub("", gap)
         gap = _CN_HINT_PAREN_RE.sub("", gap)
         gap = _SUB_NOTE_RE.sub("", gap)
         if relaxed:
@@ -859,6 +917,10 @@ def _extract_first_amount(
             if len(gap) > 60 or gap.rstrip().endswith(("。", "，")):
                 break
         elif len(gap) > _MAX_VALUE_GAP or _CJK_RE.search(gap):
+            break
+        if _PROSE_UNIT_SUFFIX_RE.match(tail[m.end() : m.end() + 8]):
+            if not collected:
+                return None
             break
         token = m.group(0).strip()
         if token in ("–", "—"):
@@ -958,14 +1020,11 @@ def _extract_cn_field_from_doc(
     anchored = _find_section_spans(
         doc,
         section_hints,
+        window=16000,
         stop_hints_map=_CN_STATEMENT_STOP_HINTS,
+        skip_summary=True,
     )
-    has_statement_anchor = not (len(anchored) == 1 and anchored[0] == (0, len(doc.flat)))
-
-    if has_statement_anchor and field_name in _CN_STRICT_SECTION_FIELDS:
-        scan_rounds: tuple[list[tuple[int, int]], ...] = (anchored,)
-    else:
-        scan_rounds = (anchored, [(0, len(doc.flat))])
+    scan_rounds: tuple[list[tuple[int, int]], ...] = (anchored,)
 
     field_note = _CN_FIELD_NOTES.get(field_name)
     for spans in scan_rounds:
@@ -1460,6 +1519,14 @@ _KIND_TOKENS: dict[str, tuple[str, ...]] = {
     "Q3": ("_q3", "q3", "三季", "第三季"),
 }
 _EXCLUDED_NAME_TOKENS: tuple[str, ...] = ("摘要", "英文", "english", "annotated", "取消", "更正前")
+_LEADING_CODE_PREFIX_RE = re.compile(r"^(?:(?:sh|sz|bj|hk)\d{4,6}|\d{5,6})[_\-]", re.IGNORECASE)
+
+
+def _filename_matches_year(name: str, year: str) -> bool:
+    """Match a 4-digit report year in a filing filename without matching leading ticker codes (e.g. 02020_)."""
+    stem = Path(name).stem
+    body = _LEADING_CODE_PREFIX_RE.sub("", stem, count=1)
+    return re.search(rf"(?<!\d){re.escape(year)}(?!\d)", body) is not None
 
 
 def _filing_kind(name: str) -> Optional[str]:
@@ -1490,7 +1557,7 @@ def _pick_filing_for_period(files: Sequence[Path], period: str) -> Optional[Path
     suffix = m.group(2) or "FY"
     wanted_kind = {"FY": "FY", "H1": "H1", "H2": "FY", "Q1": "Q1", "Q2": "H1", "Q3": "Q3", "Q4": "FY"}[suffix]
 
-    year_matches = [p for p in txt_files if year in p.name]
+    year_matches = [p for p in txt_files if _filename_matches_year(p.name, year)]
     if not year_matches:
         return None
 

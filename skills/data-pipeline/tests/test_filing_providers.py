@@ -527,7 +527,21 @@ def test_transcript_no_stale_cache_short_circuit_and_stockanalysis(
     assert env.data["period"] == "2026Q3"
     saved = Path(env.data["path"])
     assert saved.name == "2026Q3_transcript.md"
-    assert "Tim Cook" in saved.read_text(encoding="utf-8")
+    saved_text = saved.read_text(encoding="utf-8")
+    assert "Tim Cook" in saved_text
+    assert "层级: L3" in saved_text
+    assert "URL: https://stockanalysis.com/quote/AAPL/transcripts/q3-2026/" in saved_text
+
+    # H8 header check compatibility via earnings-teardown/_transcript_util.py
+    import importlib.util
+
+    tu_path = Path(__file__).resolve().parents[2] / "earnings-teardown" / "scripts" / "_transcript_util.py"
+    tu_spec = importlib.util.spec_from_file_location("_test_transcript_util", tu_path)
+    assert tu_spec is not None and tu_spec.loader is not None
+    tu_mod = importlib.util.module_from_spec(tu_spec)
+    tu_spec.loader.exec_module(tu_mod)
+    assert tu_mod.header_missing_fields(saved_text) == []
+    assert tu_mod.parse_header(saved_text) == ("L3", [])
 
     # Now requesting period="2026Q3" again hits local cache without HTTP
     monkeypatch.setattr(
@@ -576,7 +590,19 @@ def test_transcript_cninfo_ir_pdf_to_txt_and_empty_fallback(
     assert env.data["period"] == "2026H1"
     assert any("不一致" in n for n in env.notes)
     assert Path(env.data["path"]).name == "2026H1_transcript.md"
-    assert "渠道库存" in Path(env.data["path"]).read_text(encoding="utf-8")
+    cn_text = Path(env.data["path"]).read_text(encoding="utf-8")
+    assert "渠道库存" in cn_text
+    assert "层级: L1\n" in cn_text
+
+    import importlib.util
+
+    tu_path = Path(__file__).resolve().parents[2] / "earnings-teardown" / "scripts" / "_transcript_util.py"
+    tu_spec = importlib.util.spec_from_file_location("_test_transcript_util", tu_path)
+    assert tu_spec is not None and tu_spec.loader is not None
+    tu_mod = importlib.util.module_from_spec(tu_spec)
+    tu_spec.loader.exec_module(tu_mod)
+    assert tu_mod.header_missing_fields(cn_text) == []
+    assert tu_mod.parse_header(cn_text) == ("L1", [])
 
     # Exhausted all sources -> explicit not-found payload (must still pass envelope validation,
     # otherwise the whole domain aborts instead of returning the manual retrieval guide)
