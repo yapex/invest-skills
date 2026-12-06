@@ -4,9 +4,10 @@ version: 0.1.0
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，
-  按各业务 skill 的 ../<skill>/data-requirements.md 与 markets/*/requirements.md 备包，采集三表、不复权行情、原件、电话会与汇率，支持当日合规包快检复用（--reuse）、缺口补齐与并发批量构建，
-  产出 bundle.json 与 manifest.json 并经 validate_bundle.py 自检。通过独立 pyproject.toml 由 uv 管理依赖，不进云端沙箱。
-  触发词：取数、拉数据、生成数据包、构建 bundle、缺 bundle.json、按 data-requirements 备包、补齐缺口字段、刷新过期数据包、财报拆解备料、排雷备料、3R备料、下载财报、拉行情、抓公告、电话会纪要、核验原文引用、data-pipeline。
+  支持一站式 prepare（同时备齐 ir-materials 财报/电话会/公告原件并构建或复用 bundle.json + manifest.json 落库 invest-db；加 --materials-only 仅备原件零写库）与 build --reuse，
+  按各业务 skill 的 ../<skill>/data-requirements.md 与 markets/*/requirements.md 备包，采集三表、不复权行情、原件、电话会与汇率，支持缺口补齐与并发批量构建，经 validate_bundle.py 自检。通过独立 pyproject.toml 由 uv 管理依赖，不进云端沙箱。
+  触发词：prepare、准备材料、准备数据和材料、备齐财报材料、分析前备料、准备XX最新财报、取数、拉数据、生成数据包、构建 bundle、缺 bundle.json、按 data-requirements 备包、补齐缺口字段、刷新过期数据包、财报拆解备料、排雷备料、3R备料、下载财报、拉行情、抓公告、电话会纪要、核验原文引用、data-pipeline。
+  （仅备齐原件材料与构建合规数据包归本技能；撰写拆解/排雷/3R 分析报告分别归 earnings-teardown / risk-scan / 3r-framework。）
 ---
 
 # data-pipeline — 本机联网数据生产者与一手材料管线（V2 Filings-First）
