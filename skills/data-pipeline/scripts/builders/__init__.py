@@ -11,6 +11,7 @@ from builders.filings_fallback import (
     extract_hk_capex_from_text,
 )
 from builders.market_series import build_close_series, build_pe_ttm_series
+from builders.material_preparer import prepare_materials, prepare_materials_many
 
 __all__ = [
     "TARGET_SKILLS_MAP",
@@ -24,4 +25,6 @@ __all__ = [
     "infer_fiscal_year_end",
     "infer_period_key",
     "map_financials_envelope",
+    "prepare_materials",
+    "prepare_materials_many",
 ]

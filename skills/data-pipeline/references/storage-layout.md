@@ -17,6 +17,9 @@
     ├── <同前缀>.txt                       # PyMuPDF 逐页提取的 UTF-8 纯文本（同目录同名）
     ├── <ticker>_<name>_<year>_an.html     # 美股 SEC EDGAR 原始 HTML
     ├── <同前缀>.txt                       # html2text 清洗后的 UTF-8 纯文本
+    ├── <code>_<名称>_<year>_notice_<kw>.pdf/.txt  # A 股关键公告（由 prepare 按关键词拉取）
+    ├── notices_index.json                 # prepare 写入的近期公告列表索引
+    ├── materials_index.json               # prepare 写入的全量备料汇总索引（含 latest_filing 等）
     └── transcripts/              # 电话会逐字稿与 IR 投资者关系纪要独立子目录
         └── <period>_*.txt        # 支持 .txt / .md / .pdf / .html / .htm 检索
 ```

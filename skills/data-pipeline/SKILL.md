@@ -18,7 +18,7 @@ description: >
 
 | 分类 | 文件 | 用途 |
 |---|---|---|
-| 主入口与依赖 | `scripts/data_pipeline.py`、`scripts/bench_pipeline.py`、`pyproject.toml` | 8 子命令统一 CLI；端到端与分阶段延迟基准脚本；独立 `uv` 依赖清单与 pytest 配置 |
+| 主入口与依赖 | `scripts/data_pipeline.py`、`scripts/bench_pipeline.py`、`pyproject.toml` | 9 子命令统一 CLI；端到端与分阶段延迟基准脚本；独立 `uv` 依赖清单与 pytest 配置 |
 | 架构与扩展 | `references/architecture.md` | V2 Filings-First 四层架构（L1 财报核心 → L1.5 电话会 → L2 退居行情与兜底）与五项性能优化 |
 | 数据源矩阵 | `references/providers.md` | 14 个 provider 的域×市场能力矩阵、默认路由链、环境变量/凭据配置与新增适配器指南 |
 | 字段映射与估值序列 | `references/bundle-mapping.md` | 外部字段 → `../invest-shared/standard-fields.json` 映射原则、防毒映射清单、财年键与 `pe_ttm` 逐点披露日闸门 |
@@ -32,8 +32,8 @@ description: >
 `data-pipeline` V2 确立 **Filings-First（L1 财报核心 → L1.5 电话会 → L2 结构化退居行情与兜底）** 原则，把外部异构数据源收敛为下游业务 skill 可直接消费的标准化产物：
 
 1. **Fetch 信封层**（`scripts/core/` + `scripts/providers/`）：14 个 provider 统一输出 `Envelope(domain, symbol, provider, data, as_of, ccy, degraded_from, notes)`，共享 `httpx` 连接池，经 `FallbackEngine` 执行**能力探测（`supports()`）**、瞬态重试、结构校验、分层 TTL 磁盘缓存（`profile` 30 天、其余自然日 + K 线增量拼接）、侧信道提取与 JSONL 归档。`westock` 优先直调本地缓存二进制并三表并发拉取；`financials` 按 `FINANCIALS_CHAINS`（CN `westock→hithink`、HK `westock`、US `sec_xbrl→westock`）并发拉取并**逐字段合并**。
-2. **Normalize / L1 优先解析层**（`scripts/builders/field_mapper.py` + `scripts/builders/filings_fallback.py` + `scripts/builders/l1_cache.py` + `scripts/builders/filing_fetcher.py` + `scripts/builders/transcript_indexer.py`）：
-   - **L1 优先**：`build` 默认自动补采缺失的 A/H 股财报原件（`filing_fetcher.py` 并发下载 + 多核 `pymupdf` PDF→TXT）并按全三大表规则解析（命中 `l1_parsed/` 指纹缓存 `L1ParseCache`）；美股 `sec_xbrl` 直接标 `tier: "L1"`、`anchor: "section"`；港股自动识别年报原币（如 `CNY`）并拦截跨币种 HKD L2 污染；L1 覆盖 L2 且差异 >2% 自动登记 `reconciliation_warnings`；
+2. **Normalize / L1 优先解析层**（`scripts/builders/field_mapper.py` + `scripts/builders/filings_fallback.py` + `scripts/builders/l1_cache.py` + `scripts/builders/filing_fetcher.py` + `scripts/builders/material_preparer.py` + `scripts/builders/transcript_indexer.py`）：
+   - **L1 优先**：`build` 默认自动补采缺失的 A/H 股财报原件（`filing_fetcher.py` 并发下载 + 多核 `pymupdf` PDF→TXT）并按全三大表规则解析（命中 `l1_parsed/` 指纹缓存 `L1ParseCache`）；美股 `sec_xbrl` 直接标 `tier: "L1"`、`anchor: "section"`；港股自动识别年报原币（如 `CNY`）并拦截跨币种 HKD L2 污染；L1 覆盖 L2 且差异 >2% 自动登记 `reconciliation_warnings`；`prepare`（`material_preparer.py`）则专注零 `invest-db` 写入的纯一手备料（年报/中报/季报 + 电话会 + `notices_index.json` / CN 关键公告 → `materials_index.json`）；
    - **L1.5 电话会**：`build` 默认自动补采缺失电话会纪要，并由 `transcript_indexer.py` 定位 Prepared Remarks / Q&A 行号写入 `manifest.json` 的 `transcript_index`；
    - **L2 退居行情与兜底**：结构化源经防毒拦截与市场互斥映射后仅补齐 L1 未覆盖的缺口与行情序列，剩余缺口由**会计恒等式**派生，绝不编数。
 3. **Bundle 构建层**（`scripts/builders/bundle_builder.py` + `scripts/builders/market_series.py` + `scripts/builders/companion.py`）：支持单标的及 `--symbols` 多标的并发构建，拼装 `bundle.json`（含不复权 `market_series.close` 与严格披露日闸门的 `pe_ttm`）与 `manifest.json`（含 `transcript_index` 与 `reconciliation_warnings`），并调用 `../invest-shared/scripts/validate_bundle.py` 按目标 skill 需求单自检。
@@ -57,12 +57,19 @@ uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_p
 
 # 4) 下载并转写一手定期报告/公告（A 股 CNINFO / 港股 HKEX / 美股 SEC EDGAR）
 #    --kind 接受 report|annual(年报)、semiannual|interim(中报)、quarterly|q1|q3(季报)、notice(公告)
+#    不存在的报告期（如部分港股无 Q3）输出结构化 JSON（status: not_available）而非堆栈报错
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
-  filings 600519.SH --year 2025 --kind annual
+  filings 600519.SH --year 2025 --kind annual [--keyword 分红] [--refresh]
 
 # 5) 获取或定位电话会逐字稿 / IR 纪要
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
-  transcript 00700.HK --period 2025FY
+  transcript 00700.HK --period 2025FY [--transcript-url <URL>] [--refresh]
+
+# 5.5) 一键准备公司全量 IR 材料（年报/中报/季报 + 电话会 + notices_index/CN关键公告 -> ir-materials，零 invest-db 写入）
+uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+  prepare 600519.SH [--latest-only | --full] [--years N] [--no-transcript] [--no-notices] [--refresh]
+uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+  prepare --symbols sh600519,hk02020,usAAPL --latest-only --workers 4
 
 # 6) 构建合规数据包 + 随包清单（target: teardown / risk-scan / 3r / all）
 #    默认开启 L1 原件自动补采与电话会自动补采；加 --reuse 优先复用当日合规包，加 --refresh 强制重拉

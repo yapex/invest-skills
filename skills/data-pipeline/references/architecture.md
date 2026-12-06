@@ -99,3 +99,12 @@ Layer 4: Storage 持久化层 (scripts/storage/ir_materials.py + scripts/storage
 1. **新增数据源适配器**：在 `scripts/providers/` 下实现 `Provider`（可选实现 `BatchProvider` / `SidecarProvider`），并在 `scripts/providers/registry.py` 的 `build_providers()` 与 `DOMAIN_CHAINS` 注册（详见 `references/providers.md`）。
 2. **新增 L1 原文回退规则**：在 `scripts/builders/filings_fallback.py` 的表驱动规则（`CN_EXTRACTION_RULES` / `HK_CAPEX_LINE_PATTERNS`）追加正则与段落提示，无需改动 `bundle_builder.py` 主流程。
 3. **新增下游消费 skill**：只要目标 skill 在同级目录提供各自的需求单（参照 `../earnings-teardown/data-requirements.md` 与分市场 `markets/{cn,hk,us}/requirements.md`），在 `scripts/builders/bundle_builder.py` 的 `TARGET_SKILLS_MAP` 登记即可一键参与 `build --target` 校验。
+
+## 五、纯一手备料通道（`prepare` → `ir-materials`）
+
+`scripts/builders/material_preparer.py`（`prepare_materials` / `prepare_materials_many`）面向「只备原件、暂不写 `invest-db`」场景：
+
+1. **零 DB 隔离**：构建 `FallbackEngine` 时强制 `use_archive=False`，绝不初始化或写入 `db_root`（`bundles/`、`envelope_log/`）。
+2. **三市场与三档范围规划**：支持 `latest`（最新年报+最新定期报告；港股主动探测 Q3 并将无季报公司判为 `not_available`）、`recent`（默认 3 年年报+近一年定期）、`full`（默认 10 年）。美股通过 `SecEdgarProvider` 的 `offset` 参数逆序拉取最近 `10-K`/`10-Q`，天然兼容非 12 月财年，并限制 SEC 并发 `max_workers <= 2`。
+3. **公告与电话会联动**：并发获取 `events` 落盘 `notices_index.json`（A 股另按关键词并发拉取关键公告 PDF 并排入批量 `batch_pdf_to_txt`；当兜底落入 `westock` 的 `notice_list` 时记为 `not_available`）；依据已核实最新报告期（去除 `FY` 前缀归一化为 `2026Q3` 等）拉取并索引电话会至 `transcript_index`。
+4. **总索引与优雅降级**：所有产物汇总原子写入 `{ir_root}/{canon}/materials_index.json`；`classify_fetch_error` 区分客观缺期（`not_available`）与网络/参数故障（`failed`），单个非关键期次缺失不影响整体退出码 `0`。

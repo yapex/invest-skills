@@ -159,8 +159,13 @@ rclone copy "$STAGE/" "<gdrive-remote>:YAPEX-skills/invest-skills/skills/"
 
 1. **加载规范**：先读目标业务 skill 的 `SKILL.md` 与 `data-requirements.md`（及对应 `markets/{cn,hk,us}/requirements.md`），同时加载 [`skills/invest-shared/analysis-principles/SKILL.md`](skills/invest-shared/analysis-principles/SKILL.md)（来源等级 L1/L2/L3 与判断准则）和 [`skills/invest-shared/data-bundle.md`](skills/invest-shared/data-bundle.md)（字段标准名见 [`standard-fields.json`](skills/invest-shared/standard-fields.json)）。
 2. **备包或取包（按 `data-bundle.md` §0）**：
-   - **本机（已装 `data-pipeline`）**：优先用 `--reuse` 检查并复用当日合规包，缺包或过期由管线自动补齐：
+   - **本机（已装 `data-pipeline`）**：优先用 `--reuse` 检查并复用当日合规包，缺包或过期由管线自动补齐；若只需先备齐 `ir-materials` 财报/电话会/公告原件而不写 `invest-db`，先跑 `prepare`：
      ```bash
+     # 只备一手原件（年报/中报/季报 + 电话会 + notices_index/CN关键公告），不写 invest-db
+     uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+       prepare <symbol> [--latest-only | --full] [--refresh]
+
+     # 构建 bundle.json + manifest.json
      uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
        build <symbol> --target <teardown|risk-scan|3r|all> --reuse --years 10 --out work/bundle.json
      ```

@@ -212,7 +212,12 @@ class SecEdgarProvider:
         ]
         if not matches:
             return None
-        matches.sort(key=lambda p: (p.stat().st_mtime, p.name))
+        def _cache_sort_key(p: Path) -> tuple[str, float, str]:
+            m = re.search(r"_(\d{4}(?:-\d{2}-\d{2})?)_(?:10q|an)\.html$", p.name, re.I)
+            stamp = m.group(1) if m else ""
+            return (stamp, p.stat().st_mtime, p.name)
+
+        matches.sort(key=_cache_sort_key)
         return matches[-1]
 
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
@@ -241,31 +246,47 @@ class SecEdgarProvider:
             except (TypeError, ValueError) as exc:
                 raise CallerError(f"Invalid year parameter: {raw_year!r}") from exc
 
+        raw_offset = params.get("offset", 0)
+        try:
+            offset = int(0 if raw_offset is None or raw_offset == "" else raw_offset)
+        except (TypeError, ValueError) as exc:
+            raise CallerError(f"Invalid offset parameter: {raw_offset!r}") from exc
+        if offset < 0:
+            raise CallerError(f"offset must be non-negative, got {offset!r}")
+
         ticker = bare_code(canon)
         name = _sanitize_name(str(params.get("name") or ticker))
         use_cache = params.get("use_cache", True) is not False and not bool(params.get("force", False))
 
         comp_dir = self.store.company_dir(canon)
 
-        # 1) Local cache hit
-        if use_cache:
+        # 1) Local cache hit (skipped when offset > 0 so multiple recent 10-Q filings don't collide)
+        if use_cache and offset == 0:
             cached_html = self._find_cached(comp_dir, ticker, suffix, tenq=tenq, year=year)
             if cached_html is not None:
                 cached_txt = cached_html.with_suffix(".txt")
                 if not cached_txt.is_file() or cached_txt.stat().st_size == 0:
                     cached_txt = self.store.html_to_txt(cached_html, cached_txt)
+                cached_data: dict[str, Any] = {
+                    "kind": "txt",
+                    "filing_kind": kind,
+                    "path": str(cached_txt),
+                    "txt_path": str(cached_txt),
+                    "html_path": str(cached_html),
+                    "format": "sec_10q_html" if tenq else "sec_10k_html",
+                }
+                if tenq:
+                    cached_data["form"] = "10-Q"
+                    m_rd = re.search(r"_(\d{4}-\d{2}-\d{2})_10q\.html$", cached_html.name, re.I)
+                    if m_rd:
+                        cached_data["report_date"] = m_rd.group(1)
+                else:
+                    cached_data["form"] = "10-K"
                 return Envelope(
                     domain="filings",
                     symbol=canon,
                     provider=self.name,
-                    data={
-                        "kind": "txt",
-                        "filing_kind": kind,
-                        "path": str(cached_txt),
-                        "txt_path": str(cached_txt),
-                        "html_path": str(cached_html),
-                        "format": "sec_10q_html" if tenq else "sec_10k_html",
-                    },
+                    data=cached_data,
                     ccy="USD",
                     notes=[f"命中本地缓存 ({kind})：{cached_html.name}"],
                 )
@@ -285,11 +306,45 @@ class SecEdgarProvider:
             raise RuntimeError(
                 f"No SEC EDGAR {'/'.join(forms)} filing found for {canon} (CIK={cik}, year={year})"
             )
+        if offset >= len(rows):
+            raise RuntimeError(
+                f"No SEC EDGAR {'/'.join(forms)} filing found for {canon} "
+                f"at offset={offset} (available={len(rows)})"
+            )
 
-        fdate, acc, doc, rdate, matched_form = rows[0]
+        fdate, acc, doc, rdate, matched_form = rows[offset]
         stamp = (rdate or fdate) if tenq else (rdate or fdate)[:4]
         acc_nodash = acc.replace("-", "")
         url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc_nodash}/{doc}"
+
+        fmt = "sec_10q_html" if tenq else ("sec_20f_html" if matched_form == "20-F" else "sec_10k_html")
+        html_path = comp_dir / f"{ticker}_{name}_{stamp}_{suffix}.html"
+        txt_path = html_path.with_suffix(".txt")
+
+        if use_cache and offset > 0 and html_path.is_file() and html_path.stat().st_size >= min_size:
+            if not txt_path.is_file() or txt_path.stat().st_size == 0:
+                txt_path = self.store.html_to_txt(html_path, txt_path)
+            return Envelope(
+                domain="filings",
+                symbol=canon,
+                provider=self.name,
+                data={
+                    "kind": "txt",
+                    "filing_kind": kind,
+                    "form": matched_form,
+                    "path": str(txt_path),
+                    "txt_path": str(txt_path),
+                    "html_path": str(html_path),
+                    "url": url,
+                    "report_date": rdate,
+                    "filing_date": fdate,
+                    "accession": acc,
+                    "format": fmt,
+                },
+                as_of=fdate or rdate or None,
+                ccy="USD",
+                notes=[f"命中本地缓存 ({kind})：{html_path.name}"],
+            )
 
         # 3) Download HTML and verify integrity
         html_bytes = http_get_bytes(
@@ -306,8 +361,6 @@ class SecEdgarProvider:
             )
 
         comp_dir.mkdir(parents=True, exist_ok=True)
-        html_path = comp_dir / f"{ticker}_{name}_{stamp}_{suffix}.html"
-        txt_path = html_path.with_suffix(".txt")
         atomic_write_bytes(html_path, html_bytes)
 
         try:
@@ -316,7 +369,6 @@ class SecEdgarProvider:
             txt_path.unlink(missing_ok=True)
             raise RuntimeError(f"SEC EDGAR HTML-to-TXT conversion failed for {html_path.name}: {exc}") from exc
 
-        fmt = "sec_10q_html" if tenq else ("sec_20f_html" if matched_form == "20-F" else "sec_10k_html")
         if tenq:
             notes = [
                 f"SEC EDGAR {matched_form} (reportDate={rdate}, filingDate={fdate}, accession={acc})",

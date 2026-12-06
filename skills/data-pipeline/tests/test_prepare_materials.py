@@ -1,0 +1,695 @@
+"""Tests for SecEdgarProvider offset, material_preparer, and CLI prepare/error handling."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+import pytest
+
+import builders.material_preparer as mp_mod
+import providers.sec_edgar as sec_edgar_mod
+from builders.material_preparer import (
+    _build_filing_plan,
+    classify_fetch_error,
+    prepare_materials,
+)
+from core.config import PipelineConfig, load_config
+from core.engine import FallbackEngine
+from core.protocol import CallerError, Envelope
+from core.validator import check_envelope
+from data_pipeline import main as cli_main
+from providers.sec_edgar import MIN_SIZE_10K, MIN_SIZE_10Q, SecEdgarProvider
+from storage.ir_materials import IrMaterialsStore
+
+
+def _make_cfg(tmp_path: Path) -> PipelineConfig:
+    return load_config(
+        ir_root=tmp_path / "ir",
+        db_root=tmp_path / "db",
+        cache_dir=tmp_path / "cache",
+    )
+
+
+def _make_pdf_bytes(text: str, min_chars: int = 80) -> bytes:
+    """Create a valid PDF with extractable text passing min_chars threshold."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    body = text
+    while len(body.replace(" ", "")) < min_chars:
+        body = f"{body} financial disclosure revenue profit cashflow assets liabilities"
+    page.insert_text((50, 72), body)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_sec_html(title: str, min_bytes: int) -> bytes:
+    chunk = f"<p>{title} Consolidated Statements of Operations Revenue Net Income Cash Flow.</p>"
+    repeat = max(1, (min_bytes // len(chunk)) + 5)
+    return (f"<html><body><h1>{title}</h1>" + (chunk * repeat) + "</body></html>").encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 1. SecEdgarProvider offset & cache form behavior
+# ---------------------------------------------------------------------------
+
+
+def test_sec_edgar_offset_and_cache_forms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = SecEdgarProvider(config=cfg, store=store)
+
+    tenq_rows = [
+        ("2026-08-01", "0000320193-26-000070", "aapl-20260627.htm", "2026-06-27", "10-Q"),
+        ("2026-05-01", "0000320193-26-000050", "aapl-20260328.htm", "2026-03-28", "10-Q"),
+        ("2026-01-30", "0000320193-26-000010", "aapl-20251227.htm", "2025-12-27", "10-Q"),
+    ]
+    tenk_rows = [
+        ("2025-11-01", "0000320193-25-000099", "aapl-20250927.htm", "2025-09-27", "10-K"),
+    ]
+
+    monkeypatch.setattr(provider, "_lookup_cik", lambda _ticker: "0000320193")
+    monkeypatch.setattr(
+        provider,
+        "_listing",
+        lambda _cik, forms: tenq_rows if "10-Q" in forms else tenk_rows,
+    )
+
+    download_urls: list[str] = []
+
+    def fake_get_bytes(url: str, **kwargs: Any) -> bytes:
+        download_urls.append(url)
+        if "20250927" in url:
+            return _make_sec_html("Apple FY2025 10-K", MIN_SIZE_10K)
+        return _make_sec_html(f"Apple 10-Q {url}", MIN_SIZE_10Q)
+
+    monkeypatch.setattr(sec_edgar_mod, "http_get_bytes", fake_get_bytes)
+
+    # Fetch 3 recent 10-Qs via offset=0, 1, 2
+    seen_rdates: list[str] = []
+    for off in (0, 1, 2):
+        env = provider.fetch("filings", "usAAPL", kind="quarterly", offset=off)
+        ok, errs = check_envelope("filings", env.to_dict())
+        assert ok, errs
+        assert env.data["form"] == "10-Q"
+        seen_rdates.append(env.data["report_date"])
+        assert Path(env.data["txt_path"]).is_file()
+    assert seen_rdates == ["2026-06-27", "2026-03-28", "2025-12-27"]
+    assert len(download_urls) == 3
+
+    # offset >= len(rows) raises RuntimeError classified as not_available
+    with pytest.raises(RuntimeError, match="offset=3") as exc_info:
+        provider.fetch("filings", "usAAPL", kind="quarterly", offset=3)
+    assert classify_fetch_error(exc_info.value) == "not_available"
+
+    # Negative or invalid offset raises CallerError
+    with pytest.raises(CallerError):
+        provider.fetch("filings", "usAAPL", kind="quarterly", offset=-1)
+    with pytest.raises(CallerError):
+        provider.fetch("filings", "usAAPL", kind="quarterly", offset="bad")
+
+    # Fetch 10-K once, then verify offset=0 cache hits include `form` for both 10-K and 10-Q
+    env_10k = provider.fetch("filings", "usAAPL", kind="report", offset=0)
+    assert env_10k.data["form"] == "10-K"
+
+    # Disable network downloads: offset=0 hits coarse cache and offset=1 hits exact cache
+    monkeypatch.setattr(
+        sec_edgar_mod,
+        "http_get_bytes",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit local HTML cache")),
+    )
+    cached_10k = provider.fetch("filings", "usAAPL", kind="report", offset=0)
+    assert cached_10k.data["form"] == "10-K"
+    assert any("命中本地缓存" in n for n in cached_10k.notes)
+
+    cached_10q_0 = provider.fetch("filings", "usAAPL", kind="quarterly", offset=0)
+    assert cached_10q_0.data["form"] == "10-Q"
+    assert cached_10q_0.data["report_date"] == "2026-06-27"
+
+    cached_10q_1 = provider.fetch("filings", "usAAPL", kind="quarterly", offset=1)
+    assert cached_10q_1.data["form"] == "10-Q"
+    assert cached_10q_1.data["report_date"] == "2026-03-28"
+    assert any("命中本地缓存" in n for n in cached_10q_1.notes)
+
+
+# ---------------------------------------------------------------------------
+# 2. CN end-to-end prepare_materials + zero invest-db writes
+# ---------------------------------------------------------------------------
+
+
+def test_prepare_materials_cn_end_to_end_and_zero_db_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    comp_dir = ir.company_dir("sh600519")
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    tr_dir = ir.transcript_dir("sh600519")
+    tr_dir.mkdir(parents=True, exist_ok=True)
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+    build_engine_kwargs: list[dict[str, Any]] = []
+
+    class _FakeCnProvider:
+        name = "fake_cn"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            calls.append((domain, dict(params)))
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="eastmoney", data={"name": "贵州茅台"})
+            if domain == "events":
+                return Envelope(
+                    domain="events",
+                    symbol=symbol,
+                    provider="cninfo",
+                    as_of="2026-12-06",
+                    data={
+                        "notices": [
+                            {"title": "2026年中期分红派息实施公告", "time": "2026-11-20"},
+                            {"title": "2026年第三季度报告", "time": "2026-10-28"},
+                        ],
+                        "risk_events": [],
+                    },
+                )
+            if domain == "filings":
+                kind = params.get("kind")
+                if kind == "notice":
+                    kw = params.get("keyword", "")
+                    if kw == "分红":
+                        pdf_p = comp_dir / f"600519_贵州茅台_2026_notice_{kw}.pdf"
+                        pdf_p.write_bytes(_make_pdf_bytes("Kweichow Moutai 2026 Interim Dividend Plan Announcement"))
+                        return Envelope(
+                            domain="filings",
+                            symbol=symbol,
+                            provider="cninfo",
+                            data={
+                                "kind": "pdf",
+                                "title": "2026年中期分红派息实施公告",
+                                "path": str(pdf_p),
+                                "pdf_path": str(pdf_p),
+                            },
+                        )
+                    # Simulate westock notice_list fallback when CNINFO has no matching notice PDF
+                    return Envelope(
+                        domain="filings",
+                        symbol=symbol,
+                        provider="westock",
+                        data={
+                            "kind": "notice_list",
+                            "items": [{"title": "公司日常公告"}],
+                            "notices": [{"title": "公司日常公告"}],
+                        },
+                    )
+
+                yr = params.get("year")
+                q = params.get("quarter")
+                suffix = q if q else ("ir" if kind == "semiannual" else "an")
+                txt_p = comp_dir / f"600519_贵州茅台_{yr}_{suffix}.txt"
+                txt_p.write_text(f"贵州茅台 {yr} {suffix} 财务报告正文营业收入净利润", encoding="utf-8")
+                return Envelope(
+                    domain="filings",
+                    symbol=symbol,
+                    provider="cninfo",
+                    data={"kind": "txt", "path": str(txt_p), "txt_path": str(txt_p)},
+                    as_of="2026-12-06",
+                )
+            if domain == "transcript":
+                req_p = params.get("period") or "2026Q3"
+                tr_p = tr_dir / f"{req_p}_transcript.md"
+                tr_p.write_text(
+                    "# 贵州茅台 2026Q3 业绩说明会\n"
+                    "## Prepared Remarks\n营业收入稳健增长。\n"
+                    "## Q&A\nQ: 渠道库存如何？\nA: 保持良性。",
+                    encoding="utf-8",
+                )
+                return Envelope(
+                    domain="transcript",
+                    symbol=symbol,
+                    provider="cninfo_ir",
+                    data={"kind": "file", "period": req_p, "path": str(tr_p)},
+                )
+            raise AssertionError(f"Unexpected domain: {domain}")
+
+    prov = _FakeCnProvider()
+    fake_eng = FallbackEngine(
+        providers={"fake_cn": prov},
+        domain_chains={
+            "profile": ["fake_cn"],
+            "events": ["fake_cn"],
+            "filings": ["fake_cn"],
+            "transcript": ["fake_cn"],
+        },
+        cache=None,
+        archive=None,
+    )
+
+    def _spy_build_engine(c: PipelineConfig, **kw: Any) -> FallbackEngine:
+        build_engine_kwargs.append(dict(kw))
+        return fake_eng
+
+    monkeypatch.setattr(mp_mod, "build_engine", _spy_build_engine)
+
+    res = prepare_materials(
+        "600519.SH",
+        scope="recent",
+        years=2,
+        ir_store=ir,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+
+    # build_engine must disable archive so invest-db is never touched
+    assert build_engine_kwargs and build_engine_kwargs[0]["use_archive"] is False
+    assert res["ok"] is True
+    assert res["status"] == "ok"
+    assert res["company_name"] == "贵州茅台"
+    assert res["latest_filing"]["period"] == "FY2026Q3"
+
+    # Notices index & key notices
+    notices_idx = comp_dir / "notices_index.json"
+    assert notices_idx.is_file()
+    assert res["notices"]["status"] == "ok"
+    assert res["notices"]["count"] == 2
+    kn_by_kw = {k["keyword"]: k for k in res["notices"]["key_notices"]}
+    assert kn_by_kw["分红"]["status"] == "downloaded"
+    assert Path(kn_by_kw["分红"]["path"]).is_file()
+    assert Path(kn_by_kw["分红"]["path"]).suffix == ".txt"
+    # westock notice_list fallback must be mapped to not_available
+    assert kn_by_kw["重大资产重组"]["status"] == "not_available"
+
+    # Transcript normalized FY2026Q3 -> 2026Q3 and indexed
+    tr_calls = [p for d, p in calls if d == "transcript"]
+    assert tr_calls and tr_calls[0]["period"] == "2026Q3"
+    assert res["transcripts"]["status"] == "downloaded"
+    assert res["transcripts"]["target_period"] == "2026Q3"
+    assert len(res["transcripts"]["index"]) >= 1
+
+    # materials_index.json exists and matches returned structure
+    idx_file = comp_dir / "materials_index.json"
+    assert idx_file.is_file()
+    assert json.loads(idx_file.read_text(encoding="utf-8"))["symbol"] == "sh600519"
+
+    # Zero invest-db writes
+    db_files = list(cfg.db_root.rglob("*")) if cfg.db_root.exists() else []
+    assert db_files == []
+
+
+# ---------------------------------------------------------------------------
+# 3. HK missing Q3 graceful degradation & no Q1 requests
+# ---------------------------------------------------------------------------
+
+
+def test_prepare_materials_hk_missing_q3_and_no_q1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    comp_dir = ir.company_dir("hk02020")
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    tr_dir = ir.transcript_dir("hk02020")
+    tr_dir.mkdir(parents=True, exist_ok=True)
+
+    recorded_filing_params: list[dict[str, Any]] = []
+
+    class _FakeHkProvider:
+        name = "fake_hk"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="eastmoney", data={"name": "安踏体育"})
+            if domain == "events":
+                return Envelope(
+                    domain="events",
+                    symbol=symbol,
+                    provider="hkex",
+                    data={"notices": [], "risk_events": []},
+                )
+            if domain == "filings":
+                recorded_filing_params.append(dict(params))
+                kind = params.get("kind")
+                yr = params.get("year")
+                if kind == "quarterly":
+                    raise RuntimeError(
+                        f"No HKEX filing matched for {symbol} (kind=quarterly, year={yr}, window={yr}0101..{yr}1231)"
+                    )
+                suffix = "ir" if kind == "semiannual" else "an"
+                txt_p = comp_dir / f"02020_安踏体育_{yr}_{suffix}.txt"
+                txt_p.write_text(f"安踏体育 {yr} {suffix} 綜合收益表", encoding="utf-8")
+                return Envelope(
+                    domain="filings",
+                    symbol=symbol,
+                    provider="hkex",
+                    data={"kind": "txt", "path": str(txt_p), "txt_path": str(txt_p)},
+                )
+            if domain == "transcript":
+                return Envelope(
+                    domain="transcript",
+                    symbol=symbol,
+                    provider="ir_page",
+                    data={"kind": "none", "path": ""},
+                )
+            raise AssertionError(f"Unexpected domain: {domain}")
+
+    eng = FallbackEngine(
+        providers={"fake_hk": _FakeHkProvider()},
+        domain_chains={"profile": ["fake_hk"], "events": ["fake_hk"], "filings": ["fake_hk"], "transcript": ["fake_hk"]},
+        cache=None,
+        archive=None,
+    )
+    monkeypatch.setattr("data_pipeline.prepare_materials", lambda sym, **kw: prepare_materials(sym, engine=eng, ir_store=ir, **kw))
+
+    # Recent scope must never request HK Q1
+    recent_res = prepare_materials("02020", scope="recent", years=2, engine=eng, ir_store=ir, config=cfg, as_of="2026-12-06")
+    assert all(p.get("quarter") != "q1" for p in recorded_filing_params)
+    assert recent_res["ok"] is True
+    assert recent_res["status"] == "ok"
+    assert any(f["status"] == "not_available" and f["kind"] == "quarterly" for f in recent_res["filings"])
+
+    # CLI with --latest-only should exit 0 even though Q3 is not_available
+    rc = cli_main(["prepare", "02020", "--latest-only", "--ir-root", str(cfg.ir_root), "--db-root", str(cfg.db_root), "--cache-dir", str(cfg.cache_dir)])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["status"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# 4. US non-calendar FY + 3 recent 10-Qs + concurrency cap <= 2
+# ---------------------------------------------------------------------------
+
+
+def test_prepare_materials_us_non_calendar_fy_and_concurrency_cap(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    comp_dir = ir.company_dir("usAAPL")
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    tr_dir = ir.transcript_dir("usAAPL")
+    tr_dir.mkdir(parents=True, exist_ok=True)
+
+    lock = threading.Lock()
+    active_sec = 0
+    peak_sec = 0
+    transcript_params_seen: list[dict[str, Any]] = []
+
+    tenq_by_offset = [
+        ("2026-06-27", "AAPL_Apple_2026-06-27_10q.txt"),
+        ("2026-03-28", "AAPL_Apple_2026-03-28_10q.txt"),
+        ("2025-12-27", "AAPL_Apple_2025-12-27_10q.txt"),
+    ]
+    tenk_by_offset = [
+        ("2025-09-27", "AAPL_Apple_2025_an.txt"),
+        ("2024-09-28", "AAPL_Apple_2024_an.txt"),
+        ("2023-09-30", "AAPL_Apple_2023_an.txt"),
+    ]
+
+    class _FakeUsProvider:
+        name = "fake_us"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            nonlocal active_sec, peak_sec
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="sec_edgar", data={"name": "Apple Inc."})
+            if domain == "events":
+                return Envelope(
+                    domain="events",
+                    symbol=symbol,
+                    provider="sec_edgar",
+                    data={"notices": [], "risk_events": []},
+                )
+            if domain == "filings":
+                with lock:
+                    active_sec += 1
+                    peak_sec = max(peak_sec, active_sec)
+                try:
+                    time.sleep(0.03)
+                    kind = params.get("kind")
+                    off = int(params.get("offset", 0))
+                    if kind == "quarterly":
+                        if off >= len(tenq_by_offset):
+                            raise RuntimeError(f"No SEC EDGAR 10-Q filing found for {symbol} at offset={off}")
+                        rdate, fname = tenq_by_offset[off]
+                        p = comp_dir / fname
+                        p.write_text(f"Apple 10-Q period ending {rdate}", encoding="utf-8")
+                        return Envelope(
+                            domain="filings",
+                            symbol=symbol,
+                            provider="sec_edgar",
+                            as_of="2026-08-01",
+                            data={"kind": "txt", "form": "10-Q", "report_date": rdate, "path": str(p), "txt_path": str(p)},
+                        )
+                    if off >= len(tenk_by_offset):
+                        raise RuntimeError(f"No SEC EDGAR 10-K filing found for {symbol} at offset={off}")
+                    rdate, fname = tenk_by_offset[off]
+                    p = comp_dir / fname
+                    p.write_text(f"Apple 10-K fiscal year ending {rdate}", encoding="utf-8")
+                    return Envelope(
+                        domain="filings",
+                        symbol=symbol,
+                        provider="sec_edgar",
+                        as_of="2025-11-01",
+                        data={"kind": "txt", "form": "10-K", "report_date": rdate, "path": str(p), "txt_path": str(p)},
+                    )
+                finally:
+                    with lock:
+                        active_sec -= 1
+            if domain == "transcript":
+                transcript_params_seen.append(dict(params))
+                tr_p = tr_dir / "2026Q3_transcript.md"
+                tr_p.write_text("# Apple Q3 Earnings Call\nTim Cook remarks.", encoding="utf-8")
+                return Envelope(domain="transcript", symbol=symbol, provider="stockanalysis", data={"kind": "file", "path": str(tr_p)})
+            raise AssertionError(f"Unexpected domain: {domain}")
+
+    eng = FallbackEngine(
+        providers={"fake_us": _FakeUsProvider()},
+        domain_chains={"profile": ["fake_us"], "events": ["fake_us"], "filings": ["fake_us"], "transcript": ["fake_us"]},
+        cache=None,
+        archive=None,
+    )
+
+    res = prepare_materials("AAPL", scope="recent", max_workers=6, engine=eng, ir_store=ir, config=cfg, as_of="2026-12-06")
+    assert peak_sec <= 2
+    assert res["ok"] is True
+
+    periods = [f["period"] for f in res["filings"]]
+    assert "FY2025Q4" not in periods
+    assert "10-Q_2025-12-27" in periods
+    assert "10-Q_2026-03-28" in periods
+    assert "10-Q_2026-06-27" in periods
+    assert "FY2025" in periods
+    assert res["latest_filing"]["period"] == "10-Q_2026-06-27"
+
+    # For US non-calendar 10-Q_YYYY-MM-DD, transcript call omits period rather than inventing wrong quarter
+    assert transcript_params_seen and "period" not in transcript_params_seen[0]
+
+    # Specifically verify Apple Dec 10-Q (2025-12-27) beats Sept 10-K (2025-09-27)
+    picked_q1 = mp_mod._pick_latest_filing(
+        [
+            {"period": "FY2025", "kind": "report", "status": "downloaded", "path": str(tmp_path / "a.txt"), "report_date": "2025-09-27"},
+            {"period": "10-Q_2025-12-27", "kind": "quarterly", "status": "downloaded", "path": str(tmp_path / "b.txt"), "report_date": "2025-12-27"},
+        ]
+    )
+    assert picked_q1 is not None and picked_q1["period"] == "10-Q_2025-12-27"
+
+
+# ---------------------------------------------------------------------------
+# 5. Scopes, local cache reuse, notice exclusion & classify_fetch_error
+# ---------------------------------------------------------------------------
+
+
+def test_classify_fetch_error_and_scopes_and_local_cache_reuse(tmp_path: Path) -> None:
+    # classify_fetch_error must NOT misclassify stock codes like 600500 or dates like 2025-05-03
+    assert (
+        classify_fetch_error(
+            RuntimeError("No CNINFO announcement matched for sh600500 (kind=quarterly, year=2025, window=2025-05-03)")
+        )
+        == "not_available"
+    )
+    assert classify_fetch_error(RuntimeError("No HKEX filing matched for hk02020 (kind=quarterly)")) == "not_available"
+    assert classify_fetch_error(RuntimeError("No SEC EDGAR 10-Q filing found at offset=5")) == "not_available"
+    assert classify_fetch_error(RuntimeError("HTTP 503 Service Unavailable")) == "failed"
+    assert classify_fetch_error(RuntimeError("503 Service Unavailable")) == "failed"
+    assert classify_fetch_error(RuntimeError("Request timed out after 15s")) == "failed"
+    assert classify_fetch_error(CallerError("Invalid offset")) == "failed"
+
+    # Scope shapes
+    cn_latest = _build_filing_plan("cn", mp_mod.date(2026, 12, 6), "latest", None)
+    cn_recent = _build_filing_plan("cn", mp_mod.date(2026, 12, 6), "recent", None)
+    cn_full = _build_filing_plan("cn", mp_mod.date(2026, 12, 6), "full", None)
+    assert len(cn_latest) == 2
+    assert len(cn_recent) > len(cn_latest)
+    assert len(cn_full) > len(cn_recent)
+
+    us_recent = _build_filing_plan("us", mp_mod.date(2026, 12, 6), "recent", None)
+    assert sum(1 for lbl, _ in us_recent if lbl.startswith("10-K")) == 3
+    assert sum(1 for lbl, _ in us_recent if lbl.startswith("10-Q")) == 3
+
+    # Local cache reuse + notice exclusion + provider cache-hit note detection
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    comp_dir = ir.company_dir("sh600500")
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    tr_dir = ir.transcript_dir("sh600500")
+    tr_dir.mkdir(parents=True, exist_ok=True)
+
+    # Notice file containing 2025 MUST be excluded from periodic local cache lookup
+    (comp_dir / "600500_公司_2025_notice_2025年度分红.txt").write_text("分红公告", encoding="utf-8")
+    # Real 2025 annual txt exists locally -> hits local cache with 0 network call for FY2025
+    annual_txt = comp_dir / "600500_公司_2025_an.txt"
+    annual_txt.write_text("年度报告正文", encoding="utf-8")
+    # 2026 Q3 exists as PDF only -> triggers local batch_pdf_to_txt conversion
+    q3_pdf = comp_dir / "600500_公司_2026_q3.pdf"
+    q3_pdf.write_bytes(_make_pdf_bytes("2026 Q3 Quarterly Report Operating Revenue Cashflow Balance Sheet"))
+
+    provider_filings_called: list[Any] = []
+
+    class _CacheNoteProvider:
+        name = "cache_note"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="eastmoney", data={"name": "测试公司"})
+            if domain == "filings":
+                provider_filings_called.append(dict(params))
+                if params.get("kind") == "notice":
+                    txt_n = comp_dir / f"600500_测试公司_2026_notice_{params.get('keyword')}.txt"
+                    txt_n.write_text("公告文本", encoding="utf-8")
+                    return Envelope(
+                        domain="filings",
+                        symbol=symbol,
+                        provider="cninfo",
+                        data={"kind": "txt", "path": str(txt_n), "txt_path": str(txt_n)},
+                        notes=[f"命中本地缓存 (notice)：{txt_n.name}"],
+                    )
+                raise AssertionError(f"Periodic slot should have hit local ir-materials cache: {params}")
+            if domain == "transcript":
+                tr_p = tr_dir / "2026Q3_transcript.md"
+                tr_p.write_text("# Transcript 2026Q3", encoding="utf-8")
+                return Envelope(
+                    domain="transcript",
+                    symbol=symbol,
+                    provider="local_archive",
+                    data={"kind": "file", "source": "本地存档", "period": "2026Q3", "path": str(tr_p)},
+                    notes=["命中本地存档 2026Q3"],
+                )
+            raise AssertionError(f"Unexpected domain: {domain}")
+
+    eng = FallbackEngine(
+        providers={"cache_note": _CacheNoteProvider()},
+        domain_chains={"profile": ["cache_note"], "filings": ["cache_note"], "transcript": ["cache_note"]},
+        cache=None,
+        archive=None,
+    )
+
+    res = prepare_materials(
+        "600500.SH",
+        scope="latest",
+        include_notices=True,
+        engine=eng,
+        ir_store=ir,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    # Periodic slots bypassed network; only notices hit provider
+    assert all(p.get("kind") == "notice" for p in provider_filings_called)
+    by_period = {f["period"]: f for f in res["filings"]}
+    assert by_period["FY2025"]["status"] == "cached"
+    assert by_period["FY2026Q3"]["status"] == "cached"
+    assert Path(by_period["FY2026Q3"]["path"]).is_file()
+    assert res["transcripts"]["status"] == "cached"
+    assert all(kn["status"] == "cached" for kn in res["notices"]["key_notices"])
+
+
+# ---------------------------------------------------------------------------
+# 6. CLI tests: prepare --symbols, conflicting flags, filings & transcript errors
+# ---------------------------------------------------------------------------
+
+
+def test_cli_prepare_multi_and_graceful_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    for sym in ("sh600519", "hk02020"):
+        ir.company_dir(sym).mkdir(parents=True, exist_ok=True)
+        ir.transcript_dir(sym).mkdir(parents=True, exist_ok=True)
+
+    filings_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _CliMockProvider:
+        name = "cli_mock"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="eastmoney", data={"name": symbol})
+            if domain == "events":
+                return Envelope(
+                    domain="events",
+                    symbol=symbol,
+                    provider="cninfo",
+                    data={"notices": [], "risk_events": []},
+                )
+            if domain == "filings":
+                filings_calls.append((symbol, dict(params)))
+                if symbol == "hk02020" and params.get("kind") == "quarterly":
+                    raise RuntimeError("No HKEX filing matched for hk02020 (kind=quarterly)")
+                tag = f"{params.get('year') or 'latest'}_{params.get('quarter') or params.get('kind')}_{params.get('keyword') or 'main'}"
+                p = ir.company_dir(symbol) / f"{symbol}_{tag}.txt"
+                p.write_text(f"filing {symbol} {tag}", encoding="utf-8")
+                return Envelope(domain="filings", symbol=symbol, provider="mock", data={"kind": "txt", "path": str(p)})
+            if domain == "transcript":
+                return Envelope(domain="transcript", symbol=symbol, provider="mock", data={"kind": "none"})
+            raise RuntimeError(f"Unsupported domain {domain}")
+
+    eng = FallbackEngine(
+        providers={"cli_mock": _CliMockProvider()},
+        domain_chains={"profile": ["cli_mock"], "events": ["cli_mock"], "filings": ["cli_mock"], "transcript": ["cli_mock"]},
+        cache=None,
+        archive=None,
+    )
+    monkeypatch.setattr(mp_mod, "build_engine", lambda *a, **kw: eng)
+    monkeypatch.setattr("data_pipeline.build_engine", lambda *a, **kw: eng)
+
+    common_flags = ["--ir-root", str(cfg.ir_root), "--db-root", str(cfg.db_root), "--cache-dir", str(cfg.cache_dir)]
+
+    # 1) --symbols concurrent prepare -> exit 0, zero DB files
+    rc = cli_main(["prepare", "--symbols", "sh600519,hk02020", "--latest-only", "--workers", "2", *common_flags])
+    assert rc == 0
+    multi_out = json.loads(capsys.readouterr().out)
+    assert multi_out["ok"] is True
+    assert multi_out["summary"] == {"total": 2, "succeeded": 2, "failed": 0}
+    assert not cfg.db_root.exists() or list(cfg.db_root.rglob("*")) == []
+
+    # 2) --full + --latest-only -> exit 2 JSON error
+    rc_conflict = cli_main(["prepare", "sh600519", "--full", "--latest-only", *common_flags])
+    assert rc_conflict == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "error"
+
+    # 3) filings 02020 --kind q3 -> graceful JSON status=not_available, exit 1, zero traceback
+    rc_fil = cli_main(["filings", "02020", "--kind", "q3", *common_flags])
+    assert rc_fil == 1
+    captured_fil = capsys.readouterr()
+    assert "Traceback" not in captured_fil.out
+    assert "Traceback" not in captured_fil.err
+    assert json.loads(captured_fil.out)["status"] == "not_available"
+
+    # 4) filings forwards --keyword and --refresh
+    rc_kw = cli_main(["filings", "600519", "--kind", "notice", "--keyword", "分红", "--refresh", *common_flags])
+    assert rc_kw == 0
+    capsys.readouterr()
+    _, last_params = filings_calls[-1]
+    assert last_params["keyword"] == "分红"
+    assert last_params["use_cache"] is False
+    assert last_params["force"] is True
+
+    # 5) transcript invalid symbol -> structured JSON error, exit 2, zero traceback
+    rc_tr = cli_main(["transcript", "INVALID@@SYM", *common_flags])
+    assert rc_tr == 2
+    captured_tr = capsys.readouterr()
+    assert "Traceback" not in captured_tr.out
+    assert "Traceback" not in captured_tr.err
+    assert json.loads(captured_tr.out)["status"] == "error"

@@ -1,0 +1,949 @@
+"""One-command company IR material preparer (filings, transcripts, notices -> ir-materials only)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+import re
+from typing import Any, Optional, Sequence
+
+from builders.filing_fetcher import (
+    _SEC_MAX_WORKERS,
+    _extract_unconverted_pdf,
+    _latest_periodic_spec,
+    _pick_pdf_without_txt,
+)
+from builders.filings_fallback import _pick_filing_for_period
+from builders.transcript_indexer import index_transcripts
+from core.config import PipelineConfig, load_config
+from core.engine import FallbackEngine
+from core.io_utils import atomic_write_json
+from core.protocol import CallerError, Envelope
+from core.symbols import bare_code, canonical_symbol, market_code
+from providers.registry import build_engine
+from storage.ir_materials import IrMaterialsStore
+
+VALID_SCOPES = ("latest", "recent", "full")
+
+_DEFAULT_SCOPE_YEARS: dict[str, int] = {
+    "latest": 1,
+    "recent": 3,
+    "full": 10,
+}
+
+# High-signal non-periodic CN announcement categories missing from annual/quarterly filings.
+_CN_KEY_NOTICE_KEYWORDS: tuple[str, ...] = (
+    "业绩预告",
+    "业绩快报",
+    "分红",
+    "回购",
+    "股权激励",
+    "重大资产重组",
+)
+
+_TRANSPORT_ERROR_RE = re.compile(
+    r"(?:"
+    r"\b(?:timeout|timed out|connection|ssl|proxy|network|oserror|permission|"
+    r"decode|rate limit|unauthorized|forbidden)\b"
+    r"|\bhttp\s*(?:error|status)?\s*[:=]?\s*[45]\d{2}\b"
+    r"|\bstatus\s*[:=]?\s*[45]\d{2}\b"
+    r"|\b(?:429|500|502|503|504)\s+(?:too many|internal|bad gateway|service unavailable|gateway)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_NOT_AVAILABLE_MARKERS: tuple[str, ...] = (
+    "no cninfo",
+    "no hkex",
+    "no sec",
+    "no matching",
+    "no announcement",
+    "no filing",
+    "no 10-k",
+    "no 10-q",
+    "no annual",
+    "no semiannual",
+    "no interim",
+    "no quarterly",
+    "no transcript",
+    "not matched",
+    "matched 0",
+    "announcement matched",
+    "out of range",
+    "not_available",
+    "not available",
+    "none found",
+    "does not exist",
+    "no filings found",
+    "filing not found",
+    "transcript not found",
+    "not found in hkex",
+    "not found in cninfo",
+)
+
+_PERIOD_SORT_RE = re.compile(r"^(?:FY)?(\d{4})(?:(Q[1-4])|(H[12]))?$")
+_FILENAME_PERIOD_RE = re.compile(r"(?:FY)?(20\d{2})[_-]?(Q[1-4]|H[12])?", re.IGNORECASE)
+_ISO_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+
+
+def classify_fetch_error(exc: Exception) -> str:
+    """Classify a fetch failure as 'not_available' or 'failed' without false positives."""
+    if isinstance(exc, CallerError):
+        return "failed"
+    msg = str(exc).lower()
+    if _TRANSPORT_ERROR_RE.search(msg):
+        return "failed"
+    if any(tok in msg for tok in _NOT_AVAILABLE_MARKERS):
+        return "not_available"
+    return "failed"
+
+
+def _is_cache_hit_envelope(env: Envelope) -> bool:
+    """Return True when provider notes or payload indicate a local cache/archive hit."""
+    for note in env.notes or ():
+        low = str(note).lower()
+        if "命中本地缓存" in low or "命中本地存档" in low or "cache_hit" in low:
+            return True
+    return isinstance(env.data, dict) and env.data.get("source") == "本地存档"
+
+
+def _is_notice_file(path: Path) -> bool:
+    """Return True if filename belongs to an announcement/notice rather than a periodic filing."""
+    return "_notice_" in path.name.lower()
+
+
+def _resolve_scope_years(scope: str, years: Optional[int]) -> int:
+    if years is not None:
+        val = int(years)
+        if val < 1:
+            raise CallerError(f"years must be >= 1, got {years}")
+        return val
+    return _DEFAULT_SCOPE_YEARS[scope]
+
+
+def _resolve_company_name(
+    eng: FallbackEngine,
+    canon: str,
+    company_name: Optional[str],
+    *,
+    refresh: bool,
+) -> str:
+    """Resolve company display name from override or profile provider (best-effort)."""
+    if company_name and str(company_name).strip():
+        return str(company_name).strip()
+    try:
+        env = eng.get("profile", canon, refresh=refresh)
+    except Exception:
+        return bare_code(canon)
+    data = env.data
+    if isinstance(data, dict):
+        for key in ("name", "company_name", "short_name", "title"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return bare_code(canon)
+
+
+def _due_cn_periodic_specs(ref: date, periodic_years: int) -> list[tuple[str, dict[str, Any]]]:
+    """Enumerate CN periodic filing specs (Q1/H1/Q3) expected to exist through `ref`."""
+    specs: list[tuple[str, dict[str, Any]]] = []
+    cur_y, cur_m = ref.year, ref.month
+
+    for offset in range(periodic_years + 1):
+        yr = cur_y - offset
+        if offset == 0:
+            # Current calendar year: add slots only as statutory windows open.
+            if cur_m >= 10:
+                specs.append((f"FY{yr}Q3", {"kind": "quarterly", "year": yr, "quarter": "q3"}))
+            if cur_m >= 8:
+                specs.append((f"FY{yr}H1", {"kind": "semiannual", "year": yr}))
+            if cur_m >= 4:
+                specs.append((f"FY{yr}Q1", {"kind": "quarterly", "year": yr, "quarter": "q1"}))
+        elif offset <= periodic_years:
+            specs.append((f"FY{yr}Q3", {"kind": "quarterly", "year": yr, "quarter": "q3"}))
+            specs.append((f"FY{yr}H1", {"kind": "semiannual", "year": yr}))
+            specs.append((f"FY{yr}Q1", {"kind": "quarterly", "year": yr, "quarter": "q1"}))
+    return specs
+
+
+def _build_filing_plan(
+    mkt: str,
+    ref: date,
+    scope: str,
+    years: Optional[int],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Build ordered (slot_label, fetch_params) plan per market and scope."""
+    eff_years = _resolve_scope_years(scope, years)
+    latest_fy = ref.year - 1
+
+    if mkt == "us":
+        # Non-calendar US fiscal years are handled cleanly via reverse-chronological offsets.
+        annual_count = eff_years
+        if scope == "latest":
+            quarterly_count = 1
+        elif scope == "recent":
+            quarterly_count = 3
+        else:
+            quarterly_count = min(eff_years * 3, 12)
+        plan: list[tuple[str, dict[str, Any]]] = [
+            (f"10-K#{i + 1}", {"kind": "report", "offset": i}) for i in range(annual_count)
+        ]
+        plan.extend(
+            (f"10-Q#{i + 1}", {"kind": "quarterly", "offset": i}) for i in range(quarterly_count)
+        )
+        return plan
+
+    if mkt == "hk":
+        h1_yr = ref.year if ref.month >= 8 else ref.year - 1
+        q3_yr = ref.year if ref.month >= 10 else ref.year - 1
+        plan = [
+            (f"FY{yr}", {"kind": "report", "year": yr})
+            for yr in range(latest_fy, latest_fy - eff_years, -1)
+        ]
+        if scope == "latest":
+            if ref.month <= 4 and (latest_fy - eff_years) >= 2000:
+                # Before annual statutory deadline, prior fiscal year may still be latest published.
+                plan.append((f"FY{latest_fy - 1}", {"kind": "report", "year": latest_fy - 1}))
+            plan.append((f"FY{h1_yr}H1", {"kind": "semiannual", "year": h1_yr}))
+            # Always probe Q3 on HK so quarterly filers (e.g. 00700) download and non-filers (02020) record not_available.
+            plan.append((f"FY{q3_yr}Q3", {"kind": "quarterly", "year": q3_yr, "quarter": "q3"}))
+            return plan
+
+        h1_years = min(eff_years, 2) if scope == "recent" else min(eff_years, 5)
+        for i in range(h1_years):
+            yr = h1_yr - i
+            plan.append((f"FY{yr}H1", {"kind": "semiannual", "year": yr}))
+        q_years = 1 if scope == "recent" else min(eff_years, 2)
+        for i in range(q_years):
+            plan.append((f"FY{q3_yr - i}Q3", {"kind": "quarterly", "year": q3_yr - i, "quarter": "q3"}))
+        return plan
+
+    # Default: CN (sh / sz / bj)
+    plan = [
+        (f"FY{yr}", {"kind": "report", "year": yr})
+        for yr in range(latest_fy, latest_fy - eff_years, -1)
+    ]
+    if scope == "latest":
+        if ref.month <= 4:
+            plan.append((f"FY{latest_fy - 1}", {"kind": "report", "year": latest_fy - 1}))
+        latest_periodic, periodic_params = _latest_periodic_spec("cn", ref)
+        plan.append((latest_periodic, periodic_params))
+        return plan
+
+    periodic_years = 1 if scope == "recent" else min(eff_years, 3)
+    plan.extend(_due_cn_periodic_specs(ref, periodic_years))
+    return plan
+
+
+def _infer_us_period(slot_label: str, data: dict[str, Any], as_of: Optional[str]) -> str:
+    """Derive a period token without fabricating calendar quarters for non-calendar US 10-Qs."""
+    explicit = data.get("period")
+    if isinstance(explicit, str) and explicit.strip():
+        tok = explicit.strip().upper()
+        return tok if tok.startswith("FY") else f"FY{tok}"
+
+    form = str(data.get("form") or "").upper()
+    fmt = str(data.get("format") or "").lower()
+    raw_path = data.get("path") or data.get("txt_path") or data.get("html_path")
+    name = Path(str(raw_path)).name if raw_path else ""
+    is_annual = (
+        "10-K" in form
+        or "20-F" in form
+        or fmt in ("sec_10k_html", "sec_20f_html")
+        or slot_label.startswith("10-K")
+        or "_an." in name.lower()
+    )
+
+    m_file = _FILENAME_PERIOD_RE.search(name) if name else None
+    if m_file and m_file.group(2):
+        return f"FY{m_file.group(1)}{m_file.group(2).upper()}"
+
+    rep_raw = str(data.get("report_date") or "").strip()
+    m_iso = _ISO_DATE_RE.search(rep_raw)
+    if not m_iso and name:
+        m_iso = _ISO_DATE_RE.search(name)
+    if not m_iso and as_of:
+        m_iso = _ISO_DATE_RE.search(str(as_of).strip())
+
+    if is_annual:
+        if len(rep_raw) >= 4 and rep_raw[:4].isdigit():
+            return f"FY{rep_raw[:4]}"
+        if m_file:
+            return f"FY{m_file.group(1)}"
+        if as_of and len(str(as_of).strip()) >= 4 and str(as_of).strip()[:4].isdigit():
+            return f"FY{str(as_of).strip()[:4]}"
+        return slot_label
+
+    if m_iso:
+        return f"10-Q_{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+    return slot_label
+
+
+def _filing_recency_key(entry: dict[str, Any]) -> tuple[int, int, int, int]:
+    """Compare filing recency accurately across explicit fiscal tokens and ISO report dates."""
+    period = str(entry.get("period", "")).strip().upper()
+    kind = str(entry.get("kind", "")).lower()
+
+    m_tok = _PERIOD_SORT_RE.match(period)
+    is_annual = kind == "report" and (not m_tok or (not m_tok.group(2) and not m_tok.group(3)))
+    priority = 0 if is_annual else 1
+
+    # Explicit periodic tokens (e.g. FY2026Q3 / FY2026H1) have unambiguous fiscal period ordering.
+    if m_tok and (m_tok.group(2) or m_tok.group(3)):
+        yr = int(m_tok.group(1))
+        sub = m_tok.group(2) or m_tok.group(3)
+        end_md = {
+            "Q1": (3, 31),
+            "Q2": (6, 30),
+            "H1": (6, 30),
+            "Q3": (9, 30),
+            "Q4": (12, 31),
+            "H2": (12, 31),
+        }.get(sub, (12, 31))
+        return (yr, end_md[0], end_md[1], priority)
+
+    rep = str(entry.get("report_date") or "").strip()
+    m_iso = _ISO_DATE_RE.search(rep) or _ISO_DATE_RE.search(str(entry.get("period") or ""))
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)), priority)
+
+    if m_tok:
+        return (int(m_tok.group(1)), 12, 31, priority)
+
+    return (0, 0, 0, priority)
+
+
+def _normalize_transcript_period(period: str) -> str:
+    """Convert FY2026Q3 -> 2026Q3 and FY2025 -> 2025FY for TranscriptProvider."""
+    clean = period.strip().upper()
+    m = re.match(r"^FY(\d{4})(Q[1-4]|H[12])$", clean)
+    if m:
+        return f"{m.group(1)}{m.group(2)}"
+    m_fy = re.match(r"^FY(\d{4})$", clean)
+    if m_fy:
+        return f"{m_fy.group(1)}FY"
+    return clean
+
+
+def _dedupe_filings(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate filing entries by resolved file path, preserving strongest status."""
+    seen_paths: dict[str, dict[str, Any]] = {}
+    no_path_seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+
+    for item in entries:
+        raw_path = item.get("path") or item.get("pdf_path")
+        if raw_path:
+            norm = str(Path(str(raw_path)))
+            if norm in seen_paths:
+                existing = seen_paths[norm]
+                if existing.get("status") != "cached" and item.get("status") == "cached":
+                    existing["status"] = "cached"
+                continue
+            seen_paths[norm] = item
+            out.append(item)
+        else:
+            key = (str(item.get("period", "")), str(item.get("kind", "")))
+            if key in no_path_seen:
+                continue
+            no_path_seen.add(key)
+            out.append(item)
+    return out
+
+
+def _pick_latest_filing(entries: Sequence[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Pick the most recent usable (cached/downloaded) filing entry."""
+    usable = [e for e in entries if e.get("status") in ("cached", "downloaded") and e.get("path")]
+    if not usable:
+        return None
+    best = max(usable, key=_filing_recency_key)
+    return {
+        "period": best.get("period"),
+        "kind": best.get("kind"),
+        "path": best.get("path"),
+        "pdf_path": best.get("pdf_path"),
+        "report_date": best.get("report_date"),
+    }
+
+
+def _run_concurrent(
+    tasks: list[tuple[Any, ...]],
+    fn: Any,
+    max_workers: int,
+) -> list[Any]:
+    """Execute `fn(*task)` up to `max_workers` concurrently, preserving order."""
+    if not tasks:
+        return []
+    eff = max(1, min(int(max_workers), len(tasks)))
+    if eff == 1:
+        return [fn(*t) for t in tasks]
+    with ThreadPoolExecutor(max_workers=eff) as pool:
+        futs = [pool.submit(fn, *t) for t in tasks]
+        return [f.result() for f in futs]
+
+
+def _extract_notice_items(data: Any) -> list[dict[str, Any]]:
+    """Normalize events/notices envelope payload into a list of dicts."""
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("notices", "events", "items", "records"):
+            val = data.get(key)
+            if isinstance(val, list):
+                return [item for item in val if isinstance(item, dict)]
+    return []
+
+
+def _prepare_filings(
+    *,
+    eng: FallbackEngine,
+    ir: IrMaterialsStore,
+    canon: str,
+    mkt: str,
+    resolved_name: str,
+    ref_date: date,
+    scope: str,
+    years: Optional[int],
+    refresh: bool,
+    max_workers: int,
+) -> list[dict[str, Any]]:
+    """Plan, check local periodic cache, and concurrently fetch missing filings."""
+    plan = _build_filing_plan(mkt, ref_date, scope, years)
+    existing_all = ir.find_filings(canon)
+    existing_periodic = [p for p in existing_all if not _is_notice_file(p)]
+
+    entries: list[dict[str, Any]] = []
+    missing_tasks: list[tuple[str, dict[str, Any]]] = []
+    local_pdfs: list[tuple[dict[str, Any], Path]] = []
+    downloaded_pdfs: list[tuple[dict[str, Any], Path]] = []
+
+    for label, params in plan:
+        kind = str(params.get("kind", "report"))
+        # For explicit fiscal labels (CN / HK), short-circuit from local ir-materials when not refreshing.
+        if not refresh and label.startswith("FY"):
+            txt = _pick_filing_for_period(existing_periodic, label)
+            if txt is not None and txt.is_file() and txt.stat().st_size > 0:
+                pdf_sib = txt.with_suffix(".pdf")
+                entries.append(
+                    {
+                        "period": label,
+                        "kind": kind,
+                        "status": "cached",
+                        "path": str(txt),
+                        "pdf_path": str(pdf_sib) if pdf_sib.is_file() else None,
+                        "provider": "local_cache",
+                    }
+                )
+                continue
+
+            pdf_only = _pick_pdf_without_txt(existing_periodic, label)
+            if pdf_only is not None:
+                entry = {
+                    "period": label,
+                    "kind": kind,
+                    "status": "cached",
+                    "path": None,
+                    "pdf_path": str(pdf_only),
+                    "provider": "local_cache",
+                }
+                entries.append(entry)
+                local_pdfs.append((entry, pdf_only))
+                continue
+
+        fetch_params = dict(params)
+        fetch_params["use_cache"] = not refresh
+        fetch_params["force"] = refresh
+        if mkt != "us":
+            fetch_params["name"] = resolved_name
+        missing_tasks.append((label, fetch_params))
+
+    if missing_tasks:
+        eff_workers = max(1, int(max_workers))
+        if mkt == "us":
+            eff_workers = min(eff_workers, _SEC_MAX_WORKERS)
+
+        def _fetch_one(lbl: str, prms: dict[str, Any]) -> tuple[str, dict[str, Any], Optional[Envelope], Optional[Exception]]:
+            try:
+                env = eng.get("filings", canon, refresh=refresh, **prms)
+                return lbl, prms, env, None
+            except Exception as exc:
+                return lbl, prms, None, exc
+
+        outcomes = _run_concurrent(missing_tasks, _fetch_one, eff_workers)
+        for lbl, prms, env, exc in outcomes:
+            kind = str(prms.get("kind", "report"))
+            if exc is not None:
+                entries.append(
+                    {
+                        "period": lbl,
+                        "kind": kind,
+                        "status": classify_fetch_error(exc),
+                        "path": None,
+                        "pdf_path": None,
+                        "provider": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                continue
+
+            if env is None or not isinstance(env.data, dict):
+                entries.append(
+                    {
+                        "period": lbl,
+                        "kind": kind,
+                        "status": "failed",
+                        "path": None,
+                        "pdf_path": None,
+                        "provider": env.provider if env else None,
+                        "error": "empty filing response",
+                    }
+                )
+                continue
+
+            data = env.data
+            if data.get("kind") in ("none", "not_found"):
+                entries.append(
+                    {
+                        "period": lbl,
+                        "kind": kind,
+                        "status": "not_available",
+                        "path": None,
+                        "pdf_path": None,
+                        "provider": env.provider,
+                    }
+                )
+                continue
+
+            resolved_period = _infer_us_period(lbl, data, env.as_of) if mkt == "us" else lbl
+            raw_txt = data.get("txt_path") or data.get("path")
+            raw_pdf = data.get("pdf_path")
+            status = "cached" if (not refresh and _is_cache_hit_envelope(env)) else "downloaded"
+            entry: dict[str, Any] = {
+                "period": resolved_period,
+                "kind": kind,
+                "status": status,
+                "path": str(raw_txt) if raw_txt else None,
+                "pdf_path": str(raw_pdf) if raw_pdf else None,
+                "report_date": data.get("report_date"),
+                "provider": env.provider,
+            }
+            entries.append(entry)
+            unconverted = _extract_unconverted_pdf(data)
+            if unconverted is not None:
+                downloaded_pdfs.append((entry, unconverted))
+
+    for entry, pdf_path in local_pdfs + downloaded_pdfs:
+        entry["_pdf_convert_path"] = str(pdf_path)
+    return entries
+
+
+def _prepare_notices(
+    *,
+    eng: FallbackEngine,
+    ir: IrMaterialsStore,
+    canon: str,
+    mkt: str,
+    resolved_name: str,
+    ref_date: date,
+    notice_limit: int,
+    refresh: bool,
+    max_workers: int,
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], Path]]]:
+    """Fetch recent corporate events into notices_index.json and download CN key notice PDFs."""
+    company_dir = ir.company_dir(canon)
+    notices_index_path = company_dir / "notices_index.json"
+    notices_out: dict[str, Any] = {
+        "status": "skipped",
+        "index_path": None,
+        "count": 0,
+        "key_notices": [],
+    }
+    notice_pdfs: list[tuple[dict[str, Any], Path]] = []
+
+    try:
+        ev_env = eng.get(
+            "events",
+            canon,
+            refresh=refresh,
+            limit=max(1, int(notice_limit)),
+        )
+        items = _extract_notice_items(ev_env.data)
+        payload = {
+            "symbol": canon,
+            "market": mkt,
+            "company_name": resolved_name,
+            "as_of": ev_env.as_of or ref_date.isoformat(),
+            "provider": ev_env.provider,
+            "count": len(items),
+            "notices": items,
+        }
+        atomic_write_json(notices_index_path, payload)
+        notices_out["status"] = "ok"
+        notices_out["index_path"] = str(notices_index_path)
+        notices_out["count"] = len(items)
+        notices_out["provider"] = ev_env.provider
+    except Exception as exc:
+        notices_out["status"] = "failed"
+        notices_out["error"] = f"{type(exc).__name__}: {exc}"
+
+    if mkt != "cn":
+        return notices_out, notice_pdfs
+
+    def _fetch_notice_kw(kw: str) -> tuple[str, Optional[Envelope], Optional[Exception]]:
+        try:
+            env = eng.get(
+                "filings",
+                canon,
+                refresh=refresh,
+                use_cache=not refresh,
+                force=refresh,
+                kind="notice",
+                keyword=kw,
+                year=ref_date.year,
+                name=resolved_name,
+            )
+            return kw, env, None
+        except Exception as exc:
+            return kw, None, exc
+
+    kw_tasks = [(kw,) for kw in _CN_KEY_NOTICE_KEYWORDS]
+    kw_outcomes = _run_concurrent(kw_tasks, _fetch_notice_kw, max_workers)
+    for kw, env, exc in kw_outcomes:
+        if exc is not None:
+            notices_out["key_notices"].append(
+                {
+                    "keyword": kw,
+                    "status": classify_fetch_error(exc),
+                    "path": None,
+                    "pdf_path": None,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            continue
+
+        data = env.data if env is not None else None
+        # FallbackEngine falls through to westock notice_list when CNINFO found no matching notice PDF.
+        if not isinstance(data, dict) or data.get("kind") in ("none", "not_found", "notice_list"):
+            notices_out["key_notices"].append(
+                {
+                    "keyword": kw,
+                    "status": "not_available",
+                    "path": None,
+                    "pdf_path": None,
+                    "provider": env.provider if env else None,
+                }
+            )
+            continue
+
+        raw_txt = data.get("txt_path") or data.get("path")
+        raw_pdf = data.get("pdf_path")
+        if not raw_txt and not raw_pdf:
+            notices_out["key_notices"].append(
+                {
+                    "keyword": kw,
+                    "status": "not_available",
+                    "path": None,
+                    "pdf_path": None,
+                    "provider": env.provider if env else None,
+                }
+            )
+            continue
+
+        kn_entry: dict[str, Any] = {
+            "keyword": kw,
+            "status": "cached" if (not refresh and _is_cache_hit_envelope(env)) else "downloaded",
+            "title": data.get("title"),
+            "path": str(raw_txt) if raw_txt else None,
+            "pdf_path": str(raw_pdf) if raw_pdf else None,
+            "provider": env.provider,
+        }
+        notices_out["key_notices"].append(kn_entry)
+        unconverted = _extract_unconverted_pdf(data)
+        if unconverted is not None:
+            notice_pdfs.append((kn_entry, unconverted))
+
+    return notices_out, notice_pdfs
+
+
+def _convert_pending_pdfs(
+    ir: IrMaterialsStore,
+    entries_with_pdf: list[tuple[dict[str, Any], Path]],
+) -> None:
+    """Batch-convert PDFs without TXT in parallel and update their entries in-place."""
+    if not entries_with_pdf:
+        return
+    unique_pdfs = list(dict.fromkeys(p for _, p in entries_with_pdf))
+    conv = ir.batch_pdf_to_txt(unique_pdfs)
+    for entry, pdf_path in entries_with_pdf:
+        entry.pop("_pdf_convert_path", None)
+        res = conv.get(pdf_path)
+        if isinstance(res, Path) and res.is_file():
+            entry["path"] = str(res)
+        elif isinstance(res, Exception) or res is None:
+            entry["pdf_convert_error"] = f"{res}"
+
+
+def _prepare_transcript(
+    *,
+    eng: FallbackEngine,
+    ir: IrMaterialsStore,
+    canon: str,
+    resolved_name: str,
+    latest_filing: Optional[dict[str, Any]],
+    mkt: str,
+    ref_date: date,
+    refresh: bool,
+) -> dict[str, Any]:
+    """Download/locate latest earnings call transcript and update transcript index."""
+    raw_target = (
+        str(latest_filing["period"])
+        if latest_filing and latest_filing.get("period")
+        else _latest_periodic_spec(mkt, ref_date)[0]
+    )
+    req_period: Optional[str]
+    if mkt == "us" and not re.match(r"^FY\d{4}(?:[QH]\d)?$", raw_target.strip().upper()):
+        req_period = None
+    else:
+        req_period = _normalize_transcript_period(raw_target)
+    out: dict[str, Any] = {
+        "status": "not_available",
+        "target_period": req_period,
+        "latest_path": None,
+        "provider": None,
+        "index": [],
+    }
+    try:
+        tr_params: dict[str, Any] = {
+            "use_cache": not refresh,
+            "force": refresh,
+            "name": resolved_name,
+        }
+        if req_period:
+            tr_params["period"] = req_period
+        env = eng.get("transcript", canon, refresh=refresh, **tr_params)
+        data = env.data if isinstance(env.data, dict) else {}
+        kind = data.get("kind")
+        if kind in ("none", "not_found", None):
+            out["status"] = "not_available"
+            out["provider"] = env.provider
+        else:
+            out["status"] = "cached" if (not refresh and _is_cache_hit_envelope(env)) else "downloaded"
+            out["latest_path"] = data.get("path")
+            out["provider"] = env.provider
+    except Exception as exc:
+        out["status"] = classify_fetch_error(exc)
+        out["error"] = f"{type(exc).__name__}: {exc}"
+
+    out["index"] = index_transcripts(ir, canon)
+    if not out["latest_path"] and out["index"]:
+        out["latest_path"] = out["index"][0].get("path")
+    return out
+
+
+def prepare_materials(
+    symbol: str,
+    *,
+    company_name: Optional[str] = None,
+    years: Optional[int] = None,
+    scope: str = "recent",
+    include_transcript: bool = True,
+    include_notices: bool = True,
+    notice_limit: int = 30,
+    refresh: bool = False,
+    max_workers: int = 4,
+    engine: Optional[FallbackEngine] = None,
+    ir_store: Optional[IrMaterialsStore] = None,
+    config: Optional[PipelineConfig] = None,
+    as_of: Optional[str] = None,
+) -> dict[str, Any]:
+    """Prepare filings, transcripts, and corporate notices under ``ir_root`` without touching ``invest-db``.
+
+    Args:
+        symbol: Ticker symbol in any supported market format (CN/HK/US).
+        company_name: Optional company name hint for CNINFO/HKEX/IR search.
+        years: Override annual lookback count (defaults: latest=1, recent=3, full=10).
+        scope: One of ``"latest"``, ``"recent"``, ``"full"``.
+        include_transcript: Fetch earnings call transcript / IR minutes for the latest period.
+        include_notices: Fetch announcement metadata (`notices_index.json`) and CN key notices.
+        notice_limit: Max recent notices to store in `notices_index.json`.
+        refresh: Bypass local caches and re-download sources.
+        max_workers: Parallel download worker count (US SEC requests automatically capped at 2).
+        engine: Optional injected ``FallbackEngine`` (primarily for tests).
+        ir_store: Optional injected ``IrMaterialsStore``.
+        config: Optional ``PipelineConfig``.
+        as_of: Reference ISO date string (``YYYY-MM-DD``) overriding today's date.
+
+    Returns:
+        Summary dict written atomically to ``{ir_root}/{canon}/materials_index.json``.
+    """
+    eff_scope = (scope or "recent").strip().lower()
+    if eff_scope not in VALID_SCOPES:
+        raise CallerError(f"Invalid scope {scope!r}; expected one of {', '.join(VALID_SCOPES)}")
+    if int(notice_limit) < 1:
+        raise CallerError(f"notice_limit must be >= 1, got {notice_limit}")
+
+    canon = canonical_symbol(symbol)
+    mkt = market_code(canon).lower()
+    if mkt not in ("cn", "hk", "us"):
+        raise CallerError(f"prepare_materials supports stock symbols only, got {symbol!r} ({mkt})")
+
+    cfg = config or load_config()
+    ir = ir_store or IrMaterialsStore(cfg.ir_root)
+    # Prepare strictly targets ir-materials; disable archive writes so invest-db stays untouched.
+    eng = engine or build_engine(cfg, use_cache=not refresh, use_archive=False, ir_store=ir)
+    ref_date = date.fromisoformat(as_of[:10]) if as_of else date.today()
+    resolved_name = _resolve_company_name(eng, canon, company_name, refresh=refresh)
+
+    filing_entries = _prepare_filings(
+        eng=eng,
+        ir=ir,
+        canon=canon,
+        mkt=mkt,
+        resolved_name=resolved_name,
+        ref_date=ref_date,
+        scope=eff_scope,
+        years=years,
+        refresh=refresh,
+        max_workers=max_workers,
+    )
+
+    notices_out: dict[str, Any] = {
+        "status": "skipped",
+        "index_path": None,
+        "count": 0,
+        "key_notices": [],
+    }
+    notice_pdf_pairs: list[tuple[dict[str, Any], Path]] = []
+    if include_notices:
+        notices_out, notice_pdf_pairs = _prepare_notices(
+            eng=eng,
+            ir=ir,
+            canon=canon,
+            mkt=mkt,
+            resolved_name=resolved_name,
+            ref_date=ref_date,
+            notice_limit=notice_limit,
+            refresh=refresh,
+            max_workers=max_workers,
+        )
+
+    filing_pdf_pairs: list[tuple[dict[str, Any], Path]] = []
+    for entry in filing_entries:
+        raw_conv = entry.pop("_pdf_convert_path", None)
+        if raw_conv:
+            filing_pdf_pairs.append((entry, Path(raw_conv)))
+    _convert_pending_pdfs(ir, filing_pdf_pairs + notice_pdf_pairs)
+
+    deduped_filings = _dedupe_filings(filing_entries)
+    latest_filing = _pick_latest_filing(deduped_filings)
+
+    if include_transcript:
+        transcript_out = _prepare_transcript(
+            eng=eng,
+            ir=ir,
+            canon=canon,
+            resolved_name=resolved_name,
+            latest_filing=latest_filing,
+            mkt=mkt,
+            ref_date=ref_date,
+            refresh=refresh,
+        )
+    else:
+        tr_idx = index_transcripts(ir, canon)
+        transcript_out = {
+            "status": "skipped",
+            "target_period": latest_filing["period"] if latest_filing else None,
+            "latest_path": tr_idx[0].get("path") if tr_idx else None,
+            "provider": None,
+            "index": tr_idx,
+        }
+
+    counts = {
+        "cached": sum(1 for f in deduped_filings if f.get("status") == "cached"),
+        "downloaded": sum(1 for f in deduped_filings if f.get("status") == "downloaded"),
+        "not_available": sum(1 for f in deduped_filings if f.get("status") == "not_available"),
+        "failed": sum(1 for f in deduped_filings if f.get("status") == "failed"),
+    }
+    usable_count = counts["cached"] + counts["downloaded"]
+    ok = usable_count > 0
+    if not ok:
+        overall_status = "error"
+    elif counts["failed"] > 0 or (include_notices and notices_out.get("status") == "failed"):
+        overall_status = "partial"
+    else:
+        overall_status = "ok"
+
+    company_dir = ir.company_dir(canon)
+    index_path = company_dir / "materials_index.json"
+    result: dict[str, Any] = {
+        "status": overall_status,
+        "ok": ok,
+        "symbol": canon,
+        "market": mkt,
+        "company_name": resolved_name,
+        "scope": eff_scope,
+        "as_of": ref_date.isoformat(),
+        "ir_dir": str(company_dir),
+        "index_path": str(index_path),
+        "latest_filing": latest_filing,
+        "filings": deduped_filings,
+        "counts": counts,
+        "transcripts": transcript_out,
+        "notices": notices_out,
+    }
+    atomic_write_json(index_path, result)
+    return result
+
+
+def prepare_materials_many(
+    symbols: Sequence[str],
+    *,
+    workers: int = 3,
+    engine: Optional[FallbackEngine] = None,
+    ir_store: Optional[IrMaterialsStore] = None,
+    config: Optional[PipelineConfig] = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Prepare IR materials for multiple symbols concurrently (zero invest-db writes)."""
+    unique_canons: list[str] = list(dict.fromkeys(canonical_symbol(s) for s in symbols))
+    if not unique_canons:
+        raise CallerError("At least one symbol is required")
+
+    cfg = config or load_config()
+    ir = ir_store or IrMaterialsStore(cfg.ir_root)
+    eng = engine or build_engine(cfg, use_cache=not kwargs.get("refresh", False), use_archive=False, ir_store=ir)
+
+    def _one(canon: str) -> tuple[str, dict[str, Any]]:
+        try:
+            res = prepare_materials(
+                canon,
+                engine=eng,
+                ir_store=ir,
+                config=cfg,
+                **kwargs,
+            )
+            return canon, res
+        except Exception as exc:
+            return canon, {
+                "status": "error",
+                "ok": False,
+                "symbol": canon,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
+    pairs = _run_concurrent([(c,) for c in unique_canons], _one, max(1, int(workers)))
+    results = dict(pairs)
+    succeeded = sum(1 for r in results.values() if r.get("ok"))
+    failed = len(results) - succeeded
+    all_ok = failed == 0
+    return {
+        "status": "ok" if all_ok else ("partial" if succeeded > 0 else "error"),
+        "ok": all_ok,
+        "summary": {
+            "total": len(results),
+            "succeeded": succeeded,
+            "failed": failed,
+        },
+        "results": results,
+    }

@@ -6,6 +6,7 @@ Subcommands:
     snapshot      Quick quote + derived snapshot for symbol(s)
     filings       Download and convert original filings (CN/HK/US)
     transcript    Fetch/locate earnings call transcripts
+    prepare       Download filings, transcripts & notices into ir-materials (zero DB writes)
     build         Build contract-compliant bundle.json + manifest.json
     verify-quote  Verify verbatim quotes in a Markdown report against IR/DB sources
     research-diff Compute consensus and target-price revisions from invest-db
@@ -31,8 +32,14 @@ from builders.bundle_builder import (  # noqa: E402
     build_bundles_many,
     check_reusable_bundle,
 )
+from builders.material_preparer import (  # noqa: E402
+    classify_fetch_error,
+    prepare_materials,
+    prepare_materials_many,
+)
 from core.config import PipelineConfig, load_config  # noqa: E402
 from core.io_utils import atomic_write_json  # noqa: E402
+from core.protocol import CallerError  # noqa: E402
 from core.symbols import canonical_symbol  # noqa: E402
 from providers.registry import DOMAIN_CHAINS, build_engine  # noqa: E402
 from storage.invest_db import InvestDbStore  # noqa: E402
@@ -142,39 +149,174 @@ def _cmd_snapshot(args: argparse.Namespace, cfg: PipelineConfig) -> int:
 
 
 def _cmd_filings(args: argparse.Namespace, cfg: PipelineConfig) -> int:
-    eng = build_engine(cfg, use_cache=False)
-    sym = canonical_symbol(args.symbol)
-    params: dict[str, Any] = {}
-    if args.year is not None:
-        params["year"] = args.year
-    kind, kind_quarter = _normalize_kind(args.kind)
-    if kind:
-        params["kind"] = kind
-    quarter = args.quarter or kind_quarter
-    if quarter:
-        params["quarter"] = quarter
-    if args.name:
-        params["name"] = args.name
-    env = eng.get("filings", sym, refresh=True, **params)
+    refresh = bool(getattr(args, "refresh", False))
+    eng = build_engine(cfg, use_cache=not refresh)
+    try:
+        sym = canonical_symbol(args.symbol)
+        params: dict[str, Any] = {
+            "use_cache": not refresh,
+            "force": refresh,
+        }
+        if args.year is not None:
+            params["year"] = args.year
+        kind, kind_quarter = _normalize_kind(args.kind)
+        if kind:
+            params["kind"] = kind
+        quarter = args.quarter or kind_quarter
+        if quarter:
+            params["quarter"] = quarter
+        if args.name:
+            params["name"] = args.name
+        if getattr(args, "keyword", None):
+            params["keyword"] = args.keyword
+        env = eng.get("filings", sym, refresh=refresh, **params)
+    except (CallerError, ValueError) as exc:
+        _print_json(
+            {
+                "status": "error",
+                "domain": "filings",
+                "symbol": args.symbol,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 2
+    except RuntimeError as exc:
+        cls = classify_fetch_error(exc)
+        status = "not_available" if cls == "not_available" else "error"
+        _print_json(
+            {
+                "status": status,
+                "domain": "filings",
+                "symbol": args.symbol,
+                "kind": args.kind,
+                "year": args.year,
+                "quarter": args.quarter,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 1
     _print_json(env.to_dict())
     return 0
 
 
 def _cmd_transcript(args: argparse.Namespace, cfg: PipelineConfig) -> int:
-    eng = build_engine(cfg, use_cache=False)
-    sym = canonical_symbol(args.symbol)
-    params: dict[str, Any] = {}
-    if args.period:
-        params["period"] = args.period
-    if args.year is not None:
-        params["year"] = args.year
-    if args.quarter:
-        params["quarter"] = args.quarter
-    if args.name:
-        params["name"] = args.name
-    env = eng.get("transcript", sym, refresh=True, **params)
+    refresh = bool(getattr(args, "refresh", False))
+    eng = build_engine(cfg, use_cache=not refresh)
+    try:
+        sym = canonical_symbol(args.symbol)
+        params: dict[str, Any] = {
+            "use_cache": not refresh,
+            "force": refresh,
+        }
+        if args.period:
+            params["period"] = args.period
+        if args.year is not None:
+            params["year"] = args.year
+        if args.quarter:
+            params["quarter"] = args.quarter
+        if args.name:
+            params["name"] = args.name
+        if getattr(args, "transcript_url", None):
+            params["transcript_url"] = args.transcript_url
+        env = eng.get("transcript", sym, refresh=refresh, **params)
+    except (CallerError, ValueError) as exc:
+        _print_json(
+            {
+                "status": "error",
+                "domain": "transcript",
+                "symbol": args.symbol,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 2
+    except RuntimeError as exc:
+        cls = classify_fetch_error(exc)
+        status = "not_available" if cls == "not_available" else "error"
+        _print_json(
+            {
+                "status": status,
+                "domain": "transcript",
+                "symbol": args.symbol,
+                "period": args.period,
+                "year": args.year,
+                "quarter": args.quarter,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 1
     _print_json(env.to_dict())
     return 0
+
+
+def _cmd_prepare(args: argparse.Namespace, cfg: PipelineConfig) -> int:
+    if args.full and args.latest_only:
+        _print_json(
+            {
+                "status": "error",
+                "ok": False,
+                "error": "Cannot combine --full and --latest-only",
+            }
+        )
+        return 2
+
+    symbols: list[str] = []
+    if args.symbol:
+        symbols.append(args.symbol.strip())
+    if args.symbols:
+        for tok in str(args.symbols).split(","):
+            tok = tok.strip()
+            if tok and tok not in symbols:
+                symbols.append(tok)
+    if not symbols:
+        _print_json(
+            {
+                "status": "error",
+                "ok": False,
+                "error": "prepare requires either positional <symbol> or --symbols a,b,c",
+            }
+        )
+        return 2
+
+    scope = "full" if args.full else ("latest" if args.latest_only else "recent")
+    try:
+        if len(symbols) == 1:
+            res = prepare_materials(
+                symbols[0],
+                company_name=args.name,
+                years=args.years,
+                scope=scope,
+                include_transcript=not args.no_transcript,
+                include_notices=not args.no_notices,
+                notice_limit=args.notice_limit,
+                refresh=args.refresh,
+                max_workers=args.workers,
+                config=cfg,
+            )
+        else:
+            res = prepare_materials_many(
+                symbols,
+                workers=args.workers,
+                company_name=args.name,
+                years=args.years,
+                scope=scope,
+                include_transcript=not args.no_transcript,
+                include_notices=not args.no_notices,
+                notice_limit=args.notice_limit,
+                refresh=args.refresh,
+                max_workers=args.workers,
+                config=cfg,
+            )
+    except (CallerError, ValueError) as exc:
+        _print_json(
+            {
+                "status": "error",
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 2
+    _print_json(res)
+    return 0 if res.get("ok") else 1
 
 
 def _write_bundle_and_manifest(
@@ -523,6 +665,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_fil.add_argument("--quarter", default=None, help="q1/q3 for quarterly filings")
     p_fil.add_argument("--name", default=None)
+    p_fil.add_argument("--keyword", default=None, help="Notice keyword filter (e.g. 分红, 回购)")
+    p_fil.add_argument("--refresh", action="store_true", help="Bypass cache and force re-download")
 
     # transcript
     p_tr = sub.add_parser("transcript", parents=[common], help="Fetch earnings call transcript")
@@ -531,6 +675,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--year", type=int, default=None)
     p_tr.add_argument("--quarter", default=None)
     p_tr.add_argument("--name", default=None)
+    p_tr.add_argument("--transcript-url", dest="transcript_url", default=None, help="Explicit transcript URL")
+    p_tr.add_argument("--refresh", action="store_true", help="Bypass cache and force re-download")
+
+    # prepare
+    p_prep = sub.add_parser(
+        "prepare",
+        parents=[common],
+        help="Prepare full IR materials (filings, transcripts, notices) into ir-materials without writing invest-db",
+    )
+    p_prep.add_argument("symbol", nargs="?", default=None, help="Stock symbol (omit when using --symbols)")
+    p_prep.add_argument(
+        "--symbols",
+        default=None,
+        help="Comma-separated stock symbols for concurrent preparation (e.g. sh600519,hk02020,usAAPL)",
+    )
+    p_prep.add_argument("--name", default=None, help="Optional company name hint")
+    p_prep.add_argument("--years", type=int, default=None, help="Override annual lookback window")
+    p_prep.add_argument("--full", action="store_true", help="Prepare deep archive window (default 10y)")
+    p_prep.add_argument("--latest-only", action="store_true", help="Prepare only latest annual + latest periodic + transcript/notices")
+    p_prep.add_argument("--no-transcript", action="store_true", help="Skip earnings call transcript download")
+    p_prep.add_argument("--no-notices", action="store_true", help="Skip announcement index and CN key notices")
+    p_prep.add_argument("--notice-limit", type=int, default=30, help="Max recent notices in notices_index.json")
+    p_prep.add_argument("--refresh", action="store_true", help="Bypass local caches and force re-download")
+    p_prep.add_argument("--workers", type=int, default=4, help="Concurrent worker count (US capped at 2)")
 
     # build
     p_build = sub.add_parser("build", parents=[common], help="Build contract bundle.json + manifest.json")
@@ -603,6 +771,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "snapshot": _cmd_snapshot,
         "filings": _cmd_filings,
         "transcript": _cmd_transcript,
+        "prepare": _cmd_prepare,
         "build": _cmd_build,
         "verify-quote": _cmd_verify_quote,
         "research-diff": _cmd_research_diff,
