@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 1.17.0
+version: 1.18.0
 license: MIT
 description: >
   财报拆解/季报拆解：按问题驱动结构逐项拆解上市公司财报（12 类证据全覆盖）（季报/中报/年报/盈利预告），
@@ -10,7 +10,7 @@ description: >
   （初步概览类需求如「弄懂公司」「一页纸」归 3r-framework 技能（原 one-pager），本技能只做已发布财报的逐项拆解。）
 ---
 
-# 财报拆解（earnings-teardown）v1.17.0
+# 财报拆解（earnings-teardown）v1.18.0
 
 > **路径约定**：本文件中的路径一律相对本 skill 目录（`scripts/…`、`references/…`、`data-requirements.md`）。`../invest-shared/…` 是配套的基础层 skill（字段字典、数据包契约、校验器、判断准则），**默认与本 skill 安装在同一 skills 目录下**；若异地部署，可用环境变量 `INVEST_SHARED_HOME` 覆盖其根目录。
 
@@ -144,7 +144,7 @@ description: >
 
 ## 十三、版本记录
 
-当前版本见 frontmatter `version`（v1.17.0），标题与本处三处必须同值；**版本史见 git log**（历次改动的判例随提交信息留存）。**当前版本号只在这三处写死，禁止再写进正文规则**（`skill_version` 触发重算时读 frontmatter）；指向历史条目的引用（如「v1.5.1 判例」）不在此列。
+当前版本见 frontmatter `version`（v1.18.0），标题与本处三处必须同值；**版本史见 git log**（历次改动的判例随提交信息留存）。**当前版本号只在这三处写死，禁止再写进正文规则**（`skill_version` 触发重算时读 frontmatter）；指向历史条目的引用（如「v1.5.1 判例」）不在此列。
 
 ---
 

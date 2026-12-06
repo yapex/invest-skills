@@ -1,6 +1,6 @@
 ---
 name: invest-shared
-version: 1.1.0
+version: 1.2.0
 description: >
   投资业务 skill（财报拆解 / 排雷 / 3R / G3）的基础共享层：标准字段字典、数据包契约与校验器、
   判断准则、估值口径。业务 skill 只声明需要哪些标准字段，不关心数据从哪来；

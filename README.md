@@ -26,7 +26,7 @@ invest-skills/
     │   ├── data-bundle.md     数据包契约（人读）：fields + market_series + issues + 需求单格式 + 校验器退出码
     │   ├── scripts/           validate_bundle.py、bundle_io.py、shared_locator.py、market_base.py、path_checker.py、report_lint.py …
     │   ├── analysis-principles/  判断准则（来源等级 L1/L2/L3 的权威定义）、valuation-params.md 估值口径
-    │   ├── tests/             220 单测（含契约、底座定位、三大引擎、联合云端清单、仓内卫生）
+    │   ├── tests/             221 单测（含契约、底座定位、三大引擎、联合云端清单、仓内卫生）
     │   └── paths.py, platform.toml, archiving.md, charting.md …  本机工作流适配，第三方可忽略
     ├── earnings-teardown/     财报拆解
     │   ├── SKILL.md           方法论与流程（路径相对本目录；跨 skill 写 ../invest-shared/…）
@@ -35,7 +35,7 @@ invest-skills/
     │   ├── examples/          sample-bundle.json、cloud-report-sample.md
     │   ├── profiles/          公司画像（口径陷阱、拆分框架、对照组）
     │   ├── references/        local-orchestration.md（本机编排）… ；templates/ report-template.md
-    │   └── tests/             249 单测（pytest）
+    │   └── tests/             250 单测（pytest）
     ├── risk-scan/             财报排雷
     │   ├── SKILL.md  data-requirements.md（42 必需 / 36 可选 + market_series.close；分市场见 markets/）
     │   ├── calculators/       run_bundle.py 统一入口：7 类固化指标（CAGR / 周转率 / 收现比 / Layer 2 / 波动率 / 偿债 / 财务子公司 OCF，pandas + numpy）
@@ -54,7 +54,7 @@ invest-skills/
         ├── scripts/           data_pipeline.py（8 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
         ├── references/        architecture.md、providers.md、bundle-mapping.md、storage-layout.md、pitfalls.md
         ├── examples/          sample-manifest.json
-        └── tests/             147 单测（uv run --project skills/data-pipeline pytest）
+        └── tests/             148 单测（uv run --project skills/data-pipeline pytest）
 ```
 
 ## 运行环境与依赖白名单
@@ -215,12 +215,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 沙箱 4 skill 测试：Python 3.10 隔离环境，只装白名单依赖（220 + 249 + 142 + 158 = 769）
+# 4) 沙箱 4 skill 测试：Python 3.10 隔离环境，只装白名单依赖（221 + 250 + 142 + 158 = 771）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，147 passed；全仓合计 916 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，148 passed；全仓合计 919 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

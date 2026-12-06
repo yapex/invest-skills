@@ -1,6 +1,6 @@
 [project]
 name = "invest-data-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 description = "Unified financial data pipeline for invest-skills"
 requires-python = ">=3.10"
 dependencies = [

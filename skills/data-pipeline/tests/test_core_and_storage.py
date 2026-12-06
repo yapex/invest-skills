@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -778,4 +779,15 @@ def test_io_utils_sanitize_period_and_atomic_writes_and_flock(tmp_path: Path) ->
     for t in ts:
         t.join()
     assert len(db.query_envelopes(symbol="sh600519", domain="quote")) == 40
+
+
+def test_skill_md_and_pyproject_version_match() -> None:
+    skill_dir = Path(__file__).resolve().parents[1]
+    skill_fm = (skill_dir / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[1]
+    skill_ver = re.search(r"^version:\s*(\d+\.\d+\.\d+)$", skill_fm, re.M)
+    pyproject_text = (skill_dir / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject_ver = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"$', pyproject_text, re.M)
+    assert skill_ver is not None, "SKILL.md frontmatter missing SemVer version"
+    assert pyproject_ver is not None, "pyproject.toml missing SemVer version"
+    assert skill_ver.group(1) == pyproject_ver.group(1)
 

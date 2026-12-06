@@ -141,6 +141,23 @@ class RepoScriptHygieneTest(unittest.TestCase):
                         hits.append(f"{rel}:{i}: {line.strip()}")
         self.assertEqual(hits, [], "\n".join(hits))
 
+    def test_all_skills_declare_valid_semver_version(self):
+        """所有技能根目录 SKILL.md 必须声明规范的 YAML frontmatter SemVer version。"""
+        skill_dirs = (
+            "invest-shared",
+            "invest-shared/analysis-principles",
+            "earnings-teardown",
+            "risk-scan",
+            "3r-framework",
+            "data-pipeline",
+        )
+        for rel in skill_dirs:
+            skill_md = REPO_ROOT / "skills" / rel / "SKILL.md"
+            text = skill_md.read_text(encoding="utf-8")
+            parts = text.split("---", 2)
+            self.assertGreaterEqual(len(parts), 3, f"{rel}/SKILL.md 缺少 YAML frontmatter")
+            self.assertRegex(parts[1], r"(?m)^version:\s*\d+\.\d+\.\d+$", f"{rel}/SKILL.md 缺少合法 SemVer version")
+
 
 class SharedContractCouplingTest(unittest.TestCase):
     def test_shared_docs_zero_coupling_and_neutral_discovery_clauses(self):

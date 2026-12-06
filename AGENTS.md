@@ -127,6 +127,7 @@ uv run --isolated --no-project --python 3.10 \
 - **放宽一条断言 = 让这条断言消失**。SKIP 分支尤其危险：`SKIP` 会把「有证据」和「一片空白」变成同一个结果。
 - **反造假判据要立在可核性上，不要立在措辞上**。判断「是否说谎」做不到；判断「有没有给出能打开核对的凭证」可以。
 - **搬家先用程序，不手抄**：写切分脚本 + 逐行比对脚本，比人工校对可靠一个数量级，且可重跑。
+- **改功能必升版本号**：凡改动任意 skill 的方法论、数据契约、计算器、校验/验收规则、`cloud-manifest.txt` 或 CLI 接口，提交前必须同步递增对应 skill 的 SemVer（`SKILL.md` frontmatter/标题/页脚、`references/CHANGELOG.md`、`pyproject.toml` + `uv.lock`），并保证版本一致性单测通过。
 
 ## 七、验收基线
 
@@ -143,7 +144,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 220 / earnings-teardown 249 / risk-scan 142 / 3r-framework 158**（沙箱 4 skill 合计 **769 passed**）+ **data-pipeline 147 passed**（全仓合计 **916 passed**）。
+当前基线：**invest-shared 221 / earnings-teardown 250 / risk-scan 142 / 3r-framework 158**（沙箱 4 skill 合计 **771 passed**）+ **data-pipeline 148 passed**（全仓合计 **919 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律

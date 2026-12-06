@@ -1,6 +1,6 @@
 ---
 name: data-pipeline
-version: 0.1.0
+version: 0.2.0
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，

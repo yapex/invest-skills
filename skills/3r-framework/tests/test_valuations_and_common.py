@@ -569,7 +569,12 @@ def test_skill_md_has_zero_source_or_orchestration_words(pattern):
 def test_skill_md_frontmatter_normalized():
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     fm = text.split("---", 2)[1]
-    assert "name: 3r-framework" in fm and re.search(r"^version: 2\.13\.0$", fm, re.M) and "license: MIT" in fm
+    ver_match = re.search(r"^version:\s*(\d+\.\d+\.\d+)$", fm, re.M)
+    assert "name: 3r-framework" in fm and ver_match and "license: MIT" in fm
+    ver = ver_match.group(1)
+    changelog = (SKILL_DIR / "references" / "CHANGELOG.md").read_text(encoding="utf-8")
+    cl_match = re.search(r"^- \*\*v(\d+\.\d+\.\d+)\*\*", changelog, re.M)
+    assert cl_match and cl_match.group(1) == ver
     assert len(re.search(r"description: >\n(.*?)\n---", text, re.S).group(1)) <= 1024
     for must in ("## 〇、时间尺度", "## 三、3R 清单本体", "### 买卖区间锚点", "references/local-orchestration.md", "data-requirements.md"):
         assert must in text, must

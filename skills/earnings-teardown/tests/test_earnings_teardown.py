@@ -3204,3 +3204,13 @@ def test_transcript_util_accepts_fy_prefix_periods_and_filenames():
     for bad in ("FY2025FY_transcript.md", "FY2025Q3_transcript_src2.md"):
         assert not util.MAIN_TRANSCRIPT_RE.match(bad), bad
 
+
+def test_skill_version_three_places_match():
+    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    fm = text.split("---", 2)[1]
+    ver_match = re.search(r"^version:\s*(\d+\.\d+\.\d+)$", fm, re.M)
+    assert ver_match, "SKILL.md frontmatter 缺少合法 SemVer version"
+    ver = ver_match.group(1)
+    assert f"# 财报拆解（earnings-teardown）v{ver}" in text
+    assert f"frontmatter `version`（v{ver}）" in text
+
