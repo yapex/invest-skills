@@ -1,157 +1,20 @@
 # 第二段：偿债能力分析（排险）
 
-> 历史细则参考：现行报告表达采用六档中文（见 ../../references/output-format.md §6.1），组合加分以 C1–C7 为准；本文件仅作维度与阈值细则参考。
+> 现行表达见 `references/output-format.md` §6.1；本文件为维度、公式与阈值细则。
 
-评估企业偿还债务的能力，分为短期、长期、现金流覆盖三个维度。
+## 字段与公式
 
----
+- **字段**（`bundle.json` 十年）：`cash_and_equivalents`、`accounts_receivable`、`current_assets`、`current_liabilities`、`total_assets`、`total_liabilities`、`total_equity`、`interest_bearing_debt`、`operating_cash_flow`、`operating_profit`、`interest_expense`、`capital_expenditure`。
+- **短期**：现金比率 `cash_and_equivalents / current_liabilities`；速动比率 `(cash_and_equivalents + accounts_receivable) / current_liabilities`（港股可用 `quick_ratio`）；流动比率 `current_assets / current_liabilities`。
+- **长期**：资产负债率 `total_liabilities / total_assets`；净负债率 `(interest_bearing_debt − cash_and_equivalents) / total_equity`；利息保障倍数 `operating_profit / interest_expense`。
+- **现金流覆盖**：OCF/债务 `operating_cash_flow / total_liabilities`；自由现金流 `operating_cash_flow − capital_expenditure`；债务/EBITDA `total_liabilities / (operating_profit + depreciation)`。
 
-## 1. 需要的数据与计算
+## 阈值与否决规则
 
-### 数据来源
-
-数据包 `bundle.json`（标准字段序列，十年；需求单见 `data-requirements.md`）：cash_and_equivalents, current_assets, current_liabilities, total_assets, total_liabilities, total_equity, interest_bearing_debt, operating_cash_flow, operating_profit, interest_expense, capital_expenditure
-
-### 需要的字段
-
-| 类别 | 字段 |
-|------|------|
-| 短期偿债 | `cash_and_equivalents`, `current_assets`, `current_liabilities` |
-| 长期偿债 | `total_assets`, `total_liabilities`, `total_equity`, `interest_bearing_debt` |
-| 现金流 | `operating_cash_flow`, `operating_profit`, `interest_expense`, `capital_expenditure` |
-
-### 计算公式
-
-#### 短期偿债能力
-
-| 指标 | 公式 | 说明 |
-|------|------|------|
-| 现金比率 | `cash_and_equivalents / current_liabilities` | 最严格的流动性指标 |
-| 速动比率 | `(cash_and_equivalents + accounts_receivable) / current_liabilities` | 剔除存货 |
-| 流动比率 | `current_assets / current_liabilities` | 传统指标 |
-
-> 注意：港股有 `quick_ratio` 字段可用，A 股需手动计算
-
-#### 长期偿债能力
-
-| 指标 | 公式 | 说明 |
-|------|------|------|
-| 资产负债率 | `total_liabilities / total_assets` | 负债占比 |
-| 净负债率 | `(interest_bearing_debt - cash_and_equivalents) / total_equity` | 有息负债减现金/净资产 |
-| 利息保障倍数 | `operating_profit / interest_expense` | 利润覆盖利息能力 |
-
-#### 现金流覆盖
-
-| 指标 | 公式 | 说明 |
-|------|------|------|
-| 经营现金流/债务 | `operating_cash_flow / total_liabilities` | 债务偿还能力 |
-| 自由现金流 | `operating_cash_flow - capital_expenditure` | 可支配现金 |
-| 债务/EBITDA | `total_liabilities / (operating_profit + depreciation)` | 偿债周期估算 |
-
----
-
-## 2. 展示样例
-
-### 短期偿债能力
-
-| 年份 | 现金比率 | 速动比率 | 流动比率 | 判定 |
-|------|:--------:|:--------:|:--------:|:----:|
-| 2015 | 1.2✅ | 1.0✅ | 1.8✅ | 安全 |
-| 2016 | 0.8⚠️ | 0.7⚠️ | 1.5⚠️ | 警惕 |
-| 2017 | 0.4🔴 | 0.3🔴 | 0.8🔴 | 危险 |
-| ... | ... | ... | ... | ... |
-
-### 长期偿债能力
-
-| 年份 | 资产负债率 | 净负债率 | 利息保障倍数 | 判定 |
-|------|:----------:|:--------:|:------------:|:----:|
-| 2015 | 45%✅ | 30%✅ | 8✅ | 安全 |
-| 2016 | 48%✅ | 35%✅ | 6✅ | 安全 |
-| 2017 | 55%⚠️ | 50%⚠️ | 4⚠️ | 警惕 |
-| ... | ... | ... | ... | ... |
-
-### 现金流覆盖
-
-| 年份 | 经营现金流/债务 | 自由现金流 | 债务/EBITDA | 判定 |
-|------|:--------------:|:----------:|:-----------:|:----:|
-| 2015 | 25%✅ | 8亿✅ | 1.8✅ | 安全 |
-| 2016 | 15%⚠️ | 3亿⚠️ | 3.0⚠️ | 警惕 |
-| 2017 | 8%🔴 | -2亿🔴 | 5.5🔴 | 危险 |
-
-### 综合判定
-
-| 维度 | 近年趋势 | 判定 |
-|------|----------|:----:|
-| 短期偿债 | ↓ 恶化（2021-2023） | ⚠️ 警惕 |
-| 长期偿债 | → 稳定 | ✅ 安全 |
-| 现金流覆盖 | ↓ 恶化（2022-2023） | 🔴 危险 |
-
----
-
-## 3. 核查结果
-
-### 阈值标准
-
-| 指标 | 安全 | 警惕 | 危险 |
-|------|:----:|:----:|:----:|
-| 现金比率 | >1 | 0.5-1 | <0.5 |
-| 速动比率 | >1.5 | 1-1.5 | <1 |
-| 流动比率 | >2 | 1-2 | <1 |
-| 资产负债率 | <50% | 50-70% | >70% |
-| 净负债率 | <50% | 50-100% | >100% |
-| 利息保障倍数 | >5 | 3-5 | <3 |
-| 经营现金流/债务 | >20% | 10-20% | <10% |
-
-### 异常标记
-
-| 检查项 | 结果 |
-|--------|------|
-| 现金比率 < 0.5 | 🔴 2020, 2021, 2022（连续3年） |
-| 资产负债率 > 70% | ❌ 无 |
-| 利息保障倍数 < 3 | 🔴 2023年 |
-| 自由现金流连续2年负 | 🔴 2022, 2023 |
-
-### 综合判定
-
-```
-偿债能力：⚠️ 警惕
-- 短期：⚠️ 警惕（现金比率下降）
-- 长期：✅ 安全
-- 现金流：🔴 危险（自由现金流连续为负）
-```
-
----
-
-## 4. 判定标准汇总
-
-### 维度否决规则
-
-| 风险等级 | 条件 | 结果 |
-|:--------:|------|------|
-| 🔴 直接排除 | 现金比率 < 0.5 连续3年 | 偿债能力严重不足 |
-| 🔴 直接排除 | 资产负债率 > 70% | 负债过高 |
-| 🔴 直接排除 | 利息保障倍数 < 3 | 利润无法覆盖利息 |
-| ⚠️ 警告 | 任一指标处于警惕区间 | 需关注 |
-
-### 输出格式
-
-```
-## 二、偿债能力分析
-
-### 2.1 短期偿债能力
-[表格 + 判定]
-
-### 2.2 长期偿债能力
-[表格 + 判定]
-
-### 2.3 现金流覆盖
-[表格 + 判定]
-
-### 2.4 综合判定
-| 维度 | 判定 |
-|------|:----:|
-| 短期 | ✅/⚠️/🔴 |
-| 长期 | ✅/⚠️/🔴 |
-| 现金流 | ✅/⚠️/🔴 |
-| **综合** | **✅/⚠️/🔴** |
-```
+| 指标 | 安全（通过） | 警惕（关注） | 危险（不合格） |
+|---|---|---|---|
+| 现金比率 | >1 | 0.5–1 | <0.5（连续 3 年 → ⛔ 排除） |
+| 速动比率 / 流动比率 | >1.5 / >2 | 1–1.5 / 1–2 | <1 / <1 |
+| 资产负债率 / 净负债率 | <50% / <50% | 50–70% / 50–100% | >70%（⛔ 排除）/ >100% |
+| 利息保障倍数 | >5 | 3–5 | <3（<1 或连降触排险红灯 → ⛔ 排除） |
+| 经营现金流/债务 | >20% | 10–20% | <10%（FCF 连续 2 年负为危险信号） |

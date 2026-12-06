@@ -1,68 +1,38 @@
-# 3R 执行细则（Step 3 计算器与数据包字段完整版）
+# 3r-framework 执行实操备忘（脚本边界、跨市场与临时文件）
 
-> SKILL.md Step 3 只保留计算器命令与关键规则；本文件是被下沉的个案实测细节与纪律全文（唯一权威版）。
-> 2026-12-01 数据解耦：脚本一律吃数据包 `bundle.json`（`../invest-shared/data-bundle.md`），字段用标准名；备包知识（港股十年序列、美股深历史、拆股股本、币种口径）搬到 `data-requirements.md` §四，各市场原文取数笔记（`hk-market-field-map.md` / `us-market-field-map.md` / `a-share-case-fenzhong.md` / `japan-market-data.md`）留作生产者侧参考。
+> 数据生产与字段提取规则已迁移至 `data-requirements.md` §4–§5；本文件保留脚本口径细节、美/港/A 股执行注意事项及验收规范。
 
-## 一、计算器已知边界（写死在脚本 docstring）
+## 1. 计算器边界与单位铁律
 
-- `capital_expenditure` 缺失时 `gold_content.py` 自动降级用「投资净流出代理」并标注；分红 / 回购拆分用包内 `dividends_paid` / `buyback_paid`，更细的拆分需年报「利润分配」节原文补位；年末价取 `market_series.close`，序列够不到时脚本自动用 `close` 现价兜底并标 [推算]——3.5 的起点市值仍用 `--mv-base` 显式传参
-- 比率全部自算，ROE 为期末归母权益口径（`parent_equity`，与 invest-shared 的 ROE 自算一致；与加权口径差 ~2pp 标注即可）
-- 估值序列（PE/PB 历史分位）统一 `scripts/pe_percentile.py <bundle.json> --metric pe_ttm`（吃 `market_series`；缺 `pe_ttm` 时由备包方按 close × 股本 ÷ TTM 归母备好）；`market_cap` 仅 sanity check
-- EPS 与股价币种注意（港股双币披露）；币种随 `meta.currency` 自动标注输出表头
-- 市值校验：偏差 >20% 弃行情值用计算值并标注
+- **输入统一来源**：所有 `scripts/*.py` 计算器优先直接读取标准化 `bundle.json`（`_common.py` / `bundle_io.py`），**禁止手工抄写数字替代脚本输出**。
+- **股本单位差异（坑点 15）**：
+  - `gold_content.py` / `annual_cf_extract.py` 的 `--shares` 传**股**（若缺省由包内 `total_shares` 自动换算）；
+  - `g3_valuation.py` / `dcf_scenario.py` 的 `--shares` 传**亿股**（缺省自动取包内 `total_shares`）。
+- **市值端点（坑点 19 / 36）**：严禁直接用结构化源 `market_cap` 算结果；一律自建 `close × 对应时点总股本`。
 
-## 二、跨市场字段适配
+## 2. 跨市场适配重点
 
-- **计算器内置字段优先级映射（A/H 双市场，2026-08-28 腾讯 00700.HK 首跑实测）**：营收 `total_revenue` > `operating_revenue`（A 股营业总收入优先，港美股只有营业收入）；归母 `parent_net_profit`；扣非 `deduct_profit`（A 股优先作 3.6 分子）；权益 `parent_equity` > `total_equity`；全资本 A 股 `parent_equity`+`interest_bearing_debt` / 港股 `total_equity`+`long_term_debt`（互换兜底）。港股字段全表 / 单位纪律 / 繁体检索词族见 `hk-market-field-map.md`；美股实操路径（XBRL companyfacts 深历史、拆股按 filed 日逐条修正、财年末价、英文检索词族）见 `us-market-field-map.md`（2026-08-28 苹果 AAPL 首跑）
-- `gold_content.py` / `annual_cf_extract.py` 的 `--shares` 单位=**股**（90.25 亿股传 `9.025e9`）、`--mv-base` 单位=亿；`g3_valuation.py` / `dcf_scenario.py` 的 `--shares` 单位=亿股（缺省自动取包内 `total_shares`）；币种随 `meta.currency` 自动标注输出表头
-- 新市场首跑前先跑 `validate_bundle.py --requirements data-requirements.md` 看 `[gap]` 与 `issues`，**返回全 0 表=字段没对上，禁止把 0 序列当真数继续分析**（美股另注意：结构化源常只有近 7 年——10 年窗走 XBRL，见 `us-market-field-map.md`）
-- **港股 CapEx 字段口径坑**：结构化源的 CapEx 常只含固定资产——腾讯 2025 实测单行=874.7 亿 RMB vs 年报 CapEx 合计 1,128.8 亿（差 ~22% 为无形资产）；包内 `capital_expenditure` 须按年报 CFI 两行合计备包，涉及 3.2/3.5 的 FCF 判卷前用 `annual_series_extract.py` 原文核对
+1. **A 股**：基本单位元，脚本内部 ÷1e8 转亿；`consistency.py` 营收序列优先 `total_revenue`、分子对照年报「归属于上市公司股东的净利润」（`--verify-dir` 容差 0.5%）；A 股 `dividends_paid` 来自 CFF「分配股利、利润或偿付利息支付的现金」，报告须备注含利息或用利润分配公告交叉核对（`annual_cf_extract.py`）。
+2. **港股**：报表常为 CNY/USD 本位币、行情为 HKD。包内财务序列统一为**年报本位币**；CapEx 须为「购置物业设备 + 购置无形资产」现金两行合计（`annual_series_extract.py`）；`g3_valuation.py` 港股强制传人工 RMB 亿参数 + `--e0-pre` + `--fx-to-cny`（HKD→CNY 央行当日中间价，错传倒数 exit 2）。
+3. **美股**：10-K SEC XBRL 字段口径及拆股按 `filed` 日逐条修正细节见 `references/us-market-field-map.md`；高回购缩表标的必须并报**账面 ROE、模拟全部留存经营 ROE 与股东总账 MOIC**（Step 3.5）。
+4. **日股/未覆盖市场**：见 `references/japan-market-data.md` 官方决算短信 PDF + XLS 配方。
 
-## 三、美股路径（备包侧）
+## 3. 补充计算与手工核对边界
 
-- 美股 10 年窗数据由备包方按 `us-market-field-map.md` §二从 SEC XBRL companyfacts 装包（拆股按 filed 日逐条修正、CIK 自动查、20-F 外国私人发行人、本位币优先）；原文级分部 / 10-K 下载属生产者侧。**财年判定口径（2026-09-01 Costco 案）**：FY=财年末日期所在日历年，兼容零售 8-9 月年末——年报读数按 `data-requirements.md` 的约定落 `YYYYFY` 键
-- **美股计算器接线实况（APP 首跑实测，别信脚本间互写的下游提示）**：
-  - `gold_content.py` 没有美股专用分支——美股同样走数据包（`capital_expenditure` 缺则投资净流出代理，坑点 14 的全 0 表同样适用）；EPS=ni/shares 直接除（两者都是美元，勿再乘 1e6）
-  - `roiic.py --xbrl-file` 吃的是**原始 companyfacts JSON**（备包前的离线兜底，不联网）；IC 取权益，早年间权益为负的年份被剔，<6 有效年直接 FATAL——近年上市 / 负权益公司记分卡手动判形态（权益<净利→缩表返还型）而非硬跑
-  - **US CapEx/FCF 唯一快准狠通道 = 10-K 自报的 FCF 调节表**：grep "Free Cash Flow" 定位 → `txt_table_windows.py --keywords "Free Cash Flow" --window 22` 直接读 CFO−购置固定资产−融资租赁本金三年序列。XBRL 的 capex tag 常为 null / 残缺，资产轻公司（SaaS / 广告平台）尤其如此；公司自报口径含融资租赁本金，与 3.5 的 CFO−CapEx 口径差异标注即可
-  - **现价 vs 年表现值偏差大（>30%）先查「此后发生了什么」再写报告**：年表止于最近 FY，现价暴跌 / 暴涨必有年报外原因（季度 miss / 叙事证伪 / 监管）——先补最新季报数字 + 原因链，否则 DCF 基数和整份判卷都建立在过期图景上
+- **G3 六个必传人工参数**：`--equity-parent`、`--goodwill`、`--cash-net`（严格按 `../invest-shared/valuation-params.md` §5：`泛现金 − 有息负债 − max(0, 流动负债 − 短期借款)`）、`--inv-listed-fv`、`--inv-unlisted-bv`、`--tax-rate`；缺任意必传项 `g3_valuation.py` 直接 `exit 2` 不猜测。
+- **PE 温度计**：`pe_percentile.py` 按月取末点统计非 null 点；有效点数占比 `<80%` 仅作参考；非 `contract` 口径必须标注 `PE口径=<method>` 并并列契约口径值。
+- **ROIIC 记分卡 v2**：净利波动 >±30% 时 `roiic.py` 自动 `⏸️`，需传 `--np-file` 注入剔除一次性损益的清噪序列。
 
-## 四、计算器之外的补充计算
+## 4. 临时文件闭环与代码/模板隔离三铁律
 
-- DCF 三情景区间: `python3 scripts/dcf_scenario.py <股东盈余亿> --bundle <bundle.json> [--g1 0.06,0.09,0.12]`——P4 参数化(两段式/锚点派折扣)写死在脚本内，折现因子 (1+r)^t 防坑点 24 前半；**`--g1` 必须传小数**（0.06/0.09/0.12），传 6,9,12 会被当 600%/900% 且不报错（每股内在价值直接放大 100 倍，肉眼要能识别）
-- **原文段落提取**: `python3 scripts/filings_grep.py <TXT> "词族1|词族2" --context N`（紧凑版；拆解侧用带行号版）
-- **表格窗口打印**: `python3 scripts/txt_table_windows.py <TXT...> --keywords "词1|词2" [--window 30]`——SEC 10-K 表格被 html2text 拆成单数字行时按锚点打印窗口供人工读数（2026-09-01 AWS 分部专题固化，AMZN 四份 10-K 实测）
-- **港股十年序列抽取**: `python3 scripts/annual_series_extract.py <hk代码> --dir <年报TXT根目录> [--start 2016 --end 2025]`——年报 CFI 逐份抽 capex（购置物业设备＋购置无形资产两行合计）、capex/收入、FCF 率、净现比十年表＋均值，供 3.1/3.2/3.5 与章末滑表取数（1031 腾讯案固化，10/10 与手算对表一致）；A 股走 `annual_cf_extract.py <bundle.json> --dir <年报TXT目录>`
-- **估值数字一律现算，禁沿用旧稿散数**: 重生成 / 重估类任务，三情景、买入区间、价格尺、隐含增速必须当次重跑 dcf_scenario.py 与 implied_growth_revalue.py——旧稿经多轮迭代后常残留两套口径并存（腾讯重生成案：同一压力区间 [307,375] 与 [271,325] 同时在稿、470 与 472 并现），逐段拼贴进新版必自相矛盾；先跑出一套自洽数，再对照旧稿查差异解释
+1. **临时文件**：只写系统临时目录（`$TMPDIR`）或会话 `scratch/`，任务收尾清理一次性脚本，绝不污染 `skills/3r-framework/`；通用参数化逻辑才能沉淀回 `scripts/` 并在 `SKILL.md` 接线。
+2. **公司无关性三铁律**：
+   - `templates/`（含 `templates/charts/*.py`）**零公司实例数据**，公司专用 `charts.json` 置于 `cases/<slug>/`；
+   - 测试 fixture（`tests/`）只能使用脱敏/离线嵌入式包，禁调线上真实接口、禁写死外部私有仓库绝对路径；
+   - `check_env.py`（沙箱静态扫描）与 `check_paths.py --all-docs` 改动后必须全绿。
 
-## 五、临时文件纪律（三步闭环）
+## 5. 收尾验收与归档防坑
 
-分析过程中辅助脚本先写 `$INVEST_TMP/scratch/`（平台临时目录，见 `../invest-shared/archiving.md` §〇 与 `local-orchestration.md` §二），收尾时按「通用性」归类——参数化后通用的固化为 scripts/，被计算器覆盖的废弃，一次性的删除。**开工前预判：凡第二次会用的取数/校验，第一遍就写成 scripts/ 正版脚本直接跑，禁先临时探针再等收尾固化（临时脚本既触发授权打断老板、又必然重复劳动，1031 老板点名）。****纪律三步闭环（茅台案后补，光说『收尾归类』连续两案失控——苹果 24 个、茅台 18 个）**：
-
-1. 收尾时强制 `ls $INVEST_TMP/scratch/<case>_*.py` 盘点并逐个标「固化/废弃/删除」向用户汇报；**子代理写进 `<agent>/invest/` 的长证据库 md 同在盘点范围**——那类文件是报告的证据背书，随正式报告一并迁入 vault（如 reports/{公司}/ 定性证据库），`<agent>/` 闲置 >72h 会被引擎 rmtree 吃掉，实体页导航里链了临时路径等于链了个死链接
-2. 固化脚本必须先回归验证（与当次报告手算数字对表一致才可 commit，茅台案 financials_extract 9/9 字段对表通过后才固化）
-3. 固化后在 SKILL.md 对应步骤**接线**写出调用命令——没接线的脚本下次照样被重写
-
-另：macOS 上「内存文件系统」实测无收益（RAM disk 写入反比 APFS /tmp 慢 2-3 倍），临时文件加速勿再走 RAM disk 路线。
-
-### 固化脚本的公司无关性硬约束（1031 老板问「换个企业怎么办」后立规）
-
-`scripts/` 下的工具是类级工具，不是某家公司的专用件。三条铁律：
-
-1. **零公司硬编码**：禁 `CODE_SHORT={"hk00700":…}` 这类映射表、禁把代码前缀拼进文件名（`f"00700_{short}_{y}_an.txt"`）——直接 `base.glob(f"*_{y}_an.txt")` 按模式定位；公司名只允许出现在 docstring 的用法示例与实测记录里，不许进逻辑。
-2. **字段措辞用变体集，不按首家年报写死**：港股年报是各家用词自由的繁体译本，同一科目写法不同——净利「應佔盈利 / 應佔年內溢利 / ╱（虧損）」、PP&E「設備及器材 / 廠房及設備」；正则用可选组覆盖（`(?:年內)?`、`(?:本公司)?`、`(│|╱)…`），缺失行降级而不是弃整年（如无形资产购置行不单列时按 0 计并输出注明）。
-3. **换公司必做首跑目检，不得直接采信**：拿第二家公司的年报跑一遍，逐年核三个数——①OCF 是否被年份数字污染（老年报版式会把「2020」当金额）②亏损年负数括号是否被剥成正数（净现比会跟着失真）③收入/利润是否取到当年列（各年摘要列序不统一）。数字不合理先修模式再采信；首次用新公司时“跑得出数”≠“数对”。
-
-组件生成器同此纪律：价格带、图表等结构件全部走脚本（`templates/charts/`；价格带生成器属作者本机，见 `local-orchestration.md` §三），报告脚本只传入数据参数。
-
-## 六、test-prompts.json 说明
-
-`test-prompts.json` 是本 skill 的回归验证场景集（含 FCF 口径 / 港股 / 烟蒂 / 查库闸门四场景）——仅在优化本 skill 或验证改动时对照执行，日常 3R 分析无需读取。
-
-## 七、归档防坑（作者本机）
-
-归档命令与坑（`report --file /dev/null` 会真的生成空快照文件等）见 `local-orchestration.md` §四；归档细则唯一权威版 `../invest-shared/archiving.md`。
-
-## 七、wiki.py 归档防坑
-
-`report --file /dev/null` 会真的生成空快照文件（2026-08-28 分众案实测）——正式内容写好后多出的空文件要删掉；直接 `--file $INVEST_TMP/scratch/report.md` 一次到位（路径按平台解析，见 shared/paths.py）。
+1. 交付前必跑：`python3 scripts/check_paths.py --all-docs`（`MISS=0`）+ `python3 scripts/lint_report.py --md <report.md> --mode <local|cloud>`；
+2. 本地测试基准与回归命令：`uv run --isolated --no-project --python 3.10 --with pytest --with pandas --with numpy --with matplotlib --with openpyxl python -m pytest skills/3r-framework -q`；
+3. 本机入库与快照归档细则见 `references/local-orchestration.md` §4（禁止对归档 CLI 传 `/dev/null` 试跑）。
