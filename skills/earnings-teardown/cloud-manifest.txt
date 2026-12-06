@@ -10,7 +10,9 @@ references/rules-judgement.md
 references/rules-call.md
 references/rules-language.md
 references/raw_inputs.md
+references/us-megacap-quarterly.md
 scripts/_transcript_util.py
+scripts/calc_verify.py
 scripts/market_specs.py
 scripts/validate_market.py
 scripts/report_assertions.py

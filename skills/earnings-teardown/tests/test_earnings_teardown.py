@@ -2230,25 +2230,26 @@ def test_accept_report_out_and_metrics_json_unchanged(tmp_path):
 # ---- 云端只带 cloud-manifest.txt 里的文件；没有配图清单属正常，F2 在 lint 侧判 SKIP ----
 
 MANIFEST = SKILL_DIR / "cloud-manifest.txt"
-# 本机专属：本机运维手册、本机编排、计算器、本机验收器、本机 HTML 渲染——云端一律不带
+# 本机专属：本机运维手册、本机编排、本机验收器、本机 HTML 渲染——云端一律不带
 MANIFEST_EXCLUDED = (
     "references/local-ops.md",
     "references/local-orchestration.md",
-    "scripts/calc_verify.py",
     "scripts/accept_report.py",
     "scripts/build_report_html.py",
 )
-# 清单立身之本：少一项云端就跑不动 lint（_transcript_util 是 report_assertions 的 import 依赖）
+# 清单立身之本：少一项云端就跑不动 lint/calc_verify（_transcript_util 是 report_assertions 的 import 依赖）
 MANIFEST_REQUIRED = {
     "SKILL.md",
     "data-requirements.md",
     "references/raw_inputs.md",
+    "references/us-megacap-quarterly.md",
     "references/rules-numeric.md",
     "references/rules-attribution.md",
     "references/rules-judgement.md",
     "references/rules-call.md",
     "references/rules-language.md",
     "scripts/_transcript_util.py",
+    "scripts/calc_verify.py",
     "scripts/report_assertions.py",
     "scripts/lint_report.py",
     "examples/sample-bundle.json",
@@ -2304,11 +2305,16 @@ def copy_shared_core(dst):
 
 
 def test_cloud_manifest_subset_runs_lint_in_empty_dir(tmp_path):
-    """云端模拟：只拷清单文件 + invest-shared 核心层进空目录，lint 与 validate_market 均能跑通；计算器不在里面。"""
+    """云端模拟：只拷清单文件 + invest-shared 核心层进空目录，lint、validate_market 与 calc_verify 均能跑通；本机 accept_report 不在里面。"""
     copy_shared_core(tmp_path / "invest-shared")
     cloud = copy_manifest_tree(tmp_path / "cloud")
-    assert not (cloud / "scripts" / "calc_verify.py").exists()
+    assert (cloud / "scripts" / "calc_verify.py").is_file()
     assert not (cloud / "scripts" / "accept_report.py").exists()
+    calc_proc = subprocess.run(
+        [sys.executable, "scripts/calc_verify.py", "examples/sample-bundle.json", "--period", "2026Q3"],
+        cwd=str(cloud), capture_output=True, text=True)
+    assert calc_proc.returncode == 0, calc_proc.stdout + calc_proc.stderr
+    assert "== 拆解核验 ==" in calc_proc.stdout
     md = cloud / "测试_2026Q3_拆解.md"
     md.write_text(make_report(), encoding="utf-8")
     proc = subprocess.run([sys.executable, "scripts/lint_report.py", "--md", md.name],
@@ -2445,7 +2451,7 @@ def test_lint_f3_fails_when_section_empty(tmp_path):
     proc = _write_and_lint(tmp_path, _sec10_body())
     assert proc.returncode == 1, proc.stdout
     assert _lint_rows(proc)["F3"][0] == "FAIL"
-    assert "云端稿缺手算台账" in _lint_rows(proc)["F3"][1]
+    assert "缺自算留痕/手算台账" in _lint_rows(proc)["F3"][1]
 
 
 def test_lint_f3_fails_when_section_missing(tmp_path):
@@ -2466,13 +2472,13 @@ def test_lint_f3_rejects_blank_claims_without_ledger(tmp_path):
 
 
 def test_lint_f3_fails_on_script_claim_and_names_it(tmp_path):
-    """结构性反造假：无台账却声称「calc_verify.py 已执行」→ FAIL 并点名该脚本（不看「未执行」这类自认词）。"""
+    """结构性反造假：只声称「calc_verify.py 已执行」而无命令与可复核算式 → FAIL 并点名该脚本。"""
     proc = _write_and_lint(tmp_path, _sec10_body(
         "- 自算核验：`scripts/calc_verify.py` 已执行，全部数字一致。"))
     assert proc.returncode == 1, proc.stdout
     row = _lint_rows(proc)["F3"]
     assert row[0] == "FAIL" and "calc_verify.py" in row[1]
-    assert "云端无此文件" in row[1]
+    assert "不算正证据" in row[1]
 
 
 def test_lint_f3_fails_on_any_py_name_not_just_calc_verify(tmp_path):
@@ -2503,6 +2509,91 @@ def test_accept_report_f3_stays_strict_in_local_mode(tmp_path):
     md.write_text(make_report(), encoding="utf-8")
     acc2 = _run_accept(md)
     assert _parse_accept(acc2.stdout)["F3"][0] == "PASS"
+
+
+def test_lint_f3_passes_with_cloud_calc_verify_cmd_and_formula(tmp_path):
+    """云端双正证据②：给出 calc_verify.py 可执行命令 + 可复核算式 → PASS，退出码 0。"""
+    proc = _write_and_lint(tmp_path, _sec10_body(
+        "- 自算命令：`python3 scripts/calc_verify.py raw_inputs.json --period FY2026Q3`",
+        "- 关键算式：毛利率 = (100.00 - 62.00) / 100.00 = 38.00%"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _lint_rows(proc)["F3"][0] == "PASS"
+
+
+def test_lint_f3_fails_on_bare_calc_verify_cmd_without_formula(tmp_path):
+    """仅写 calc_verify.py 命令但无算式（哪怕出现 YYYY-MM-DD 日期）→ FAIL 并点名 calc_verify.py。"""
+    proc = _write_and_lint(tmp_path, _sec10_body(
+        "- 自算命令：`python3 scripts/calc_verify.py bundle.json`（数据截至 2026-09-30）"))
+    assert proc.returncode == 1, proc.stdout
+    row = _lint_rows(proc)["F3"]
+    assert row[0] == "FAIL" and "calc_verify.py" in row[1]
+
+
+def test_lint_f3_rejects_local_only_script_in_cloud(tmp_path):
+    """云端引用未上云脚本（如 accept_report.py）且无手算台账 → FAIL 并点名该脚本。"""
+    proc = _write_and_lint(tmp_path, _sec10_body(
+        "- 自算验收：`python3 scripts/accept_report.py --md draft.md`（100.00 - 62.00 = 38.00）"))
+    assert proc.returncode == 1, proc.stdout
+    row = _lint_rows(proc)["F3"]
+    assert row[0] == "FAIL" and "accept_report.py" in row[1]
+
+
+def test_f3_supports_14_section_template_and_rejects_sec10_silence_only(tmp_path):
+    """统一 14 节骨架：## 十、沉默登记 + ## 十三、资料链接与自算留痕 两端均 PASS；缺 ## 十三、只剩 ## 十、沉默登记时两端均 FAIL。"""
+    head = make_report().split("## 十、")[0]
+    body_14 = "\n".join([
+        head.rstrip(),
+        "",
+        "## 十、沉默登记",
+        "- 问了没答：无（本期无未响应追问；2026-09-30）",
+        "",
+        "## 十一、本次回答了哪些重要问题",
+        "1. 疑问甲：已回答。",
+        "",
+        "## 十二、没答完的问题与建议",
+        "| 问题 | 原因 | 建议 |",
+        "|---|---|---|",
+        "| 无 | 季报未拆明细 | 下期看年报 |",
+        "",
+        "## 十三、资料链接与自算留痕",
+        "- 命令：`python3 scripts/calc_verify.py raw_inputs.json --period FY2026Q3`",
+        "- 算式：毛利率 = (100.00 - 62.00) / 100.00 = 38.00%",
+        "",
+        "## 十四、免责声明",
+        "仅供分析。",
+    ])
+    (tmp_path / "CHARTS-测试.md").write_text("| pos |\n|---|\n| 无 |\n", encoding="utf-8")
+    md = tmp_path / "测试_2026Q3_拆解.md"
+    md.write_text(body_14, encoding="utf-8")
+    lint_ok = _run_lint(md)
+    assert lint_ok.returncode == 0, lint_ok.stdout + lint_ok.stderr
+    assert _lint_rows(lint_ok)["F3"][0] == "PASS"
+    acc_ok = _run_accept(md)
+    assert acc_ok.returncode == 0, acc_ok.stdout + acc_ok.stderr
+    assert _parse_accept(acc_ok.stdout)["F3"][0] == "PASS"
+
+    no_sec13 = body_14.split("## 十三、")[0]
+    md.write_text(no_sec13, encoding="utf-8")
+    lint_bad = _run_lint(md)
+    assert lint_bad.returncode == 1, lint_bad.stdout
+    assert _lint_rows(lint_bad)["F3"][0] == "FAIL"
+    acc_bad = _run_accept(md)
+    assert acc_bad.returncode == 1, acc_bad.stdout
+    assert _parse_accept(acc_bad.stdout)["F3"][0] == "FAIL"
+
+
+def test_report_template_aligned_with_assertions():
+    """templates/report-template.md 与报告断言及 14 节骨架一致，不含过时单文件节号。"""
+    tpl = (SKILL_DIR / "templates" / "report-template.md").read_text(encoding="utf-8")
+    for expected in (
+        "## 二、基本盘与经营质量",
+        "### 8.3 判断—证伪对照表",
+        "## 十、沉默登记",
+        "## 十三、资料链接与自算留痕",
+    ):
+        assert expected in tpl, f"report-template.md 缺少 {expected}"
+    for stale in ("SKILL.md §7.10", "SKILL.md §六"):
+        assert stale not in tpl, f"report-template.md 残留过时引用 {stale}"
 
 
 # ================================================================ T3：ir-materials 嵌套布局 + `_L1` 主稿

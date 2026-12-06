@@ -35,7 +35,7 @@ invest-skills/
     │   ├── examples/          sample-bundle.json、cloud-report-sample.md
     │   ├── profiles/          公司画像（口径陷阱、拆分框架、对照组）
     │   ├── references/        local-orchestration.md（本机编排）… ；templates/ report-template.md
-    │   └── tests/             243 单测（pytest）
+    │   └── tests/             249 单测（pytest）
     ├── risk-scan/             财报排雷
     │   ├── SKILL.md  data-requirements.md（42 必需 / 36 可选 + market_series.close；分市场见 markets/）
     │   ├── calculators/       run_bundle.py 统一入口：7 类固化指标（CAGR / 周转率 / 收现比 / Layer 2 / 波动率 / 偿债 / 财务子公司 OCF，pandas + numpy）
@@ -54,7 +54,7 @@ invest-skills/
         ├── scripts/           data_pipeline.py（8 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
         ├── references/        architecture.md、providers.md、bundle-mapping.md、storage-layout.md、pitfalls.md
         ├── examples/          sample-manifest.json
-        └── tests/             139 单测（uv run --project skills/data-pipeline pytest）
+        └── tests/             147 单测（uv run --project skills/data-pipeline pytest）
 ```
 
 ## 运行环境与依赖白名单
@@ -113,9 +113,9 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 **核心边界（必读）**：
 - **仅上云 4 个沙箱兼容 skill**：`invest-shared`、`earnings-teardown`、`risk-scan`、`3r-framework`。
 - **严禁上云**：`skills/data-pipeline/`（含 `pyproject.toml` 第三方依赖且需联网，**绝不进入云端沙箱**）、`tools/`、各目录 `tests/` 与 `references/local-orchestration.md` 等本机专属文件。
-- **最小交付清单 = `cloud-manifest.txt`**：四个上云目录下各有逐文件清单（共 116 项，已由集成测试保证在隔离空目录零依赖跑通 `validate_market.py` 与 `lint_report.py`）：
+- **最小交付清单 = `cloud-manifest.txt`**：四个上云目录下各有逐文件清单（共 118 项，已由集成测试保证在隔离空目录零依赖跑通 `validate_market.py`、`calc_verify.py` 与 `lint_report.py`）：
   - `skills/invest-shared/cloud-manifest.txt`（15 项）
-  - `skills/earnings-teardown/cloud-manifest.txt`（19 项）
+  - `skills/earnings-teardown/cloud-manifest.txt`（21 项）
   - `skills/risk-scan/cloud-manifest.txt`（38 项）
   - `skills/3r-framework/cloud-manifest.txt`（44 项）
 
@@ -215,12 +215,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 沙箱 4 skill 测试：Python 3.10 隔离环境，只装白名单依赖（220 + 243 + 142 + 158 = 763）
+# 4) 沙箱 4 skill 测试：Python 3.10 隔离环境，只装白名单依赖（220 + 249 + 142 + 158 = 769）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，139 passed；全仓合计 902 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，147 passed；全仓合计 916 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

@@ -24,6 +24,7 @@ ALL_DOCS = (
     "references/rules-call.md",
     "references/rules-language.md",
     "references/raw_inputs.md",
+    "references/us-megacap-quarterly.md",
 )
 
 

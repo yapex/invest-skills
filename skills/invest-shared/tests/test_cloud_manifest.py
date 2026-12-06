@@ -129,6 +129,20 @@ def test_cloud_manifest_joint_isolation_runs_validate_and_lint(tmp_path, skill_n
         f"STDOUT:\n{lint_proc.stdout}\nSTDERR:\n{lint_proc.stderr}"
     )
 
+    if skill_name == "earnings-teardown":
+        calc_proc = subprocess.run(
+            [sys.executable, "scripts/calc_verify.py", "examples/sample-bundle.json", "--period", "2026Q3"],
+            cwd=str(cloud_skill),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert calc_proc.returncode == 0, (
+            f"[{skill_name}] calc_verify.py failed (exit {calc_proc.returncode}):\n"
+            f"STDOUT:\n{calc_proc.stdout}\nSTDERR:\n{calc_proc.stderr}"
+        )
+        assert "== 拆解核验 ==" in calc_proc.stdout
+
 
 def test_triage_examples_moved_out_of_scripts():
     """L1 溯源案例文件已迁至 examples/，scripts/ 下不再混放这两份案例文件。"""

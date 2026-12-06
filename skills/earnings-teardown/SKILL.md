@@ -16,21 +16,21 @@ description: >
 
 > **安装硬要求**：本 skill 依赖同目录或 `INVEST_SHARED_HOME` 指定的 `invest-shared`（提供 `bundle_io` / `validate_bundle`）。缺少基础层会在第一条命令就断——`calc_verify.py` / `validate_market.py` 打印 `ERROR 缺 invest-shared` 并 `exit 2`，不会抛裸 traceback。
 
-## 文件地图（判据正文全部在 `references/`，本文件只留结构与流程；`§N` 指原 SKILL.md 节号）
+## 文件地图（判据正文全部在 `references/`，本文件只留结构、路由与最小执行入口；`§N` 指原 SKILL.md 节号）
 
-| 要做的事 | 必读 |
-|---|---|
-| 粗看与市场担忧扫描、归因与证据、口径陷阱、营收结构/同业等证据块（原 §三.1、§六 归因段、§十 坑点） | `references/rules-attribution.md` |
-| 问题归并、精查筛选 Q0/Q1/Q2、主客观拆分、季度诊断七条、六维评分、质量规则（原 §三.2、§五 ⑥–⑨、§九） | `references/rules-judgement.md` |
-| 算指标 24 条核验、盈利/现金流证据块、无 Python 时手算（原 §六 1–24、§五 证据块） | `references/rules-numeric.md` |
-| 电话会双源与 L1.5、数字对账表、口径留痕、态度读数、来源分级（原 §七、§四 来源等级表） | `references/rules-call.md` |
-| 报告骨架、十一条语言铁律、输出格式、单位与表格规则（原 §八、§五 骨架块） | `references/rules-language.md` |
-| 数据包与脚本、批量排期、配图、增量核验、转写留档、归档（原 §三 1.5–1.7、§四、§十 坑点 0、§十一、§十二）；更深的本机编排见 `references/local-orchestration.md` | `references/local-ops.md` |
-| 三市场独立满血需求单与统一校验入口（A 股 `markets/cn/requirements.md`、港股 `markets/hk/requirements.md`、美股 `markets/us/requirements.md`；声明式规格 `scripts/market_specs.py`） | `scripts/validate_market.py` |
-| 没有数据包、只有财报原文：原文直提 `raw_inputs.json` 的形状、locator 两档、三市场 blocking 边界 | `references/raw_inputs.md` |
-| 判例库（按需加载，正文不复述案例数字） | `references/cases-1031.md`（核验口径判例 + 附录：外部对照与归因错误案例）、`references/cases-1126.md`（盲审打回判例） |
-| 增量核验配方（点名的那期已拆过时走这条） | `references/incremental-check.md` |
-| 美股大科技口径陷阱（财年错位/分部重述/投资收益污染） | `references/us-megacap-quarterly.md` |
+| 要做的事 | 必读 | 触发时机 / 可跳过 |
+|---|---|---|
+| 粗看与市场担忧扫描、归因与证据、口径陷阱、营收结构/同业等证据块（原 §三.1、§六 归因段、§十 坑点） | `references/rules-attribution.md` | 每次必读 |
+| 问题归并、精查筛选 Q0/Q1/Q2、主客观拆分、季度诊断七条、六维评分、质量规则（原 §三.2、§五 ⑥–⑨、§九） | `references/rules-judgement.md` | 每次必读 |
+| 算指标 24 条核验、盈利/现金流证据块、无 Python 时手算（原 §六 1–24、§五 证据块） | `references/rules-numeric.md` | 每次必读（`scripts/calc_verify.py` 覆盖主公式；无 Python 时按此手算） |
+| 电话会双源与 L1.5、数字对账表、口径留痕、态度读数、来源分级（原 §七、§四 来源等级表） | `references/rules-call.md` | 每次必读（无电话会材料时按 §7.7 开头声明缺失即可） |
+| 报告骨架、十一条语言铁律、输出格式、单位与表格规则（原 §八、§五 骨架块） | `references/rules-language.md` | 每次必读（对齐 14 节骨架与 `templates/report-template.md`） |
+| 数据包与脚本、批量排期、配图、增量核验、转写留档、归档（原 §三 1.5–1.7、§四、§十 坑点 0、§十一、§十二）；更深的本机编排见 `references/local-orchestration.md` | `references/local-ops.md` | 仅本机执行器；云端按 `cloud-manifest.txt` 跳过 |
+| 三市场独立满血需求单与统一校验入口（A 股 `markets/cn/requirements.md`、港股 `markets/hk/requirements.md`、美股 `markets/us/requirements.md`；声明式规格 `scripts/market_specs.py`） | `scripts/validate_market.py` | 入口 A（有 `bundle.json` 时）必跑；入口 B（`raw_inputs.json`）由 `scripts/calc_verify.py` 内置三市场 blocking 硬闸接管 |
+| 没有数据包、只有财报原文：原文直提 `raw_inputs.json` 的形状、locator 两档、三市场 blocking 边界 | `references/raw_inputs.md` | 入口 B：仅无生产者且无现成 `bundle.json` 时必读；已有合规 `bundle.json` 可跳过 |
+| 判例库（按需加载，正文不复述案例数字） | `references/cases-1031.md`（核验口径判例 + 附录：外部对照与归因错误案例）、`references/cases-1126.md`（盲审打回判例） | 按需（遇同类口径争议或盲审返工时查，常规可跳过） |
+| 增量核验配方（点名的那期已拆过时走这条） | `references/incremental-check.md` | 仅目标期已拆过需增量核验时读；首拆跳过 |
+| 美股大科技口径陷阱（财年错位/分部重述/投资收益污染） | `references/us-megacap-quarterly.md` | 仅美股大科技（AAPL/MSFT/GOOGL/AMZN/META/NVDA/TSLA）必读；非美股跳过 |
 
 ## 〇、侦探原则（总纲，高于一切细则）
 
@@ -114,10 +114,12 @@ description: >
 ### 0. 范围确认（动笔前必做）
 
 - 四要素：**公司 / 期间 / 报告类型**（季报/半年报/年报/盈利预告）/ **币种与单位**；非人民币币种禁用裸 `¥`（日元标 JPY、美元标 USD/$、港元标 HKD，1108 定）
-- 财年 ≠ 日历年的公司（NVIDIA、Alibaba、Microsoft 等）先定财年标识与对应日历区间
+- 财年 ≠ 日历年或采用 `52/53 周财年` 的公司（如苹果/耐克/阿里巴巴/微软/英伟达）先核对财年截止日、期间归属与对应日历区间；若拆年报隐含的 Q4 单季（年报减前三季）或累计制季报，先按 `references/rules-numeric.md` §7 统一单季序列及毛利率/费用率/现金流口径，再进入归因与评分
 - 🔴 CHECKPOINT：财报窗口期（7–8 月中报、3–4 月年报）先确认**最新已发布报告是哪一期**——期间不确定 🛑 STOP 先问，禁止默认用上一期当「最新」
 - 核验闸门：第 1 步任一项关键数据缺失 → 不进入成文，先回源补数；标「数据暂缺」须走三层判定（换源表述 → 换数据源 → 确认真无）后再落
-- 🔴 CHECKPOINT **数据整备闸门（2026-09-02 老板定稿，规则唯一权威版见 ../invest-shared/gate-and-context.md §二点五）**：进入第 1 步前，数据包必须已按 `../invest-shared/data-bundle.md` 备齐、通过 `python3 scripts/validate_market.py <工作目录>/bundle.json`（自动按 `meta.market` 路由至 `markets/{cn,hk,us}/requirements.md`；等价兼容 `validate_bundle.py --requirements data-requirements.md`）、连同原文/transcript 落盘 `<工作目录>/`（bundle.json + 原文 TXT + transcript，合规形状见 `examples/sample-bundle.json`）并通读；**正式分析阶段禁取数**——重要缺口显式标注并回补生产者，禁只打当次补丁
+- 🔴 CHECKPOINT **数据整备双入口闸门（本机规则见 `../invest-shared/gate-and-context.md` §二点五）**：进入第 1 步前，按运行环境择一路由完成校验并通读原文/transcript，**正式分析阶段禁取数**：
+  - **入口 A（默认；本机有数据生产者或已有现成 `bundle.json` 必走）**：按 `../invest-shared/data-bundle.md` 备齐 `bundle.json`、通过 `python3 scripts/validate_market.py <工作目录>/bundle.json`（exit 0）并配合原文/transcript，再跑 `python3 scripts/calc_verify.py <工作目录>/bundle.json`；**本机有生产者时禁止跳过 `bundle.json` 退回手工抠数**，重要缺口显式标注并回补生产者。
+  - **入口 B（仅限无生产者且无现成 `bundle.json` 的云端/单期原生场景）**：按 `references/raw_inputs.md` 从财报原文（`.txt`/`.htm`/`.md`）直提 `raw_inputs.json`（云端无行号环境使用 `locator.tier: "section"` + 章节/附注名 + ≥6 字原文短句）→ 跑 `python3 scripts/calc_verify.py raw_inputs.json`（过三市场 blocking 硬闸与五条会计恒等式）；仅当执行环境连 Python 沙箱都没有时，才按 `references/rules-numeric.md` 逐节输出可复核的手算台账。
 
 ## 五、报告骨架：结论前置 + 问题驱动（1104 老板定稿）+ 12 类证据必须覆盖
 
@@ -126,7 +128,7 @@ description: >
 > ② 紧接着把本期异常数字列成**问题清单**（问数由内容决定，有几问写几问，不为凑数硬编；每问必须是一个投资人真想知道的疑问，不是科目名换问号）——清单是导览，给读者一张「本期要看什么」的地图，并标注每问在哪几节作答。
 > ③ 正文**仍按质量维度骨架一步步拆**（经营→盈利→现金→资本配置→事件→估值），保持读者对整份财报的完整印象；各节在标题里标注回答了哪几个问题（如「三、盈利质量：…（回答疑问 1）」），在拆解中把对应问题答掉；**标题鼓励写论点式**（保留 `## 二、`~`## 七、` 章节编号便于检索），括号尾缀 `（回答疑问 X）` 可选、不强求——与 `references/rules-language.md` 铁律 11「标题写论点不写流程」一致；
 > ④ 每个主体节开头一句**质量判断**（好/一般/差 + 依据），然后证据；影响直接写进段落自然收尾，不挂固定标签；
-> ⑤ 末尾**依次放六件**：**沉默登记** → **已解决的问题清单** → **未答之问与补法** → 证伪条件表 + 上期判据核销 + 盯的事 + 资料链接；证伪条款三要素与对照表的唯一定义在 `references/rules-numeric.md` 第 23 条，本节只规定其位置。不再在末尾重复评分与一句话总判——它们已在开头，重复即冗余。
+> ⑤ 末尾按 `templates/report-template.md` 统一 14 节固定顺序收口：**八、判断与证伪条件**（含 `### 8.3 判断—证伪对照表` + 上期判据核销，不再重复评分表与一句话总判）→ **九、接下来要盯的 N 件事** → **十、沉默登记** → **十一、本次回答了哪些重要问题** → **十二、没答完的问题与建议** → **十三、资料链接与自算留痕** → **十四、免责声明**；证伪条款三要素与对照表的唯一定义在 `references/rules-numeric.md` 第 23 条，本节只规定其位置。
 > ⑥–⑨（末尾两节的具体要求、反向检验与沉默登记、问题全集、基本盘）见 `references/rules-judgement.md`。
 >
 > 12 类内容（营收/盈利/现金流与资本配置/股东回报/里程碑/战略动作/估值/同业/判断/关键时点/资料/免责）是**证据覆盖清单**，必须全部覆盖并融入各节。**禁止把正文做成纯问答**（判例：丢全局骨架，读者只剩零散答案，见 git log）。
@@ -136,9 +138,9 @@ description: >
 > 每处标注【来源】：数据包字段=tier+provider（行情注 as_of）；原文=财报 TXT（带行号）；电话会=transcript。完整可填充骨架见 `templates/report-template.md`（已按结论前置 + 问题驱动改写）；骨架与证据块原文见 `references/rules-language.md`（章节骨架）、`references/rules-attribution.md`（营收结构等）、`references/rules-numeric.md`（盈利/现金流）。
 
 ## 验收清单（交付前逐条过，禁靠印象）
-- 机械断言 H1–H8 + F1–F3：`python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`，退出码非 0 不得交付（逐条判据见 `references/local-ops.md` 1.5 第 5 条与 7.7⑤）。**云端无 Python 环境**改跑 `scripts/lint_report.py --md <草稿.md>`（同源断言，H8 恒 SKIP、F2 按云端口径 SKIP）——F3 在那边走**正证据制**：手算台账（`references/rules-numeric.md §N` 引用 / `bc 记录见 xxx.bc` / 明确写「手算台账」）才算 PASS；「## 十、」节缺失或为空、只有「本稿无脚本参与」「以人工计算为准」这类空话、或声称跑了任何 `*.py`（如「calc_verify.py 已执行」）→ **FAIL 并计退出码**，`calc_verify.py（未携带、未执行）` 这类假指针不再只是 WARN。
-- 数据包与指针：`python3 scripts/validate_market.py <工作目录>/bundle.json`（按市场路由至 `markets/{cn,hk,us}/requirements.md`，校验不通过 exit 1、缺 `invest-shared` exit 2）exit 0；`python3 scripts/check_paths.py --all-docs`（默认仅查 `SKILL.md`，`--all-docs` 覆盖核心文档，有死链 exit 1）MISS=0。
-- 自算留痕：报告「十、资料链接」给出 `<TICKER>_calc.py` 路径或 `calc_verify.py` 命令串（F3 抽查）。
+- 机械断言 H1–H8 + F1–F3：`python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`，退出码非 0 不得交付（逐条判据见 `references/local-ops.md` 1.5 第 5 条与 7.7⑤）。跨环境/云端改跑 `scripts/lint_report.py --md <草稿.md>`（同源断言，H8 恒 SKIP、F2 无配图时 SKIP）——F3 自动定位「资料链接 / 手算台账 / 自算留痕」节（兼容 14 节版 `## 十三、` 与旧 11 节版 `## 十、`），在云端走**双正证据制**：① 给出已随 `cloud-manifest.txt` 上云的 `scripts/calc_verify.py` 可复现命令（含 `.json` 输入或显式指标参数）**及**关键算式结果，**或** ② 无 Python 环境时的可复核手算台账（`references/rules-numeric.md §N` 引用 / `*.bc` 记录 / 「手算台账」字样）才算 PASS；空节、缺节、「本稿无脚本参与」等空话、仅写 `calc_verify.py` 名称而无命令与算式、或引用未上云脚本（`accept_report.py`、自定义 `*.py` 等）→ 一律 **FAIL**（exit 1）。
+- 数据包与指针：`python3 scripts/validate_market.py <工作目录>/bundle.json`（入口 B 用 `python3 scripts/calc_verify.py raw_inputs.json`）exit 0；`python3 scripts/check_paths.py --all-docs` MISS=0。
+- 自算留痕：报告「十三、资料链接与自算留痕」（旧稿「十、」）给出 `calc_verify.py` 命令串 + 算式（本机亦可用 `<TICKER>_calc.py`；无 Python 云端用 `rules-numeric.md` 手算台账）。
 
 ## 十三、版本记录
 

@@ -54,19 +54,32 @@ SEP_ROW_RE = _RL.SEP_ROW_RE  # markdown 表格的 |---| 分隔行
 HEADING2_RE = re.compile(r"^#{2,4}\s")  # 二级及以下标题（文档大标题 '# ' 不算节）
 FALSIFY_KEYS = ("### 8.3", "证伪对照表")  # 判断—证伪对照表节的两个定位方式
 
-# ---- F3 正证据制（跨环境 / 无 Python 路由）----
-# 云端没有 Python，也没有 calc_verify.py / accept_report.py：自算留痕只能落在**可复核的手算台账**上。
-# 判据是「有没有正证据」，不是「有没有写某句自认词」——
-#   ① 正证据（任一）：`rules-*.md` 引用 / `.bc` 记录 / 「手算台账」字样 → PASS；
-#   ② 无正证据但出现任何 `*.py` 脚本名 → FAIL 并点名该脚本（结构性判据：不依赖「未携带/未执行」）；
-#   ③ 既无正证据也无脚本名（「本稿无脚本参与」「以人工计算为准」这类话）→ FAIL，空话不构成证据。
-# 判据顺序即优先级：有正证据的稿（真实 B 路手算稿会同时留一行「对应脚本实现」说明）不因提到脚本而误伤。
+# ---- F3 双正证据制（跨环境 / 云端沙箱与无 Python 兜底）----
+# 定位「## ... 资料链接 / 手算台账 / 自算留痕」节（兼容 14 节版 ## 十三、与旧 11 节版 ## 十、）。
+# 云端正证据（任一）：
+#   ① 可复核手算台账：`rules-*.md` 引用 / `.bc` 记录 / 「手算台账」字样 → PASS；
+#   ② 已随 cloud-manifest.txt 上云的 `calc_verify.py` 可执行命令（含 .json 输入或指标参数）+ 算式（`A op B = C`，已先剔除 YYYY-MM-DD 日期防误判）→ PASS；
+# 拦截（FAIL）：
+#   - 缺节或空节；
+#   - 引用未上云脚本（accept_report.py / 自定义 *.py 等）；
+#   - 只写 `calc_verify.py` 名称（无可执行命令或无算式）；
+#   - 「本稿无脚本参与」「以人工计算为准」等空话。
+SOURCES_HEADING_RE = re.compile(r"^##\s+.*(?:资料链接|手算台账|自算留痕)")
+CLOUD_ALLOWED_SCRIPTS = frozenset({"calc_verify.py"})
 F3_LEDGER_RES = (
     re.compile(r"rules-[A-Za-z0-9_\-]*\.md"),      # 指向 rules 文件（rules-numeric.md 等）
     re.compile(r"[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"),  # bc 记录（calc_B.bc）
     re.compile(r"手算台账"),                        # 明确台账字样
 )
 F3_PYSCRIPT_RE = _RL.PYSCRIPT_RE
+F3_CALC_CMD_RE = re.compile(
+    r"calc_verify\.py\s+(?:[A-Za-z0-9_./\-]+\.json|--(?:rev|period|cost|np|ocf)\b)"
+)
+F3_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+F3_FORMULA_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|亿|万|百万|元|USD|HKD|CNY|B|mn)?\s*"
+    r"[+\-−×*/÷]\s*[|(（]?\s*\d+(?:\.\d+)?[^\n=]{0,120}=\s*[−\-]?\d+(?:\.\d+)?"
+)
 
 # ---- H8 转写留档 ----
 DEFAULT_TRANSCRIPTS_DIRNAME = "transcripts"  # 未传 --transcripts-dir 时取 <报告同目录>/transcripts
@@ -78,6 +91,17 @@ def _section(lines, startswith):
     """从首个以 startswith 开头的行起到下一个 '## ' 行（或文末）；找不到返回 ("", -1, -1)。"""
     for i, line in enumerate(lines):
         if line.startswith(startswith):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            return "\n".join(lines[i:j]), i, j
+    return "", -1, -1
+
+
+def _sources_section(lines):
+    """定位「资料链接 / 手算台账 / 自算留痕」节（兼容十/十三节号），找不到返回 ("", -1, -1)。"""
+    for i, line in enumerate(lines):
+        if SOURCES_HEADING_RE.match(line):
             j = i + 1
             while j < len(lines) and not lines[j].startswith("## "):
                 j += 1
@@ -381,29 +405,36 @@ def check_f2(charts_exists, add, charts_optional=False):
 
 
 def check_f3(lines, add, h8_mode="local"):
-    # ---- 新稿检查：F3 第十节含 .py 自算留痕（跨环境模式改认手算台账：正证据制 + 结构性反造假）----
-    sec10, i, j = _section(lines, "## 十、")
+    # ---- 新稿检查：资料链接/手算台账节自算留痕（跨环境走双正证据制，本机要求 .py）----
+    sec_src, i, j = _sources_section(lines)
     if h8_mode == "skip":
-        # 云端无 Python 环境：自算留痕只认可复核的手算台账，不许用「无脚本参与」这类空话顶替。
         body = "\n".join(lines[i + 1:j]) if i != -1 else ""
         if not body.strip():
-            add("FAIL", "F3", "F3 云端稿缺手算台账（无「## 十、」节或该节为空）")
+            add("FAIL", "F3", "F3 云端稿缺自算留痕/手算台账（无「资料链接/手算台账」节或该节为空）")
             return
         if any(r.search(body) for r in F3_LEDGER_RES):
             add("PASS", "F3", "云端稿含手算台账正证据（rules 引用 / bc 记录 / 手算台账）")
             return
         scripts = F3_PYSCRIPT_RE.findall(body)
         if scripts:
-            name = scripts[0].rsplit("/", 1)[-1]
-            add("FAIL", "F3", f"F3 云端稿不得引用脚本：{name}（云端无此文件；须给手算台账）")
+            bad_scripts = [s for s in scripts if s.rsplit("/", 1)[-1] not in CLOUD_ALLOWED_SCRIPTS]
+            if bad_scripts:
+                name = bad_scripts[0].rsplit("/", 1)[-1]
+                add("FAIL", "F3", f"F3 云端稿不得引用未上云脚本：{name}（仅允许 calc_verify.py 实算留痕或手算台账）")
+                return
+            body_no_dates = F3_DATE_RE.sub("", body)
+            if F3_CALC_CMD_RE.search(body) and F3_FORMULA_RE.search(body_no_dates):
+                add("PASS", "F3", "云端稿含 calc_verify.py 实算留痕（命令+可复核算式）")
+                return
+            add("FAIL", "F3", "F3 云端稿引用 calc_verify.py 但缺少可执行命令（含输入 JSON/参数）或可复核算式，不算正证据")
             return
-        add("FAIL", "F3", "F3 云端稿缺手算台账（须有 rules-*.md 引用 / .bc 记录 / 「手算台账」字样；"
+        add("FAIL", "F3", "F3 云端稿缺自算留痕/手算台账（须有 rules-*.md / .bc / 「手算台账」或 calc_verify.py 命令+算式；"
                           "「本稿无脚本参与」「以人工计算为准」这类话不算正证据）")
         return
-    if ".py" in sec10:  # 含 .py 路径即涵盖 calc_verify.py 字样
-        add("PASS", "F3", "「十、资料链接」含 .py 自算留痕")
+    if ".py" in sec_src:  # 含 .py 路径即涵盖 calc_verify.py 字样
+        add("PASS", "F3", "资料链接节含 .py 自算留痕")
     else:
-        add("FAIL", "F3", "「十、资料链接」未见 .py 路径或 calc_verify.py 字样")
+        add("FAIL", "F3", "资料链接节未见 .py 路径或 calc_verify.py 字样")
 
 
 def check(md_text, charts_exists, skip_fieldwork=False, md_path=None, transcripts_dir=None,

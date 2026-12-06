@@ -35,7 +35,7 @@ skills/
 
 ### 2. 安装到云端（Gemini + Google Drive）
 
-- **白名单按 `cloud-manifest.txt` 逐项提取，禁止整仓搬运**：只打包 `invest-shared`（15 项）、`earnings-teardown`（19 项）、`risk-scan`（38 项）、`3r-framework`（44 项）共 116 个文件；`skills/data-pipeline/`、`tests/`、`tools/` 与 `references/local-orchestration.md` **严禁上云**。
+- **白名单按 `cloud-manifest.txt` 逐项提取，禁止整仓搬运**：只打包 `invest-shared`（15 项）、`earnings-teardown`（21 项）、`risk-scan`（38 项）、`3r-framework`（44 项）共 118 个文件；`skills/data-pipeline/`、`tests/`、`tools/` 与 `references/local-orchestration.md` **严禁上云**。
 - **Google Drive 挂载分区**：
   - 静态方法论与脚本放在 `<gdrive-remote>:YAPEX-skills/invest-skills/skills/`，保持四目录兄弟关系；**只做一次性 `rclone copy`，禁止 `rclone sync`/定时覆盖**（避免覆盖云端修改）。
   - 数据包与产物放在 `<gdrive-remote>:Invest-Hub/{canonical_code}/`（本机写 `bundle.json` + `manifest.json`，云端写 `reports/*.md`，原始公告镜像放 `Invest-Hub/materials/{canonical_code}/`）。
@@ -143,7 +143,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 220 / earnings-teardown 243 / risk-scan 142 / 3r-framework 158**（沙箱 4 skill 合计 **763 passed**）+ **data-pipeline 139 passed**（全仓合计 **902 passed**）。
+当前基线：**invest-shared 220 / earnings-teardown 249 / risk-scan 142 / 3r-framework 158**（沙箱 4 skill 合计 **769 passed**）+ **data-pipeline 147 passed**（全仓合计 **916 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
