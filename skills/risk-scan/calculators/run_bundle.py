@@ -27,18 +27,23 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _series_compat import isna, make_series  # noqa: E402
+
 import argparse
 import importlib.util
 import json
 import math
 import re
 import subprocess
-import sys
-from pathlib import Path
 
-import pandas as pd
-
-HERE = Path(__file__).resolve().parent
+HERE = _HERE
 SKILL_DIR = HERE.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 for _p in (HERE, SCRIPTS_DIR):
@@ -98,9 +103,9 @@ def _market_spec(bundle):
 
 
 def _ps(bundle, field, bio=None):
-    """字段 → pd.Series(index=期间键)，None → NaN；金额已换算成亿 meta.currency。字段不存在返回空 Series。"""
+    """字段 → Series(index=期间键)，None → NaN；金额已换算成亿 meta.currency。字段不存在返回空 Series。"""
     bio = bio or _get_bundle_io()
-    return pd.Series({p: (NAN if v is None else v / YI) for p, v in bio.series(bundle, field)}, dtype=float)
+    return make_series({p: (NAN if v is None else v / YI) for p, v in bio.series(bundle, field)}, dtype=float)
 
 
 def _fy(s, bio=None):
@@ -121,7 +126,7 @@ def _rows(s):
     return [
         {
             "period": str(p),
-            "value": (None if (pd.isna(v) or not math.isfinite(float(v))) else round(float(v), 6)),
+            "value": (None if (isna(v) or not math.isfinite(float(v))) else round(float(v), 6)),
         }
         for p, v in s.items()
     ]
@@ -449,7 +454,7 @@ def _volatility(bundle, gaps, bio=None):
         out["roe"] = round(float(r.iloc[-1]), 6)
     ms = (bundle.get("market_series") or {}).get("close") or {}
     out["freq"] = ms.get("freq")
-    close = pd.Series({d: (NAN if v is None else v) for d, v in bio.market_series(bundle, "close")}, dtype=float).dropna()
+    close = make_series({d: (NAN if v is None else v) for d, v in bio.market_series(bundle, "close")}, dtype=float).dropna()
     out["close_points"] = int(len(close))
     r = calc_volatility.calculate({"roe": close})  # 通用变异系数：键名 roe 只是计算器约定的输入键
     if r.empty:

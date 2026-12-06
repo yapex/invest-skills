@@ -18,13 +18,19 @@ def calculate(data):
     Returns:
         pd.Series - 计算结果
     """
-    import pandas as pd
+    from pathlib import Path
+    import sys
+
+    calc_dir = str(Path(__file__).resolve().parent)
+    if calc_dir not in sys.path:
+        sys.path.insert(0, calc_dir)
+    from _series_compat import make_series
 
     for field in REQUIRED_FIELDS:
         if field not in data:
-            return pd.Series(dtype=float)
+            return make_series(dtype=float)
         if data[field].isna().all():
-            return pd.Series(dtype=float)
+            return make_series(dtype=float)
 
     result = data["total_revenue"] / data["accounts_receivable"].replace(0, float('nan'))
     return result
