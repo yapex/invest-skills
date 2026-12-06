@@ -46,6 +46,24 @@ TIER_PREMIUM = {
 STD_DISCOUNT = {"high": 0.20, "normal": 0.30}
 
 
+def _fmt_pct(v):
+    """格式化百分率：整百分比输出 `3%`，一位小数保留 `2.5%`，其余保留两位 `2.75%`。"""
+    pct = v * 100.0
+    if abs(pct - round(pct)) < 1e-6:
+        return f"{v:.0%}"
+    if abs(pct * 10.0 - round(pct * 10.0)) < 1e-6:
+        return f"{v:.1%}"
+    return f"{v:.2%}"
+
+
+def _currency_labels(ccy):
+    """(短金额单位, 表头金额单位, 每股单位)：CNY/RMB 沿用 `亿/亿元/元`，外币输出 `亿 USD / USD` 等。"""
+    c = (ccy or "").strip().upper()
+    if not c or c in ("CNY", "RMB"):
+        return "亿", "亿元", "元"
+    return f"亿 {c}", f"亿 {c}", c
+
+
 def dcf(base, g1, g2, r, years=5):
     """两段式：years 年显性增长 g1 + Gordon 终值（g2, r）。返回现值（与 base 同单位）。"""
     if r <= g2:
@@ -71,7 +89,7 @@ def _zone(vals, shares, deep, std):
 
 
 def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False,
-            price=None, payout=0.0, rf=0.02):
+            price=None, payout=0.0, rf=0.02, ps_unit="元"):
     """纯计算：返回渲染所需全部数值（不打印）。"""
     vals = [dcf(base, g, g2, r, years) for g in g1s]
     per = [v / shares for v in vals] if shares else None
@@ -89,7 +107,7 @@ def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False
 
     if not shares:
         if g3 is not None:
-            res["g3_note"] = f"G3 主档每股 {g3:,.0f} 元（未传 --shares，不做区间裁决）"
+            res["g3_note"] = f"G3 主档每股 {g3:,.0f} {ps_unit}（未传 --shares，不做区间裁决）"
         return res
 
     lo, hi, lo_pess, lo_neutral = _zone(vals, shares, deep, std)
@@ -97,13 +115,13 @@ def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False
     g3_note = None
     if g3 is not None:
         if blindspot and g3 < neutral_ps * 0.80:
-            g3_note = (f"G3 极端防守底座 = {g3:,.0f} 元"
+            g3_note = (f"G3 极端防守底座 = {g3:,.0f} {ps_unit}"
                        f"（轻资产提价盲区，仅作参考；DCF 区间维持不变）")
         elif g3 < neutral_ps:
             if g3 < hi:
                 hi, lo = min(hi, g3), min(lo, g3)
                 g3_note = (f"G3 主档每股 {g3:,.0f} < 中性每股 {neutral_ps:,.0f} → "
-                           f"谁低以谁为准，区间上沿压至 {g3:,.0f} 元（G3 约束）")
+                           f"谁低以谁为准，区间上沿压至 {g3:,.0f} {ps_unit}（G3 约束）")
             else:
                 g3_note = (f"G3 主档每股 {g3:,.0f} < 中性每股 {neutral_ps:,.0f}，"
                            f"但高于 DCF 上沿 {hi:,.0f} → 谁低以谁为准：维持 DCF 区间")
@@ -131,19 +149,19 @@ def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False
     return res
 
 
-def _render_text(a, base, g1s, g2, r, shares, deep, std, res):
+def _render_text(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
+    amt_unit, _amt_col_unit, ps_unit = _currency_labels(ccy)
     per = res["per"]
-    fmt = (lambda v: f"{v:,.0f}") if shares else (lambda v: f"{v:,.0f}亿")
     mode = (f"{a.risk_tier} 档，rf={a.rf:.1%}" if a.r is None else "显式 --r 覆盖档位")
-    print(f"基数={base:.0f}亿 · 显性 {a.years}年 g1={'/'.join(f'{g:.0%}' for g in g1s)} · "
-          f"永续 g={g2:.0%} · r={r:.1%}（{mode}；折现因子 (1+r)^t）")
+    print(f"基数={base:.0f}{amt_unit} · 显性 {a.years}年 g1={'/'.join(_fmt_pct(g) for g in g1s)} · "
+          f"永续 g={_fmt_pct(g2)} · r={r:.1%}（{mode}；折现因子 (1+r)^t）")
     for name, g, v, ps in zip(["悲观", "中性", "乐观"], g1s, res["vals"],
                               per or [None] * 3):
-        suffix = f" | 每股 {ps:,.0f}元" if shares else ""
-        print(f"  {name} g1={g:.0%}: 内在价值 {v:,.0f}亿{suffix}")
+        suffix = f" | 每股 {ps:,.0f}{ps_unit}" if shares else ""
+        print(f"  {name} g1={_fmt_pct(g)}: 内在价值 {v:,.0f}{amt_unit}{suffix}")
 
     # r ±1pp 敏感性
-    unit = "每股，元" if shares else "总市值，亿"
+    unit = f"每股，{ps_unit}" if shares else f"总市值，{amt_unit}"
     print(f"\nr ±1pp 敏感性（{unit}）：")
     print("  r       | 悲观   | 中性   | 乐观")
     for rr, row in res["sens"]:
@@ -156,45 +174,46 @@ def _render_text(a, base, g1s, g2, r, shares, deep, std, res):
         return
 
     z = res["zone"]
-    print(f"\n锚点派买入区间（解耦公式）: [{z['lo']:,.0f}, {z['hi']:,.0f}] 元")
-    print(f"  上沿 = 中性每股 {res['per'][1]:,.0f} × (1 − 标准折扣 {std:.0%}) = {z['hi']:,.0f}")
+    print(f"\n锚点派买入区间（解耦公式）: [{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}")
+    print(f"  上沿 = 中性每股 {res['per'][1]:,.0f} × (1 − 标准折扣 {_fmt_pct(std)}) = {z['hi']:,.0f}")
     print(f"  下沿 = min(悲观每股 {res['per'][0]:,.0f} × 0.85, "
-          f"中性每股 {res['per'][1]:,.0f} × (1 − 深折扣 {deep:.0%})) = "
+          f"中性每股 {res['per'][1]:,.0f} × (1 − 深折扣 {_fmt_pct(deep)})) = "
           f"min({z['lo_pess']:,.0f}, {z['lo_neutral']:,.0f}) = {z['lo']:,.0f}")
-    print(f"悲观无折价（失败定价线）= {res['per'][0]:,.0f} 元")
+    print(f"悲观无折价（失败定价线）= {res['per'][0]:,.0f} {ps_unit}")
 
     if res["g3_note"]:
         print(res["g3_note"])
 
     if res["irr"]:
         x = res["irr"]
-        print(f"\n3 年中性预期 IRR = {x['irr']:+.1%}（现价 {x['price']:,.0f} 元，"
-              f"分红率 {x['payout']:.0%}）")
-        print(f"  第 3 年末中性内在价值 V3 = {x['v3']:,.0f}亿"
-              f"（每股 {x['v3'] / shares:,.0f} 元）· 3 年累计分红 = {x['div3']:,.0f}亿")
+        print(f"\n3 年中性预期 IRR = {x['irr']:+.1%}（现价 {x['price']:,.0f} {ps_unit}，"
+              f"分红率 {_fmt_pct(x['payout'])}）")
+        print(f"  第 3 年末中性内在价值 V3 = {x['v3']:,.0f}{amt_unit}"
+              f"（每股 {x['v3'] / shares:,.0f} {ps_unit}）· 3 年累计分红 = {x['div3']:,.0f}{amt_unit}")
         print("卖出第三线（双轨）：")
         hit = "⚠️ 已触发，建议换仓" if x["irr"] < x["threshold"] else "未触发"
         print(f"  ① 换仓警示线（IRR 线）: 阈值 {x['threshold']:.1%}｜"
               f"当前 IRR {x['irr']:.1%} vs 阈值 {hit}｜"
-              f"IRR={x['threshold']:.1%} 对应临界股价 {x['critical']:,.0f} 元")
+              f"IRR={x['threshold']:.1%} 对应临界股价 {x['critical']:,.0f} {ps_unit}")
         print(f"  ② 极端泡沫硬卖线（唐朝口径）: min(V3×150%, 基数×50) = "
-              f"{x['bubble']:,.0f} 元（距现价 {x['dist']:+.1%}）")
+              f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.1%}）")
 
     if a.mv_base:
         yr, mv0 = a.mv_base.split(":")
         mv0 = float(mv0)
-        print(f"[参考] 期初({yr})市值 {mv0:,.0f}亿 → 乐观情景价值/期初市值 = "
+        print(f"[参考] 期初({yr})市值 {mv0:,.0f}{amt_unit} → 乐观情景价值/期初市值 = "
               f"{res['vals'][2] / mv0:.2f}x")
 
 
-def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res):
+def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
+    amt_unit, amt_col_unit, ps_unit = _currency_labels(ccy)
     per = res["per"]
     mode = (f"{a.risk_tier} 档，rf {a.rf:.2%}" if a.r is None else "显式 --r 覆盖")
     print("### 附录：估值计算与复核留痕（`dcf_scenario.py`）\n")
-    print(f"**参数**：基数 {base:,.0f} 亿 · 显性 {a.years} 年 g₁ = "
-          f"{' / '.join(f'{g:.0%}' for g in g1s)} · 永续 {g2:.0%} · "
+    print(f"**参数**：基数 {base:,.0f} {amt_unit} · 显性 {a.years} 年 g₁ = "
+          f"{' / '.join(_fmt_pct(g) for g in g1s)} · 永续 {_fmt_pct(g2)} · "
           f"r {r:.2%}（{mode}）\n")
-    head = "| 情景 | 内在价值（亿元） | 每股（元） |" if shares else "| 情景 | 内在价值（亿元） |"
+    head = f"| 情景 | 内在价值（{amt_col_unit}） | 每股（{ps_unit}） |" if shares else f"| 情景 | 内在价值（{amt_col_unit}） |"
     sep = "|---|---:|---:|" if shares else "|---|---:|"
     print(head)
     print(sep)
@@ -202,7 +221,7 @@ def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res):
         cell = f" {ps:,.0f} |" if shares else ""
         print(f"| {name} | {v:,.0f} |{cell}")
     print()
-    unit = "每股，元" if shares else "总市值，亿元"
+    unit = f"每股，{ps_unit}" if shares else f"总市值，{amt_col_unit}"
     print(f"**r ±1pp 敏感性**（{unit}）\n")
     print("| r | 悲观 | 中性 | 乐观 |")
     print("|---|---:|---:|---:|")
@@ -212,21 +231,21 @@ def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res):
         print("\n> 未传 `--shares`，跳过每股区间与 IRR/卖点。")
         return
     z = res["zone"]
-    print(f"\n**买入区间**：[{z['lo']:,.0f}, {z['hi']:,.0f}] 元  ")
-    print(f"上沿 = 中性 × (1 − {std:.0%})；下沿 = min(悲观 × 0.85, 中性 × "
-          f"(1 − 深折扣 {deep:.0%}))；悲观无折价（失败定价线）= {res['per'][0]:,.0f} 元。")
+    print(f"\n**买入区间**：[{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}  ")
+    print(f"上沿 = 中性 × (1 − {_fmt_pct(std)})；下沿 = min(悲观 × 0.85, 中性 × "
+          f"(1 − 深折扣 {_fmt_pct(deep)}))；悲观无折价（失败定价线）= {res['per'][0]:,.0f} {ps_unit}。")
     if res["g3_note"]:
         print(f"\n**G3 裁决**：{res['g3_note']}。")
     if res["irr"]:
         x = res["irr"]
-        print(f"\n**3 年中性预期 IRR** = {x['irr']:+.2%}（现价 {x['price']:,.0f} 元，"
-              f"分红率 {x['payout']:.0%}；V3 = {x['v3']:,.0f} 亿，3 年累计分红 = {x['div3']:,.0f} 亿）。")
+        print(f"\n**3 年中性预期 IRR** = {x['irr']:+.2%}（现价 {x['price']:,.0f} {ps_unit}，"
+              f"分红率 {_fmt_pct(x['payout'])}；V3 = {x['v3']:,.0f} {amt_unit}，3 年累计分红 = {x['div3']:,.0f} {amt_unit}）。")
         hit = "⚠️ 已触发" if x["irr"] < x["threshold"] else "未触发"
         print("\n**卖出第三线（双轨）**\n")
         print(f"- ① 换仓警示线（IRR 线）：阈值 {x['threshold']:.2%}，当前 {x['irr']:.2%}（{hit}）；"
-              f"临界股价 {x['critical']:,.0f} 元。")
+              f"临界股价 {x['critical']:,.0f} {ps_unit}。")
         print(f"- ② 极端泡沫硬卖线（唐朝口径）：min(V3×150%, 基数×50) = "
-              f"{x['bubble']:,.0f} 元（距现价 {x['dist']:+.2%}）。")
+              f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.2%}）。")
 
 
 def main():
@@ -257,6 +276,7 @@ def main():
     ap.add_argument("--fx", type=float, default=None,
                     help="现价币种→基数币种汇率（如港股 HKD 现价转 CNY 基数传 0.917；同币种可省略）")
     ap.add_argument("--payout", type=float, default=0.0, help="分红率（默认 0）")
+    ap.add_argument("--currency", default=None, help="展示币种（CNY/USD/HKD；不传取包内 meta.currency，缺省 CNY）")
     ap.add_argument("--markdown", action="store_true", help="输出可粘贴进报告附录的 Markdown 块")
     a = ap.parse_args()
 
@@ -298,14 +318,16 @@ def main():
     if r <= a.g2:
         ap.error(f"折现率 r={r:.4f} 必须大于永续增长率 --g2={a.g2:.4f}（Gordon 终值要求 r > g2）")
     std = a.std_discount if a.std_discount is not None else STD_DISCOUNT[a.certainty]
+    display_ccy = (a.currency or report_ccy or "").upper()
+    _, _, ps_unit = _currency_labels(display_ccy)
 
     res = analyze(a.base, g1s, a.g2, r, a.years, a.shares, a.deep_discount, std,
                   g3=a.g3, blindspot=a.g3_blindspot, price=a.price, payout=a.payout,
-                  rf=a.rf)
+                  rf=a.rf, ps_unit=ps_unit)
     if a.markdown:
-        _render_markdown(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res)
+        _render_markdown(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res, ccy=display_ccy)
     else:
-        _render_text(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res)
+        _render_text(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res, ccy=display_ccy)
 
 
 if __name__ == "__main__":

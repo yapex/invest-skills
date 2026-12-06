@@ -759,3 +759,138 @@ def test_buyback_percentile_harmonic_weighted_average_price(tmp_path):
     assert "66.67" in proc.stdout
     assert "75.00" not in proc.stdout
 
+
+def test_txt_extractors_unit_scaling_and_hk_variants(tmp_path):
+    """L1 年报 TXT 抽取：兼容 A 股千元+四大所写法、港股 Anta（溢利分配+在建工程+千/百万切换）与 Tencent 分项汇总。"""
+    import annual_series_extract as ase
+    import consistency
+
+    txt_dir = tmp_path / "cn_midea"
+    txt_dir.mkdir()
+    (txt_dir / "000333_美的_2025_an.txt").write_text(
+        "主要会计数据\n"
+        "归属于上市公司股东的净利润（千元）\n"
+        "43,945,411\n"
+        "38,537,237\n"
+        "14.03%\n"
+        "2025 年度合并及公司现金流量表\n"
+        "(除特别注明外，金额单位为人民币千元)\n"
+        "经营活动产生/(使用)的现金流量净额 53,345,930 60,511,572\n"
+        "购建固定资产、无形资产和其他长期资产支付的\n"
+        "现金 (11,141,889) (7,839,636)\n"
+        "现金分红金额（元）（含税）注（1）32,360,630,265\n",
+        encoding="utf-8",
+    )
+    np_map = consistency.annual_np(str(txt_dir))
+    assert np_map["2025"] == pytest.approx(439.45411, rel=1e-5)
+
+    cf = annual_cf_extract.extract(str(txt_dir / "000333_美的_2025_an.txt"))
+    assert cf["ocf"][0] == pytest.approx(53345.93e6, rel=1e-5)
+    assert abs(cf["capex"][0]) == pytest.approx(11141.889e6, rel=1e-5)
+    assert cf["div_declared"] == pytest.approx(32360.630265e6, rel=1e-5)
+
+    # HK Anta: 2018 (千元 + 收益 + 溢利分配為 + 在建工程) & 2025 (百萬元 + 收入)
+    hk_dir = tmp_path / "hk_anta"
+    hk_dir.mkdir()
+    (hk_dir / "02020_安踏_2018_an.txt").write_text(
+        "綜合損益及其他全面收益表\n"
+        "二零一八年 人民幣千元 二零一七年 人民幣千元\n"
+        "收益 1 24,100,039 16,692,492\n"
+        "溢利分配為：\n"
+        "本公司股東 4,102,855 3,087,843\n"
+        "綜合現金流量表\n"
+        "二零一八年 人民幣千元\n"
+        "經營活動產生現金淨額 4,439,710\n"
+        "投資活動\n"
+        "購買物業、廠房及設備所付款項 (182,066)\n"
+        "支付在建工程款項 (280,310)\n"
+        "購買無形資產所付款項 (35,864)\n"
+        "融資活動\n",
+        encoding="utf-8",
+    )
+    (hk_dir / "02020_安踏_2025_an.txt").write_text(
+        "目錄\n綜合損益及其他全面收益表 134\n綜合財務狀況表 136\n綜合現金流量表 139\n"
+        "綜合損益及其他全面收益表\n"
+        "人民幣百萬元 人民幣百萬元\n"
+        "收入 1(a) 80,219 70,826\n"
+        "溢利分配為：\n"
+        "本公司股東 13,588 15,596\n"
+        "綜合現金流量表\n"
+        "人民幣百萬元\n"
+        "經營活動產生現金淨額 20,996\n"
+        "投資活動\n"
+        "購買物業、廠房及設備所付款項 (1,208)\n"
+        "支付在建工程款項 (1,297)\n"
+        "購買無形資產所付款項 (145)\n"
+        "融資活動\n",
+        encoding="utf-8",
+    )
+    hk_np = consistency.annual_np(str(hk_dir))
+    assert hk_np["2018"] == pytest.approx(41.02855, rel=1e-5)
+    assert hk_np["2025"] == pytest.approx(135.88, rel=1e-5)
+
+    hk_root = tmp_path / "hk_root"
+    (hk_root / "hk02020").mkdir(parents=True)
+    for fn in ("02020_安踏_2018_an.txt", "02020_安踏_2025_an.txt"):
+        (hk_root / "hk02020" / fn).write_text((hk_dir / fn).read_text(encoding="utf-8"), encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, str(SCRIPTS / "annual_series_extract.py"), "hk02020", "--dir", str(hk_root), "--start", "2018", "--end", "2025"],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "MISSING fields" not in res.stdout
+    assert "24,100" in res.stdout and "4,440" in res.stdout and "498" in res.stdout
+    assert "80,219" in res.stdout and "20,996" in res.stdout and "2,650" in res.stdout
+
+    # Tencent-style sub-line revenue subtotal before 收入成本
+    t_txt = (
+        "綜合收益表\n附註 人民幣百萬元 人民幣百萬元\n收入\n增值服務 369,281 319,168\n"
+        "其他 8,077 7,759\n6 751,766 660,257\n收入成本 7 (329,173)\n"
+        "下列人士應佔：\n本公司權益持有人 224,842 194,073\n"
+    )
+    rev, np_v, scale_mn = ase._extract_hk_income_rev_and_np(t_txt)
+    assert rev == pytest.approx(751766.0) and np_v == pytest.approx(224842.0) and scale_mn == 1.0
+
+
+def test_dcf_scenario_usd_currency_labels_and_decimal_g2(tmp_path):
+    """美股 USD 包与 --g2 0.025：输出 `亿 USD` / `USD`（禁 `亿元`）且保留 `2.5%` 小数永续增速。"""
+    b = {
+        "schema_version": "1.0",
+        "meta": {
+            "company": "Nike",
+            "code": "NKE",
+            "market": "us",
+            "currency": "USD",
+            "quote_currency": "USD",
+            "data_through": "FY2027Q1",
+            "as_of": "2026-10-02",
+        },
+        "fields": {
+            "total_shares": {
+                "unit": "shares",
+                "cumulative": False,
+                "values": {"FY2027Q1": {"value": 1.48e9, "period_end": "2026-08-31", "source": {"tier": "L1"}}},
+            },
+            "close": {
+                "unit": "USD_ps",
+                "cumulative": False,
+                "values": {"FY2027Q1": {"value": 60.0, "period_end": "2026-08-31", "source": {"tier": "L2"}}},
+            },
+        },
+        "issues": [],
+    }
+    p = tmp_path / "nke.json"
+    p.write_text(json.dumps(b), encoding="utf-8")
+
+    md = out_of(SCRIPTS / "dcf_scenario.py", "35", "--bundle", p,
+                "--g1", "0.02,0.05,0.08", "--g2", "0.025", "--g3", "40", "--payout", "0.60", "--markdown")
+    assert "永续 2.5%" in md
+    assert "亿 USD" in md and "每股（USD）" in md
+    assert "亿元" not in md and " 元" not in md
+
+    txt = out_of(SCRIPTS / "dcf_scenario.py", "35", "--bundle", p,
+                 "--g1", "0.02,0.05,0.08", "--g2", "0.025", "--g3", "40", "--payout", "0.60")
+    assert "永续 g=2.5%" in txt
+    assert "亿 USD" in txt and "USD" in txt
+    assert "亿元" not in txt and " 元" not in txt
+

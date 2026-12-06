@@ -25,60 +25,102 @@ import os
 import re
 import sys
 
-from _common import YI, fy, load_bundle, market_series
+from _common import YI, detect_txt_unit_scale, find_statement_pos, fy, load_bundle, market_series
 
-NUM = r"[\(\)\-0-9,\.]{3,}"
+NUM = r"(?:\(\s*[\d,]+(?:\.\d+)?\s*\)|-?[\d,]+(?:\.\d+)?)"
+_CN_CF_HINTS = ("合并及公司现金流量表", "合并现金流量表", "现金流量表")
+_CN_CF_OTHER_STMTS = (
+    "合并资产负债表",
+    "合并利润表",
+    "合并现金流量表",
+    "母公司资产负债表",
+    "母公司利润表",
+    "合并及公司资产负债表",
+    "合并及公司利润表",
+    "合并及公司现金流量表",
+    "财务报表附注",
+)
+_OPT_NOTE_RE = r"(?:\s*(?:[一二三四五六七八九十百]+\s*[（(]\s*\d{1,3}\s*[）)](?:\s*[（(]\s*[a-z0-9]{1,4}\s*[）)])*|附[注註]\s*\d{0,3})[\s,，、]*)?"
 
 TARGETS = [
-    ("ocf", "经营活动产生的现金流量净额"),
-    ("capex", "购建固定资产、无形资产和其他长期资产支付的现金"),
-    ("dividend_paid", "分配股利、利润或偿付利息支付的现金"),
-    ("debt_repay", "偿还债务支付的现金"),
-    ("borrow", "取得借款收到的现金"),
-    ("cash_net_inc", "现金及现金等价物净增加额"),
+    ("ocf", r"经\s*营\s*活\s*动\s*(?:产\s*生\s*(?:[/╱]\s*[（(]\s*使\s*用\s*[）)])?|[（(]\s*使\s*用\s*[）)]\s*[/╱]\s*产\s*生)\s*的\s*现\s*金\s*流\s*量\s*净\s*额"),
+    ("capex", r"购\s*建\s*固\s*定\s*资\s*产\s*、\s*无\s*形\s*资\s*产\s*和\s*其\s*他\s*长\s*期\s*资\s*产\s*(?:所\s*)?支\s*付\s*(?:的\s*)?现\s*金"),
+    ("dividend_paid", r"分\s*配\s*股\s*利\s*、\s*利\s*润\s*或\s*偿\s*付\s*利\s*息\s*(?:所\s*)?支\s*付\s*(?:的\s*)?现\s*金"),
+    ("debt_repay", r"偿\s*还\s*债\s*务\s*(?:所\s*)?支\s*付\s*(?:的\s*)?现\s*金"),
+    ("borrow", r"取\s*得\s*借\s*款\s*(?:所\s*)?收\s*到\s*(?:的\s*)?现\s*金"),
+    ("cash_net_inc", r"现\s*金\s*及\s*现\s*金\s*等\s*价\s*物\s*净\s*增\s*加\s*额"),
 ]
 # 现金分红（当年宣告口径）：先新式表格，再各家行文兜底。
 # 匹配一律要求金额 ≥1000 万——长电式年报的「现金分红政策」对照表里有 `0.00` 空单元格，
 # 不加下限会把分红读成 0（2026-10-14 长电案实测：2024 年被读成 0.00 元）。
 DIV_PATTERNS = [
-    r"现金分红金额（含税）\s*([\d,]+(?:\.\d+)?)",
-    r"现金分红金额\(含税\)\s*([\d,]+(?:\.\d+)?)",
-    r"共分派现金股利\s*([\d,]+(?:\.\d+)?)\s*元",      # 长电 2018-2023
-    r"共派发现金股利\s*([\d,]+(?:\.\d+)?)\s*元",      # 长电 2024-2025
-    r"共派发股利人民币\s*([\d,]+(?:\.\d+)?)\s*元",
-    r"共派发现金股利人民币\s*([\d,]+(?:\.\d+)?)\s*元",
-    r"合计拟派发现金股利人民币\s*([\d,]+(?:\.\d+)?)",
-    r"共计分配现金股利\s*([\d,]+(?:\.\d+)?)\s*元",     # 长电 2016（老股东/重组方两档）
-    r"派发现金股利总额\s*([\d,]+(?:\.\d+)?)\s*元",
+    (r"现金分红金额（含税）\s*([\d,]+(?:\.\d+)?)", 1.0),
+    (r"现金分红金额\(含税\)\s*([\d,]+(?:\.\d+)?)", 1.0),
+    (r"现金分红金额(?:[（(]?(元)[）)]?)?[（(]含税[）)](?:注[（(]?\d+[）)]?)?\s*([\d,]+(?:\.\d+)?)", 1.0),
+    (r"现金分红金额[（(](万元)[）)][（(]含税[）)](?:注[（(]?\d+[）)]?)?\s*([\d,]+(?:\.\d+)?)", 1e4),
+    (r"现金分红金额[（(](千元)[）)][（(]含税[）)](?:注[（(]?\d+[）)]?)?\s*([\d,]+(?:\.\d+)?)", 1e3),
+    (r"共分派现金股利\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),      # 长电 2018-2023
+    (r"共派发现金股利\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),      # 长电 2024-2025
+    (r"共派发股利人民币\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),
+    (r"共派发现金股利人民币\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),
+    (r"合计拟派发现金股利人民币\s*([\d,]+(?:\.\d+)?)", 1.0),
+    (r"共计分配现金股利\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),     # 长电 2016（老股东/重组方两档）
+    (r"派发现金股利总额\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),
+    (r"派发现金股利[^。]{0,90}?(?:共计|合计)\s*([\d,]+(?:\.\d+)?)\s*元", 1.0),
 ]
 DIV_MIN = 1e7  # 1000 万下限
 
 
 def num(s):
     s = str(s).strip()
-    neg = s.startswith("(") or s.startswith("-")
+    neg = (s.startswith("(") and s.endswith(")")) or s.startswith("-")
     v = float(s.replace(",", "").replace("(", "").replace(")", "").replace("-", ""))
     return -v if neg else v
 
 
-def fuzz(label):
-    return r"\s*".join(re.escape(c) for c in label)
+def fuzz(label_rx):
+    return label_rx
+
+
+def _extract_two_cols(tail):
+    """从现金流量表科目后提取本期/上期两列数值，自动跳过中文附注号（四(64)(c)）或 1-2 位附注索引。"""
+    s = re.sub(r"[\s\u3000]+", " ", tail or "").strip()
+    m_note = re.match(_OPT_NOTE_RE, s)
+    if m_note:
+        s = s[m_note.end() :].lstrip()
+    tokens = re.findall(r"\(\s*[\d,]+(?:\.\d+)?\s*\)|-?[\d,]+(?:\.\d+)?|(?<!\S)[–—](?!\S)", s)
+    if tokens and tokens[0].isdigit() and len(tokens[0]) <= 2 and len(tokens) >= 3:
+        tokens = tokens[1:]
+    if len(tokens) < 2 or tokens[0] in ("–", "—"):
+        return None
+    v0 = 0.0 if tokens[0] in ("–", "—") else num(tokens[0])
+    v1 = 0.0 if tokens[1] in ("–", "—") else num(tokens[1])
+    return [v0, v1]
 
 
 def extract(path):
     raw = open(path, encoding="utf-8", errors="ignore").read()
-    blob = re.sub(r"[\s\u3000]+", " ", raw)
+    cf_pos = find_statement_pos(raw, _CN_CF_HINTS, other_stmts=_CN_CF_OTHER_STMTS)
+    if cf_pos is not None:
+        cf_slice = raw[cf_pos : min(len(raw), cf_pos + 16000)]
+        stmt_scale = detect_txt_unit_scale(raw, cf_pos, prefer_after=True)
+    else:
+        cf_slice = raw
+        stmt_scale = detect_txt_unit_scale(raw)
+
+    blob = re.sub(r"[\s\u3000]+", " ", cf_slice)
     # 中文行文用「去空白」版：PDF 转 TXT 常把数字/句子在行间断开，
     # 只把空白折成空格仍会漏（长电 2020/2021 分红行即此因，2026-10-14 实测）。
     blob_ns = re.sub(r"[\s\u3000]+", "", raw)
     out = {}
-    for key, label in TARGETS:
-        m = re.search(fuzz(label) + rf"\s*({NUM})\s+({NUM})", blob)
-        out[key] = [num(m.group(1)), num(m.group(2))] if m else None
-    for pat in DIV_PATTERNS:
+    for key, label_rx in TARGETS:
+        m = re.search(label_rx, blob)
+        pair = _extract_two_cols(blob[m.end() : m.end() + 220]) if m else None
+        out[key] = [pair[0] * stmt_scale, pair[1] * stmt_scale] if pair else None
+    for pat, div_scale in DIV_PATTERNS:
         m = re.search(pat, blob_ns)
         if m:
-            v = num(m.group(1))
+            v = num(m.group(m.lastindex or 1)) * div_scale
             if v >= DIV_MIN:      # 空单元格 0.00 / 单位错值一律跳过，继续试下一模式
                 out["div_declared"] = v
                 break
@@ -141,7 +183,7 @@ def main():
     for y in years:
         r = res[y]
         ocf = r["ocf"][0] / YI if r["ocf"] else None
-        capex = r["capex"][0] / YI if r["capex"] else None
+        capex = abs(r["capex"][0]) / YI if r["capex"] else None
         div = r["div_declared"] / YI if r["div_declared"] else None
         fcf = (ocf - capex) if (ocf is not None and capex is not None) else None
         npv = np_.get(y)
