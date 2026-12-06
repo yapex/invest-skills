@@ -100,11 +100,14 @@ Layer 4: Storage 持久化层 (scripts/storage/ir_materials.py + scripts/storage
 2. **新增 L1 原文回退规则**：在 `scripts/builders/filings_fallback.py` 的表驱动规则（`CN_EXTRACTION_RULES` / `HK_CAPEX_LINE_PATTERNS`）追加正则与段落提示，无需改动 `bundle_builder.py` 主流程。
 3. **新增下游消费 skill**：只要目标 skill 在同级目录提供各自的需求单（参照 `../earnings-teardown/data-requirements.md` 与分市场 `markets/{cn,hk,us}/requirements.md`），在 `scripts/builders/bundle_builder.py` 的 `TARGET_SKILLS_MAP` 登记即可一键参与 `build --target` 校验。
 
-## 五、纯一手备料通道（`prepare` → `ir-materials`）
+## 六、一站式备料通道（`prepare` → `ir-materials` + `bundle.json`）
 
-`scripts/builders/material_preparer.py`（`prepare_materials` / `prepare_materials_many`）面向「只备原件、暂不写 `invest-db`」场景：
+`scripts/builders/material_preparer.py`（`prepare_materials` / `prepare_materials_many`）默认执行两阶段全量备料，传 `with_bundle=False`（CLI `--materials-only`）时降级为纯原件通道：
 
-1. **零 DB 隔离**：构建 `FallbackEngine` 时强制 `use_archive=False`，绝不初始化或写入 `db_root`（`bundles/`、`envelope_log/`）。
-2. **三市场与三档范围规划**：支持 `latest`（最新年报+最新定期报告；港股主动探测 Q3 并将无季报公司判为 `not_available`）、`recent`（默认 3 年年报+近一年定期）、`full`（默认 10 年）。美股通过 `SecEdgarProvider` 的 `offset` 参数逆序拉取最近 `10-K`/`10-Q`，天然兼容非 12 月财年，并限制 SEC 并发 `max_workers <= 2`。
-3. **公告与电话会联动**：并发获取 `events` 落盘 `notices_index.json`（A 股另按关键词并发拉取关键公告 PDF 并排入批量 `batch_pdf_to_txt`；当兜底落入 `westock` 的 `notice_list` 时记为 `not_available`）；依据已核实最新报告期（去除 `FY` 前缀归一化为 `2026Q3` 等）拉取并索引电话会至 `transcript_index`。
-4. **总索引与优雅降级**：所有产物汇总原子写入 `{ir_root}/{canon}/materials_index.json`；`classify_fetch_error` 区分客观缺期（`not_available`）与网络/参数故障（`failed`），单个非关键期次缺失不影响整体退出码 `0`。
+1. **阶段一 · `ir-materials` 全量备料**：
+   - **三市场与三档范围**：支持 `latest`（最新年报+最新定期；港股主动探测 Q3 并判无季报公司为 `not_available`）、`recent`（默认 3 年年报+近一年定期）、`full`（默认 10 年）。美股通过 `SecEdgarProvider` `offset` 逆序拉取最近 `10-K`/`10-Q`，天然兼容非 12 月财年，并限制 SEC 并发 `max_workers <= 2`。
+   - **公告与电话会联动**：并发获取 `events` 落盘 `notices_index.json`（A 股另按关键词并发拉取关键公告 PDF 并排入批量 `batch_pdf_to_txt`；兜底落入 `westock` `notice_list` 时记为 `not_available`）；依据最新已核实报告期拉取并索引电话会至 `transcript_index`。
+2. **阶段二 · `bundle.json` 复用或构建 + `invest-db` 持久化**：
+   - 默认（`with_bundle=True`, `reuse=True`, `save_db=True`）先调 `check_reusable_bundle` 快检今日有效包，未命中时调 `build_bundle(..., auto_fetch_transcript=False)` 构建并校验（仅当 `scope != "latest"` 且 `bundle_years > phase1_years` 时开启 `auto_fetch_filings` 补齐更早期年报），写入 `invest-db` 及可选 `--out`。
+   - **纯原件隔离模式（`--materials-only` / `with_bundle=False`）**：强制 `use_archive=False`，跳过阶段二，绝不写入 `db_root`（`bundles/`、`envelope_log/`）。
+3. **总索引与优雅降级**：汇总（含 `bundle` 结果摘要）原子写入 `{ir_root}/{canon}/materials_index.json`；`classify_fetch_error` 区分客观缺期（`not_available`）与网络/参数故障（`failed`），非关键缺期不影响退出码 `0`。

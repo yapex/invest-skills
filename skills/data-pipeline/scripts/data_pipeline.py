@@ -6,7 +6,7 @@ Subcommands:
     snapshot      Quick quote + derived snapshot for symbol(s)
     filings       Download and convert original filings (CN/HK/US)
     transcript    Fetch/locate earnings call transcripts
-    prepare       Download filings, transcripts & notices into ir-materials (zero DB writes)
+    prepare       One-stop prep: filings, transcripts, notices -> ir-materials + bundle.json -> invest-db
     build         Build contract-compliant bundle.json + manifest.json
     verify-quote  Verify verbatim quotes in a Markdown report against IR/DB sources
     research-diff Compute consensus and target-price revisions from invest-db
@@ -278,33 +278,43 @@ def _cmd_prepare(args: argparse.Namespace, cfg: PipelineConfig) -> int:
         return 2
 
     scope = "full" if args.full else ("latest" if args.latest_only else "recent")
+    with_bundle = not getattr(args, "materials_only", False)
+    save_db = not getattr(args, "no_save_db", False)
+    reuse = not getattr(args, "no_reuse", False)
+    out_raw = getattr(args, "out", None)
+    common_prep_kwargs: dict[str, Any] = {
+        "company_name": args.name,
+        "years": args.years,
+        "scope": scope,
+        "include_transcript": not args.no_transcript,
+        "include_notices": not args.no_notices,
+        "notice_limit": args.notice_limit,
+        "refresh": args.refresh,
+        "max_workers": args.workers,
+        "with_bundle": with_bundle,
+        "target": args.target,
+        "period": args.period,
+        "save_db": save_db,
+        "reuse": reuse,
+        "currency": args.currency,
+        "quote_currency": args.quote_currency,
+        "fiscal_year_end": args.fiscal_year_end,
+        "fiscal_calendar": args.fiscal_calendar,
+        "config": cfg,
+    }
     try:
-        if len(symbols) == 1:
+        if args.symbols is None and len(symbols) == 1:
             res = prepare_materials(
                 symbols[0],
-                company_name=args.name,
-                years=args.years,
-                scope=scope,
-                include_transcript=not args.no_transcript,
-                include_notices=not args.no_notices,
-                notice_limit=args.notice_limit,
-                refresh=args.refresh,
-                max_workers=args.workers,
-                config=cfg,
+                out_path=Path(out_raw).expanduser() if out_raw else None,
+                **common_prep_kwargs,
             )
         else:
             res = prepare_materials_many(
                 symbols,
                 workers=args.workers,
-                company_name=args.name,
-                years=args.years,
-                scope=scope,
-                include_transcript=not args.no_transcript,
-                include_notices=not args.no_notices,
-                notice_limit=args.notice_limit,
-                refresh=args.refresh,
-                max_workers=args.workers,
-                config=cfg,
+                out_dir=Path(out_raw).expanduser() if out_raw else None,
+                **common_prep_kwargs,
             )
     except (CallerError, ValueError) as exc:
         _print_json(
@@ -682,7 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep = sub.add_parser(
         "prepare",
         parents=[common],
-        help="Prepare full IR materials (filings, transcripts, notices) into ir-materials without writing invest-db",
+        help="One-stop prep: filings, transcripts, notices -> ir-materials + bundle.json -> invest-db",
     )
     p_prep.add_argument("symbol", nargs="?", default=None, help="Stock symbol (omit when using --symbols)")
     p_prep.add_argument(
@@ -699,6 +709,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--notice-limit", type=int, default=30, help="Max recent notices in notices_index.json")
     p_prep.add_argument("--refresh", action="store_true", help="Bypass local caches and force re-download")
     p_prep.add_argument("--workers", type=int, default=4, help="Concurrent worker count (US capped at 2)")
+    p_prep.add_argument(
+        "--materials-only",
+        "--no-bundle",
+        dest="materials_only",
+        action="store_true",
+        help="Only prepare ir-materials (filings/transcript/notices); skip bundle.json and write zero files to invest-db",
+    )
+    p_prep.add_argument(
+        "--target",
+        default="all",
+        choices=("teardown", "risk-scan", "3r", "all"),
+        help="Target skill requirement set for bundle validation (default: all)",
+    )
+    p_prep.add_argument("--period", default=None, help="Target period key for bundle reuse/build (e.g. FY2025)")
+    p_prep.add_argument(
+        "--out",
+        default=None,
+        help="Also write bundle.json + manifest.json (file for single symbol, directory for --symbols)",
+    )
+    p_prep.add_argument(
+        "--no-save-db",
+        action="store_true",
+        help="Skip saving bundle.json & manifest.json to invest-db",
+    )
+    p_prep.add_argument(
+        "--no-reuse",
+        action="store_true",
+        help="Disable reusing today's valid bundle.json",
+    )
+    p_prep.add_argument("--currency", default=None, help="Report currency override (e.g. CNY/USD)")
+    p_prep.add_argument("--quote-currency", default=None, help="Quote currency override (e.g. HKD)")
+    p_prep.add_argument("--fiscal-year-end", default=None, help="MM-DD (required for US)")
+    p_prep.add_argument("--fiscal-calendar", default=None, choices=("calendar", "52_53_week"))
 
     # build
     p_build = sub.add_parser("build", parents=[common], help="Build contract bundle.json + manifest.json")

@@ -42,7 +42,7 @@
     ├── disclosures/              # 【只读铁律】外部或历史入库的披露摘要，本管线只扫描不写删
     ├── quotes/                   # 历史行情快照（只读盘点）
     ├── snapshots/                # 历史综合快照（只读盘点）
-    └── bundles/                  # 本管线 --save-db 原子写入的标准化产物
+    └── bundles/                  # prepare 默认写入（--no-save-db / --materials-only 可跳过）或 build --save-db 原子写入的产物
         ├── <period>.json         # 符合 ../invest-shared/data-bundle.md 契约的 bundle.json
         └── <period>_manifest.json # 随包非标量材料清单（示例见 examples/sample-manifest.json）
 ```
@@ -54,7 +54,7 @@
    - 自动跳过 `filings` 与 `transcript` 域（避免把大体积原件文本塞进 JSONL 日志）；
    - 归档属于旁路审计，遇到磁盘 I/O 错误仅向 `stderr` 打印 warning，**不中断主取数流程**；
    - 支持按 `symbol`、`domain`、`date` 前缀离线回溯查询（`query_envelopes()`）。
-3. **`bundles/` 原子写入**：`save_bundle()` 与 `save_manifest()` 均采用同目录临时文件 + `fsync` + `os.replace()` 原子落盘，仅在显式传入 `--save-db` 时写入 `invest-db`。
+3. **`bundles/` 原子写入**：`save_bundle()` 与 `save_manifest()` 均采用同目录临时文件 + `fsync` + `os.replace()` 原子落盘；`prepare` 默认自动保存至 `invest-db`（可由 `--no-save-db` / `--materials-only` 关闭），`build` 在显式传入 `--save-db` 时写入。
 
 ## 三、磁盘缓存（`cache_dir`）
 

@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from typing import Any, Optional, Sequence
 
+from builders._shared import load_bundle_io
+from builders.bundle_builder import TARGET_SKILLS_MAP, build_bundle, check_reusable_bundle
 from builders.filing_fetcher import (
     _SEC_MAX_WORKERS,
     _extract_unconverted_pdf,
@@ -22,6 +24,7 @@ from core.io_utils import atomic_write_json
 from core.protocol import CallerError, Envelope
 from core.symbols import bare_code, canonical_symbol, market_code
 from providers.registry import build_engine
+from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
 VALID_SCOPES = ("latest", "recent", "full")
@@ -741,6 +744,195 @@ def _prepare_transcript(
     return out
 
 
+def _resolve_bundle_years(target: str, years: Optional[int]) -> int:
+    if years is not None:
+        val = int(years)
+        if val < 1:
+            raise CallerError(f"years must be >= 1, got {years}")
+        return val
+    key = (target or "all").strip().lower()
+    if key in ("teardown", "earnings-teardown"):
+        return 3
+    return 10
+
+
+def _write_bundle_files(
+    out_path: Path,
+    bundle: dict[str, Any],
+    manifest: dict[str, Any],
+    *,
+    manifest_path: Optional[Path] = None,
+) -> dict[str, str]:
+    """Save bundle.json and companion manifest.json atomically to explicit output paths."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    load_bundle_io().save_bundle(bundle, out_path)
+    mpath = (
+        manifest_path
+        if manifest_path is not None
+        else out_path.with_name(f"{out_path.stem}_manifest.json")
+    )
+    atomic_write_json(mpath, manifest)
+    return {"bundle": str(out_path), "manifest": str(mpath)}
+
+
+def _compact_validation(summary: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "passed": bool(summary.get("passed")),
+        "error_count": int(summary.get("error_count", 0)),
+        "warning_count": int(summary.get("warning_count", 0)),
+        "gap_count": int(summary.get("gap_count", 0)),
+        "errors": list(summary.get("errors") or []),
+    }
+
+
+def _prepare_bundle(
+    *,
+    canon: str,
+    resolved_name: str,
+    target: str,
+    period: Optional[str],
+    bundle_years: int,
+    eff_phase1_years: int,
+    scope: str,
+    currency: Optional[str],
+    quote_currency: Optional[str],
+    fiscal_year_end: Optional[str],
+    fiscal_calendar: Optional[str],
+    save_db: bool,
+    reuse: bool,
+    refresh: bool,
+    out_path: Optional[Path],
+    manifest_path: Optional[Path],
+    eng: FallbackEngine,
+    ir: IrMaterialsStore,
+    db: InvestDbStore,
+    cfg: PipelineConfig,
+) -> dict[str, Any]:
+    """Reuse today's valid bundle or build a fresh contract-validated bundle + manifest."""
+    rebuild_reason: Optional[str] = "refresh" if refresh else ("no_reuse" if not reuse else None)
+
+    if reuse and not refresh:
+        reused_bundle, reused_manifest, reused_summary, src_bpath, src_mpath, reason = (
+            check_reusable_bundle(
+                canon,
+                target=target,
+                period=period,
+                out_path=out_path,
+                db_store=db,
+            )
+        )
+        if reused_bundle is not None and reused_manifest is not None and reused_summary is not None:
+            saved_paths = reused_manifest.get("saved_paths")
+            if save_db and (
+                src_bpath is None or db.root.resolve() not in src_bpath.resolve().parents
+            ):
+                period_key = str((reused_bundle.get("meta") or {}).get("data_through") or "latest")
+                saved_b = db.save_bundle(canon, period_key, reused_bundle)
+                saved_m = db.save_manifest(canon, period_key, reused_manifest)
+                saved_paths = {"bundle": str(saved_b), "manifest": str(saved_m)}
+                reused_manifest["saved_paths"] = saved_paths
+            elif saved_paths is None and src_bpath is not None and db.root.resolve() in src_bpath.resolve().parents:
+                saved_paths = {"bundle": str(src_bpath)}
+                if src_mpath is not None:
+                    saved_paths["manifest"] = str(src_mpath)
+
+            written: Optional[dict[str, str]] = None
+            if out_path is not None:
+                if src_bpath is None or out_path.resolve() != src_bpath.resolve():
+                    written = _write_bundle_files(
+                        out_path, reused_bundle, reused_manifest, manifest_path=manifest_path
+                    )
+                else:
+                    m_target = src_mpath or out_path.with_name(f"{out_path.stem}_manifest.json")
+                    written = {"bundle": str(src_bpath), "manifest": str(m_target)}
+
+            meta = reused_bundle.get("meta") if isinstance(reused_bundle.get("meta"), dict) else {}
+            bundle_path = (
+                written["bundle"]
+                if written
+                else (saved_paths["bundle"] if saved_paths else (str(src_bpath) if src_bpath else None))
+            )
+            manifest_out_path = (
+                written["manifest"]
+                if written
+                else (saved_paths.get("manifest") if saved_paths else (str(src_mpath) if src_mpath else None))
+            )
+            return {
+                "status": "reused",
+                "passed": True,
+                "reused": True,
+                "reused_from": str(src_bpath) if src_bpath else None,
+                "rebuild_reason": None,
+                "target": target,
+                "data_through": meta.get("data_through"),
+                "currency": meta.get("currency"),
+                "bundle_path": bundle_path,
+                "manifest_path": manifest_out_path,
+                "saved_paths": saved_paths,
+                "out": written,
+                "validation": _compact_validation(reused_summary),
+            }
+        rebuild_reason = reason
+
+    need_backfill_filings = (scope != "latest") and (bundle_years > eff_phase1_years)
+    try:
+        bundle, manifest, validation = build_bundle(
+            canon,
+            target=target,
+            period=period,
+            years=bundle_years,
+            currency=currency,
+            quote_currency=quote_currency,
+            company_name=resolved_name,
+            fiscal_year_end=fiscal_year_end,
+            fiscal_calendar=fiscal_calendar,
+            engine=eng,
+            config=cfg,
+            ir_store=ir,
+            db_store=db,
+            fallback_filings=True,
+            auto_fetch_filings=need_backfill_filings,
+            auto_fetch_transcript=False,
+            save_db=save_db,
+        )
+    except Exception as exc:
+        return {
+            "status": "failed",
+            "passed": False,
+            "reused": False,
+            "rebuild_reason": rebuild_reason,
+            "target": target,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    written = (
+        _write_bundle_files(out_path, bundle, manifest, manifest_path=manifest_path)
+        if out_path is not None
+        else None
+    )
+    passed = bool(validation.get("passed"))
+    saved_paths = manifest.get("saved_paths")
+    meta = bundle.get("meta") if isinstance(bundle.get("meta"), dict) else {}
+    return {
+        "status": "ok" if passed else "validation_failed",
+        "passed": passed,
+        "reused": False,
+        "rebuild_reason": rebuild_reason,
+        "target": target,
+        "data_through": meta.get("data_through"),
+        "currency": meta.get("currency"),
+        "bundle_path": (
+            written["bundle"] if written else (saved_paths.get("bundle") if saved_paths else None)
+        ),
+        "manifest_path": (
+            written["manifest"] if written else (saved_paths.get("manifest") if saved_paths else None)
+        ),
+        "saved_paths": saved_paths,
+        "out": written,
+        "validation": _compact_validation(validation),
+    }
+
+
 def prepare_materials(
     symbol: str,
     *,
@@ -752,36 +944,42 @@ def prepare_materials(
     notice_limit: int = 30,
     refresh: bool = False,
     max_workers: int = 4,
+    with_bundle: bool = True,
+    target: str = "all",
+    period: Optional[str] = None,
+    save_db: bool = True,
+    reuse: bool = True,
+    out_path: Optional[Path] = None,
+    manifest_path: Optional[Path] = None,
+    currency: Optional[str] = None,
+    quote_currency: Optional[str] = None,
+    fiscal_year_end: Optional[str] = None,
+    fiscal_calendar: Optional[str] = None,
     engine: Optional[FallbackEngine] = None,
     ir_store: Optional[IrMaterialsStore] = None,
+    db_store: Optional[InvestDbStore] = None,
     config: Optional[PipelineConfig] = None,
     as_of: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Prepare filings, transcripts, and corporate notices under ``ir_root`` without touching ``invest-db``.
+    """One-stop preparation: IR filings/transcripts/notices + contract bundle.json -> invest-db.
 
-    Args:
-        symbol: Ticker symbol in any supported market format (CN/HK/US).
-        company_name: Optional company name hint for CNINFO/HKEX/IR search.
-        years: Override annual lookback count (defaults: latest=1, recent=3, full=10).
-        scope: One of ``"latest"``, ``"recent"``, ``"full"``.
-        include_transcript: Fetch earnings call transcript / IR minutes for the latest period.
-        include_notices: Fetch announcement metadata (`notices_index.json`) and CN key notices.
-        notice_limit: Max recent notices to store in `notices_index.json`.
-        refresh: Bypass local caches and re-download sources.
-        max_workers: Parallel download worker count (US SEC requests automatically capped at 2).
-        engine: Optional injected ``FallbackEngine`` (primarily for tests).
-        ir_store: Optional injected ``IrMaterialsStore``.
-        config: Optional ``PipelineConfig``.
-        as_of: Reference ISO date string (``YYYY-MM-DD``) overriding today's date.
-
-    Returns:
-        Summary dict written atomically to ``{ir_root}/{canon}/materials_index.json``.
+    When ``with_bundle=False`` (``--materials-only``), only writes ``ir-materials`` with zero
+    ``invest-db`` writes.
     """
     eff_scope = (scope or "recent").strip().lower()
     if eff_scope not in VALID_SCOPES:
         raise CallerError(f"Invalid scope {scope!r}; expected one of {', '.join(VALID_SCOPES)}")
     if int(notice_limit) < 1:
         raise CallerError(f"notice_limit must be >= 1, got {notice_limit}")
+
+    eff_target = (target or "all").strip().lower()
+    if with_bundle and eff_target not in TARGET_SKILLS_MAP:
+        raise CallerError(
+            f"Invalid target {target!r}; expected one of: teardown, risk-scan, 3r, all"
+        )
+
+    eff_phase1_years = _resolve_scope_years(eff_scope, years)
+    bundle_years = _resolve_bundle_years(eff_target, years) if with_bundle else eff_phase1_years
 
     canon = canonical_symbol(symbol)
     mkt = market_code(canon).lower()
@@ -790,8 +988,22 @@ def prepare_materials(
 
     cfg = config or load_config()
     ir = ir_store or IrMaterialsStore(cfg.ir_root)
-    # Prepare strictly targets ir-materials; disable archive writes so invest-db stays untouched.
-    eng = engine or build_engine(cfg, use_cache=not refresh, use_archive=False, ir_store=ir)
+    if with_bundle:
+        db: Optional[InvestDbStore] = db_store or InvestDbStore(cfg.db_root)
+        eng = engine or build_engine(
+            cfg,
+            use_cache=not refresh,
+            use_archive=save_db,
+            ir_store=ir,
+            db_store=db if save_db else None,
+        )
+    else:
+        db = None
+        # Materials-only mode strictly targets ir-materials and never touches invest-db.
+        eng = engine or build_engine(cfg, use_cache=not refresh, use_archive=False, ir_store=ir)
+
+    eff_out_path = Path(out_path).expanduser() if out_path else None
+    eff_manifest_path = Path(manifest_path).expanduser() if manifest_path else None
     ref_date = date.fromisoformat(as_of[:10]) if as_of else date.today()
     resolved_name = _resolve_company_name(eng, canon, company_name, refresh=refresh)
 
@@ -865,14 +1077,54 @@ def prepare_materials(
         "not_available": sum(1 for f in deduped_filings if f.get("status") == "not_available"),
         "failed": sum(1 for f in deduped_filings if f.get("status") == "failed"),
     }
-    usable_count = counts["cached"] + counts["downloaded"]
-    ok = usable_count > 0
-    if not ok:
-        overall_status = "error"
-    elif counts["failed"] > 0 or (include_notices and notices_out.get("status") == "failed"):
-        overall_status = "partial"
+
+    if with_bundle:
+        assert db is not None
+        bundle_out = _prepare_bundle(
+            canon=canon,
+            resolved_name=resolved_name,
+            target=eff_target,
+            period=period,
+            bundle_years=bundle_years,
+            eff_phase1_years=eff_phase1_years,
+            scope=eff_scope,
+            currency=currency,
+            quote_currency=quote_currency,
+            fiscal_year_end=fiscal_year_end,
+            fiscal_calendar=fiscal_calendar,
+            save_db=save_db,
+            reuse=reuse,
+            refresh=refresh,
+            out_path=eff_out_path,
+            manifest_path=eff_manifest_path,
+            eng=eng,
+            ir=ir,
+            db=db,
+            cfg=cfg,
+        )
     else:
-        overall_status = "ok"
+        bundle_out = {"status": "skipped", "passed": None, "reused": False}
+
+    usable_count = counts["cached"] + counts["downloaded"]
+    materials_ok = usable_count > 0
+    has_soft_err = counts["failed"] > 0 or (include_notices and notices_out.get("status") == "failed")
+    if with_bundle:
+        bundle_ok = bundle_out.get("status") in ("ok", "reused") and bool(bundle_out.get("passed"))
+        ok = materials_ok and bundle_ok
+        if ok and not has_soft_err:
+            overall_status = "ok"
+        elif materials_ok or bundle_ok:
+            overall_status = "partial"
+        else:
+            overall_status = "error"
+    else:
+        ok = materials_ok
+        if not ok:
+            overall_status = "error"
+        elif has_soft_err:
+            overall_status = "partial"
+        else:
+            overall_status = "ok"
 
     company_dir = ir.company_dir(canon)
     index_path = company_dir / "materials_index.json"
@@ -891,6 +1143,7 @@ def prepare_materials(
         "counts": counts,
         "transcripts": transcript_out,
         "notices": notices_out,
+        "bundle": bundle_out,
     }
     atomic_write_json(index_path, result)
     return result
@@ -900,28 +1153,52 @@ def prepare_materials_many(
     symbols: Sequence[str],
     *,
     workers: int = 3,
+    out_dir: Optional[Path] = None,
+    with_bundle: bool = True,
+    save_db: bool = True,
     engine: Optional[FallbackEngine] = None,
     ir_store: Optional[IrMaterialsStore] = None,
+    db_store: Optional[InvestDbStore] = None,
     config: Optional[PipelineConfig] = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Prepare IR materials for multiple symbols concurrently (zero invest-db writes)."""
+    """Prepare IR materials (and optionally bundles) for multiple symbols concurrently."""
     unique_canons: list[str] = list(dict.fromkeys(canonical_symbol(s) for s in symbols))
     if not unique_canons:
         raise CallerError("At least one symbol is required")
 
     cfg = config or load_config()
     ir = ir_store or IrMaterialsStore(cfg.ir_root)
-    eng = engine or build_engine(cfg, use_cache=not kwargs.get("refresh", False), use_archive=False, ir_store=ir)
+    eff_out_dir = Path(out_dir).expanduser() if out_dir else None
+    refresh = bool(kwargs.get("refresh", False))
+    if with_bundle:
+        db: Optional[InvestDbStore] = db_store or InvestDbStore(cfg.db_root)
+        eng = engine or build_engine(
+            cfg,
+            use_cache=not refresh,
+            use_archive=save_db,
+            ir_store=ir,
+            db_store=db if save_db else None,
+        )
+    else:
+        db = None
+        eng = engine or build_engine(cfg, use_cache=not refresh, use_archive=False, ir_store=ir)
 
     def _one(canon: str) -> tuple[str, dict[str, Any]]:
         try:
+            sym_kwargs = dict(kwargs)
+            if eff_out_dir is not None and with_bundle:
+                sym_kwargs.setdefault("out_path", eff_out_dir / f"{canon}_bundle.json")
+                sym_kwargs.setdefault("manifest_path", eff_out_dir / f"{canon}_manifest.json")
             res = prepare_materials(
                 canon,
+                with_bundle=with_bundle,
+                save_db=save_db,
                 engine=eng,
                 ir_store=ir,
+                db_store=db,
                 config=cfg,
-                **kwargs,
+                **sym_kwargs,
             )
             return canon, res
         except Exception as exc:

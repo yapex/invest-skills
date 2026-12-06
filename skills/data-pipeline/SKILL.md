@@ -33,7 +33,7 @@ description: >
 
 1. **Fetch 信封层**（`scripts/core/` + `scripts/providers/`）：14 个 provider 统一输出 `Envelope(domain, symbol, provider, data, as_of, ccy, degraded_from, notes)`，共享 `httpx` 连接池，经 `FallbackEngine` 执行**能力探测（`supports()`）**、瞬态重试、结构校验、分层 TTL 磁盘缓存（`profile` 30 天、其余自然日 + K 线增量拼接）、侧信道提取与 JSONL 归档。`westock` 优先直调本地缓存二进制并三表并发拉取；`financials` 按 `FINANCIALS_CHAINS`（CN `westock→hithink`、HK `westock`、US `sec_xbrl→westock`）并发拉取并**逐字段合并**。
 2. **Normalize / L1 优先解析层**（`scripts/builders/field_mapper.py` + `scripts/builders/filings_fallback.py` + `scripts/builders/l1_cache.py` + `scripts/builders/filing_fetcher.py` + `scripts/builders/material_preparer.py` + `scripts/builders/transcript_indexer.py`）：
-   - **L1 优先**：`build` 默认自动补采缺失的 A/H 股财报原件（`filing_fetcher.py` 并发下载 + 多核 `pymupdf` PDF→TXT）并按全三大表规则解析（命中 `l1_parsed/` 指纹缓存 `L1ParseCache`）；美股 `sec_xbrl` 直接标 `tier: "L1"`、`anchor: "section"`；港股自动识别年报原币（如 `CNY`）并拦截跨币种 HKD L2 污染；L1 覆盖 L2 且差异 >2% 自动登记 `reconciliation_warnings`；`prepare`（`material_preparer.py`）则专注零 `invest-db` 写入的纯一手备料（年报/中报/季报 + 电话会 + `notices_index.json` / CN 关键公告 → `materials_index.json`）；
+   - **L1 优先**：`build` 默认自动补采缺失的 A/H 股财报原件（`filing_fetcher.py` 并发下载 + 多核 `pymupdf` PDF→TXT）并按全三大表规则解析（命中 `l1_parsed/` 指纹缓存 `L1ParseCache`）；美股 `sec_xbrl` 直接标 `tier: "L1"`、`anchor: "section"`；港股自动识别年报原币（如 `CNY`）并拦截跨币种 HKD L2 污染；L1 覆盖 L2 且差异 >2% 自动登记 `reconciliation_warnings`；`prepare`（`material_preparer.py`）则作为默认**一站式全量备料入口**：先并发备齐财报原件 + 电话会 + `notices_index.json`/CN 关键公告到 `ir-materials/`，再默认复用或构建经 `validate_bundle.py` 校验的 `bundle.json` + `manifest.json` 落库 `invest-db`（传 `--materials-only` 则仅备原件、零写入 `invest-db`）；
    - **L1.5 电话会**：`build` 默认自动补采缺失电话会纪要，并由 `transcript_indexer.py` 定位 Prepared Remarks / Q&A 行号写入 `manifest.json` 的 `transcript_index`；
    - **L2 退居行情与兜底**：结构化源经防毒拦截与市场互斥映射后仅补齐 L1 未覆盖的缺口与行情序列，剩余缺口由**会计恒等式**派生，绝不编数。
 3. **Bundle 构建层**（`scripts/builders/bundle_builder.py` + `scripts/builders/market_series.py` + `scripts/builders/companion.py`）：支持单标的及 `--symbols` 多标的并发构建，拼装 `bundle.json`（含不复权 `market_series.close` 与严格披露日闸门的 `pe_ttm`）与 `manifest.json`（含 `transcript_index` 与 `reconciliation_warnings`），并调用 `../invest-shared/scripts/validate_bundle.py` 按目标 skill 需求单自检。
@@ -65,11 +65,14 @@ uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_p
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
   transcript 00700.HK --period 2025FY [--transcript-url <URL>] [--refresh]
 
-# 5.5) 一键准备公司全量 IR 材料（年报/中报/季报 + 电话会 + notices_index/CN关键公告 -> ir-materials，零 invest-db 写入）
+# 5.5) 一站式准备分析公司最新财报的全部数据与一手材料（默认两阶段：
+#      ① 年报/中报/季报 + 电话会 + notices_index/CN关键公告 -> ir-materials
+#      ② 自动复用或构建 bundle.json + manifest.json -> invest-db（可传 --out 另写一份）
+#      加 --materials-only 则仅备 ir-materials，零写入 invest-db）
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
-  prepare 600519.SH [--latest-only | --full] [--years N] [--no-transcript] [--no-notices] [--refresh]
+  prepare 600519.SH [--target teardown|risk-scan|3r|all] [--out work/bundle.json] [--latest-only | --full] [--no-save-db] [--no-reuse] [--materials-only] [--refresh]
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
-  prepare --symbols sh600519,hk02020,usAAPL --latest-only --workers 4
+  prepare --symbols sh600519,hk02020,usAAPL --target all --out work/bundles/ --workers 4
 
 # 6) 构建合规数据包 + 随包清单（target: teardown / risk-scan / 3r / all）
 #    默认开启 L1 原件自动补采与电话会自动补采；加 --reuse 优先复用当日合规包，加 --refresh 强制重拉
@@ -130,12 +133,16 @@ data-pipeline build --target <teardown|risk-scan|3r|all> --out work/bundle.json
 
 ### 被下游业务 Skill 语义唤醒时的默认备包与复用协议
 
-当财报拆解、排雷或 3R 分析因缺 `bundle.json` / 数据过期 / 跨 skill 缺字段而语义唤醒本生产者时，统一走一条默认指令：
-
-```bash
-uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
-  build <SYMBOL> --target all --reuse --save-db --out <工作目录>/bundle.json
-```
+- **开始全面分析某公司最新财报（人或主控默认一步到位）**：直接走 `prepare`，一条命令同时落齐 `ir-materials` 原件（年报/中报/季报、电话会、`notices_index.json` / CN 关键公告、`materials_index.json`）与 `invest-db` 标准化 `bundle.json` + `manifest.json`（默认启用当日复用）：
+  ```bash
+  uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+    prepare <SYMBOL> --target all [--out <工作目录>/bundle.json]
+  ```
+- **仅下游业务 Skill 因缺 `bundle.json` 或字段过期唤醒（轻量备包）**：走 `build --target all --reuse --save-db`：
+  ```bash
+  uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py \
+    build <SYMBOL> --target all --reuse --save-db --out <工作目录>/bundle.json
+  ```
 
 - **默认 `--target all`**：一次备齐三件套超集字段并落 `--save-db`，避免拆解完转排雷 / 3R 时重复补包。
 - **两步快检复用（与 `../invest-shared/data-bundle.md` §0 同源）**：`--reuse` 自动检查 `--out` 与 `invest-db` 中最新包是否同时满足 **① 当日新鲜（`meta.as_of == 今天`，或 `manifest.built_date == 今天` 且 `meta.as_of` 为近期交易日） ② 覆盖 `--period` ③ 目标需求单 0 ERROR**；全满足即毫秒级复用（返回 `"reused": true`），否则走 L1/增量 K 线热缓存重建；用户要求强制重拉或新财报发布时加 `--refresh`。

@@ -258,6 +258,7 @@ def test_prepare_materials_cn_end_to_end_and_zero_db_writes(
         "600519.SH",
         scope="recent",
         years=2,
+        with_bundle=False,
         ir_store=ir,
         config=cfg,
         as_of="2026-12-06",
@@ -265,6 +266,7 @@ def test_prepare_materials_cn_end_to_end_and_zero_db_writes(
 
     # build_engine must disable archive so invest-db is never touched
     assert build_engine_kwargs and build_engine_kwargs[0]["use_archive"] is False
+    assert res["bundle"]["status"] == "skipped"
     assert res["ok"] is True
     assert res["status"] == "ok"
     assert res["company_name"] == "贵州茅台"
@@ -364,14 +366,36 @@ def test_prepare_materials_hk_missing_q3_and_no_q1(
     monkeypatch.setattr("data_pipeline.prepare_materials", lambda sym, **kw: prepare_materials(sym, engine=eng, ir_store=ir, **kw))
 
     # Recent scope must never request HK Q1
-    recent_res = prepare_materials("02020", scope="recent", years=2, engine=eng, ir_store=ir, config=cfg, as_of="2026-12-06")
+    recent_res = prepare_materials(
+        "02020",
+        scope="recent",
+        years=2,
+        with_bundle=False,
+        engine=eng,
+        ir_store=ir,
+        config=cfg,
+        as_of="2026-12-06",
+    )
     assert all(p.get("quarter") != "q1" for p in recorded_filing_params)
     assert recent_res["ok"] is True
     assert recent_res["status"] == "ok"
     assert any(f["status"] == "not_available" and f["kind"] == "quarterly" for f in recent_res["filings"])
 
-    # CLI with --latest-only should exit 0 even though Q3 is not_available
-    rc = cli_main(["prepare", "02020", "--latest-only", "--ir-root", str(cfg.ir_root), "--db-root", str(cfg.db_root), "--cache-dir", str(cfg.cache_dir)])
+    # CLI with --latest-only --materials-only should exit 0 even though Q3 is not_available
+    rc = cli_main(
+        [
+            "prepare",
+            "02020",
+            "--latest-only",
+            "--materials-only",
+            "--ir-root",
+            str(cfg.ir_root),
+            "--db-root",
+            str(cfg.db_root),
+            "--cache-dir",
+            str(cfg.cache_dir),
+        ]
+    )
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
@@ -471,7 +495,16 @@ def test_prepare_materials_us_non_calendar_fy_and_concurrency_cap(tmp_path: Path
         archive=None,
     )
 
-    res = prepare_materials("AAPL", scope="recent", max_workers=6, engine=eng, ir_store=ir, config=cfg, as_of="2026-12-06")
+    res = prepare_materials(
+        "AAPL",
+        scope="recent",
+        max_workers=6,
+        with_bundle=False,
+        engine=eng,
+        ir_store=ir,
+        config=cfg,
+        as_of="2026-12-06",
+    )
     assert peak_sec <= 2
     assert res["ok"] is True
 
@@ -589,6 +622,7 @@ def test_classify_fetch_error_and_scopes_and_local_cache_reuse(tmp_path: Path) -
         "600500.SH",
         scope="latest",
         include_notices=True,
+        with_bundle=False,
         engine=eng,
         ir_store=ir,
         config=cfg,
@@ -656,8 +690,19 @@ def test_cli_prepare_multi_and_graceful_errors(
 
     common_flags = ["--ir-root", str(cfg.ir_root), "--db-root", str(cfg.db_root), "--cache-dir", str(cfg.cache_dir)]
 
-    # 1) --symbols concurrent prepare -> exit 0, zero DB files
-    rc = cli_main(["prepare", "--symbols", "sh600519,hk02020", "--latest-only", "--workers", "2", *common_flags])
+    # 1) --symbols --materials-only concurrent prepare -> exit 0, zero DB files
+    rc = cli_main(
+        [
+            "prepare",
+            "--symbols",
+            "sh600519,hk02020",
+            "--latest-only",
+            "--materials-only",
+            "--workers",
+            "2",
+            *common_flags,
+        ]
+    )
     assert rc == 0
     multi_out = json.loads(capsys.readouterr().out)
     assert multi_out["ok"] is True
@@ -693,3 +738,303 @@ def test_cli_prepare_multi_and_graceful_errors(
     assert "Traceback" not in captured_tr.out
     assert "Traceback" not in captured_tr.err
     assert json.loads(captured_tr.out)["status"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 7. All-in-one prepare (with_bundle=True) cold build, reuse, backfill & CLI
+# ---------------------------------------------------------------------------
+
+
+def _build_one_stop_engine(ir: IrMaterialsStore) -> FallbackEngine:
+    class _OneStopProvider:
+        name = "one_stop_mock"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            comp_dir = ir.company_dir(symbol)
+            comp_dir.mkdir(parents=True, exist_ok=True)
+            ir.transcript_dir(symbol).mkdir(parents=True, exist_ok=True)
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="eastmoney", data={"name": f"Name-{symbol}"})
+            if domain == "events":
+                return Envelope(
+                    domain="events",
+                    symbol=symbol,
+                    provider="cninfo",
+                    data={"notices": [{"title": "年度报告", "time": "2026-04-01"}], "risk_events": []},
+                )
+            if domain == "filings":
+                if params.get("kind") == "notice":
+                    return Envelope(
+                        domain="filings",
+                        symbol=symbol,
+                        provider="westock",
+                        data={"kind": "notice_list", "items": [{"title": "日常公告"}]},
+                    )
+                tag = f"{params.get('year') or 'latest'}_{params.get('quarter') or params.get('kind')}"
+                p = comp_dir / f"{symbol}_{tag}.txt"
+                p.write_text(f"filing {symbol} {tag}", encoding="utf-8")
+                return Envelope(domain="filings", symbol=symbol, provider="cninfo", data={"kind": "txt", "path": str(p)})
+            if domain == "transcript":
+                return Envelope(domain="transcript", symbol=symbol, provider="mock", data={"kind": "none"})
+            raise AssertionError(f"Unexpected domain: {domain}")
+
+    prov = _OneStopProvider()
+    return FallbackEngine(
+        providers={"one_stop_mock": prov},
+        domain_chains={"profile": ["one_stop_mock"], "events": ["one_stop_mock"], "filings": ["one_stop_mock"], "transcript": ["one_stop_mock"]},
+        cache=None,
+        archive=None,
+    )
+
+
+def _sample_bundle_result(canon: str, as_of: str = "2026-12-06", *, passed: bool = True) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    bundle = {
+        "schema_version": "1.0",
+        "meta": {
+            "company": f"Name-{canon}",
+            "code": canon[2:],
+            "market": "hk" if canon.startswith("hk") else ("us" if canon.startswith("us") else "cn"),
+            "currency": "CNY",
+            "quote_currency": "CNY",
+            "data_through": "2026Q3",
+            "as_of": as_of,
+        },
+        "fields": {},
+        "issues": [],
+    }
+    summary = {
+        "passed": passed,
+        "error_count": 0 if passed else 2,
+        "warning_count": 0,
+        "gap_count": 0 if passed else 2,
+        "errors": [] if passed else ["missing revenue", "missing net_profit"],
+        "by_skill": {},
+    }
+    manifest = {
+        "schema_version": "1.0",
+        "symbol": canon,
+        "period": "2026Q3",
+        "as_of": as_of,
+        "built_date": as_of,
+        "validation": summary,
+    }
+    return bundle, manifest, summary
+
+
+def test_prepare_one_stop_cold_build_and_warm_reuse_and_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from storage.invest_db import InvestDbStore
+
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    db = InvestDbStore(cfg.db_root)
+    eng = _build_one_stop_engine(ir)
+
+    build_calls: list[dict[str, Any]] = []
+
+    def fake_build_bundle(sym: str, **kw: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        build_calls.append({"sym": sym, **kw})
+        bundle, manifest, summary = _sample_bundle_result(sym, passed=True)
+        if kw.get("save_db") and kw.get("db_store") is not None:
+            bpath = kw["db_store"].save_bundle(sym, "2026Q3", bundle)
+            mpath = kw["db_store"].save_manifest(sym, "2026Q3", manifest)
+            manifest["saved_paths"] = {"bundle": str(bpath), "manifest": str(mpath)}
+        return bundle, manifest, summary
+
+    monkeypatch.setattr(mp_mod, "build_bundle", fake_build_bundle)
+    monkeypatch.setattr(
+        mp_mod,
+        "check_reusable_bundle",
+        lambda *a, **kw: (None, None, None, None, None, "not_found"),
+    )
+
+    out_file = tmp_path / "work" / "bundle.json"
+    res = prepare_materials(
+        "600519.SH",
+        scope="recent",
+        target="teardown",
+        out_path=out_file,
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+
+    assert len(build_calls) == 1
+    assert build_calls[0]["auto_fetch_transcript"] is False
+    assert build_calls[0]["auto_fetch_filings"] is False  # teardown 3y <= recent 3y
+    assert build_calls[0]["save_db"] is True
+    assert build_calls[0]["years"] == 3
+
+    assert res["ok"] is True
+    assert res["status"] == "ok"
+    assert res["bundle"]["status"] == "ok"
+    assert res["bundle"]["passed"] is True
+    assert res["bundle"]["reused"] is False
+    assert out_file.is_file()
+    assert out_file.with_name("bundle_manifest.json").is_file()
+
+    # materials_index.json contains bundle summary
+    idx_data = json.loads((ir.company_dir("sh600519") / "materials_index.json").read_text(encoding="utf-8"))
+    assert idx_data["bundle"]["status"] == "ok"
+
+    # Warm reuse: check_reusable_bundle returns today's valid DB bundle -> build_bundle NOT called
+    saved_b = Path(res["bundle"]["saved_paths"]["bundle"])
+    saved_m = Path(res["bundle"]["saved_paths"]["manifest"])
+    reused_b, reused_m, reused_s = _sample_bundle_result("sh600519", passed=True)
+    reused_m["saved_paths"] = {"bundle": str(saved_b), "manifest": str(saved_m)}
+
+    monkeypatch.setattr(
+        mp_mod,
+        "build_bundle",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("warm reuse should skip build_bundle")),
+    )
+    monkeypatch.setattr(
+        mp_mod,
+        "check_reusable_bundle",
+        lambda *a, **kw: (reused_b, reused_m, reused_s, saved_b, saved_m, "reused"),
+    )
+
+    out_copy = tmp_path / "work_reuse" / "bundle.json"
+    res_reuse = prepare_materials(
+        "600519.SH",
+        scope="recent",
+        target="teardown",
+        out_path=out_copy,
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    assert res_reuse["ok"] is True
+    assert res_reuse["bundle"]["status"] == "reused"
+    assert res_reuse["bundle"]["reused"] is True
+    assert out_copy.is_file()
+    assert out_copy.with_name("bundle_manifest.json").is_file()
+
+    # refresh=True bypasses check_reusable_bundle cleanly and rebuilds
+    monkeypatch.setattr(mp_mod, "build_bundle", fake_build_bundle)
+    monkeypatch.setattr(
+        mp_mod,
+        "check_reusable_bundle",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("refresh=True must skip reuse check")),
+    )
+    res_refresh = prepare_materials(
+        "600519.SH",
+        scope="recent",
+        target="teardown",
+        refresh=True,
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    assert res_refresh["bundle"]["status"] == "ok"
+    assert res_refresh["bundle"]["reused"] is False
+    assert res_refresh["bundle"]["rebuild_reason"] == "refresh"
+
+
+def test_prepare_one_stop_backfill_and_validation_failure_and_multi_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from storage.invest_db import InvestDbStore
+
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    db = InvestDbStore(cfg.db_root)
+    eng = _build_one_stop_engine(ir)
+
+    build_calls: list[dict[str, Any]] = []
+
+    def fake_build_all(sym: str, **kw: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        build_calls.append({"sym": sym, **kw})
+        return _sample_bundle_result(sym, passed=True)
+
+    monkeypatch.setattr(mp_mod, "build_bundle", fake_build_all)
+    monkeypatch.setattr(
+        mp_mod,
+        "check_reusable_bundle",
+        lambda *a, **kw: (None, None, None, None, None, "not_found"),
+    )
+
+    # scope="recent" (3y) + target="all" (10y) -> auto_fetch_filings=True
+    prepare_materials(
+        "600519.SH",
+        scope="recent",
+        target="all",
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    assert build_calls[-1]["auto_fetch_filings"] is True
+    assert build_calls[-1]["years"] == 10
+
+    # scope="latest" + target="all" -> auto_fetch_filings=False
+    prepare_materials(
+        "600519.SH",
+        scope="latest",
+        target="all",
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    assert build_calls[-1]["auto_fetch_filings"] is False
+    assert build_calls[-1]["years"] == 10
+
+    # Validation failure marks bundle=validation_failed, ok=False, status=partial, CLI exit=1
+    monkeypatch.setattr(
+        mp_mod,
+        "build_bundle",
+        lambda sym, **kw: _sample_bundle_result(sym, passed=False),
+    )
+    res_bad = prepare_materials(
+        "600519.SH",
+        scope="latest",
+        target="teardown",
+        engine=eng,
+        ir_store=ir,
+        db_store=db,
+        config=cfg,
+        as_of="2026-12-06",
+    )
+    assert res_bad["ok"] is False
+    assert res_bad["status"] == "partial"
+    assert res_bad["bundle"]["status"] == "validation_failed"
+    assert res_bad["bundle"]["passed"] is False
+
+    monkeypatch.setattr(mp_mod, "build_engine", lambda *a, **kw: eng)
+    common_flags = ["--ir-root", str(cfg.ir_root), "--db-root", str(cfg.db_root), "--cache-dir", str(cfg.cache_dir)]
+    rc_bad = cli_main(["prepare", "600519", "--latest-only", "--target", "teardown", *common_flags])
+    assert rc_bad == 1
+    capsys.readouterr()
+
+    # Multi-symbol one-stop CLI writes <out_dir>/<canon>_bundle.json & <canon>_manifest.json
+    monkeypatch.setattr(mp_mod, "build_bundle", fake_build_all)
+    out_dir = tmp_path / "batch_out"
+    rc_ok = cli_main(
+        [
+            "prepare",
+            "--symbols",
+            "sh600519,hk02020",
+            "--target",
+            "teardown",
+            "--latest-only",
+            "--out",
+            str(out_dir),
+            *common_flags,
+        ]
+    )
+    assert rc_ok == 0
+    multi_out = json.loads(capsys.readouterr().out)
+    assert multi_out["ok"] is True
+    for canon in ("sh600519", "hk02020"):
+        assert (out_dir / f"{canon}_bundle.json").is_file()
+        assert (out_dir / f"{canon}_manifest.json").is_file()
