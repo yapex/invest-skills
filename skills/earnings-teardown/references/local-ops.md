@@ -104,7 +104,7 @@ python3 scripts/calc_verify.py --rev ... --cost ... --np ... [--seg "..."] [费�
 
 ## 7.7 ⑤ 本期转写已留档（原 §七 7.7⑤）
 
-**本期转写已留档**：`transcripts/{代码}/{期间}_transcript.md` 存在且头三行（来源/URL/拉取日/层级）齐全；覆盖检查用 `scripts/check_transcripts.py --company {代码} --require {期间}`（退出码 1 = 缺档；转写根目录由 `--transcripts-dir` 或环境变量 `TRANSCRIPTS_DIR` / `IR_MATERIALS` 给出，本地与云端同一开关，脚本不内置默认路径）。**该条已机器化（`accept_report.py` 的 H8）：只看主稿**——文件名恰为 `{期间}_transcript.md` 或 `{期间}_transcript_L1.md` 的那份必须头部四项齐全（两者并存时 `_L1` 优先），`_src2` / `_src3` / `_summary` / `_zh` / `_ir` 一律算辅助源，**辅助源齐全不能替主稿过关**（报告引的是主稿行号）；仅有辅助源或主稿文件不存在均判 FAIL。
+**本期转写已留档**：`transcripts/{代码}/{期间}_transcript.md` 存在且头三行（来源/URL/拉取日/层级）齐全；覆盖检查用 `scripts/check_transcripts.py --company {代码} --require {期间}`（退出码 1 = 缺档；转写根目录由 `--transcripts-dir` 或环境变量 `TRANSCRIPTS_DIR` / `IR_MATERIALS` 给出，跨环境同一开关，脚本不内置默认路径）。**该条已机器化（`accept_report.py` 的 H8）：只看主稿**——文件名恰为 `{期间}_transcript.md` 或 `{期间}_transcript_L1.md` 的那份必须头部四项齐全（两者并存时 `_L1` 优先），`_src2` / `_src3` / `_summary` / `_zh` / `_ir` 一律算辅助源，**辅助源齐全不能替主稿过关**（报告引的是主稿行号）；仅有辅助源或主稿文件不存在均判 FAIL。
 
 ---
 

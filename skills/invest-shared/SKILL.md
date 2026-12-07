@@ -25,7 +25,7 @@ metadata:
 |---|---|---|
 | `standard-fields.json` | **标准字段字典，唯一一份**。82 个可从财报/行情取到的原始科目：标准名、中文名、所属表、允许来源层级、常见外部别名 | 生产者按它映射；`validate_bundle.py` 按它校验 |
 | `data-bundle.md` | **数据包契约**（人读）：结构、单位、期间、来源层级、`0.0` vs `null`、`issues` 纪律；可选顶层段 `market_series`（日 / 周 / 月行情与估值序列，日期键 + 同等 `source` 规则） | 生产者写包前必读 |
-| `cloud-manifest.txt` | **云端最小交付清单**：逐文件点名，确保三大业务 skill 在隔离云端目录跑通 `validate_market.py` 与 `lint_report.py`（不含本机适配文件） | 云端打包 / 隔离测试 |
+| `cloud-manifest.txt` | **最小可移植子集清单**（历史沿用名）：逐文件点名，确保三大业务 skill 在无本机编排的隔离目录跑通 `validate_market.py` 与 `lint_report.py` | 独立分发 / 隔离测试 |
 | `scripts/shared_locator.py` | 跨 skill 基础层定位（`INVEST_SHARED_HOME` 优先，缺省回退同级 `../invest-shared/scripts`）与独立别名加载 | 所有业务 skill 脚本 |
 | `scripts/validate_bundle.py` | 校验一个数据包：结构 / 字段名 / 口径（累计、单位）/ 来源层级 / 需求单覆盖 / 缺失是否登记 `issues`；`market_series` 的结构、日期键（合法且不晚于 `as_of`）、`freq`、`source`、需求单最小点数 | 业务 skill 开工前跑一次 |
 | `scripts/bundle_io.py` | 读写、合并数据包（只填 `null` 不覆盖有值）、取按期间排序的 `series` / 按日期排序并换算单位的 `market_series` 序列 | 业务 skill 的脚本 import 它 |
@@ -42,7 +42,7 @@ metadata:
 ## 二、怎么用（一次跑通的最短路径）
 
 1. 业务 skill 的 `data-requirements.md` 里有一段 ```json 需求单：要哪些标准字段、最少几期、要不要同比基期；需要行情序列的（排雷波动率、3R 估值分位）另声明 `market_series`：`metric` / `min_points` / 允许的 `freq`。
-2. 生产者按 `data-bundle.md` 准备 `bundle.json`，字段名**只用** `standard-fields.json` 里的标准名；取不到的写 `null` 并登记到 `issues`。环境内若已安装遵循本契约的数据生产者 skill，缺包时由其按 `data-bundle.md` §0 自动构建（优先超集包），已有包按 `data-bundle.md` §0 两步快检复用；无生产者时（云端/第三方）由调用方自备数据包。
+2. 生产者按 `data-bundle.md` 准备 `bundle.json`，字段名**只用** `standard-fields.json` 里的标准名；取不到的写 `null` 并登记到 `issues`。环境内若已安装遵循本契约的数据生产者 skill，缺包时由其按 `data-bundle.md` §0 自动构建（优先超集包），已有包按 `data-bundle.md` §0 两步快检复用；无生产者时（第三方独立使用）由调用方自备数据包。
 3. 业务 skill 开工前：`python3 scripts/validate_bundle.py bundle.json --requirements ../earnings-teardown/data-requirements.md`（路径相对本 skill 目录）。exit 0 才动手；exit 1 的每一条都是"缺什么 / 哪里口径不对"。
 4. 业务 skill 的脚本用 `bundle_io.series(bundle, "total_revenue")` 取报告期序列、`bundle_io.market_series(bundle, "close")` 取日期序列，不要自己解析 JSON。
 
@@ -64,7 +64,7 @@ metadata:
 | 纯标准库 Python（3.10+） | 任何第三方包、任何 pip/uv 依赖 |
 | 判断准则、估值口径 | 任何公司的数据、任何本机路径 |
 
-> **脚本运行环境硬约束**：所有脚本运行环境均为 **Python 3.10+**，业务脚本的依赖白名单 = 标准库 + 沙盒预装 5 库（`pandas` / `numpy` / `scipy` / `matplotlib` / `openpyxl`），**严禁 `pyyaml`（`import yaml`）与 Python 3.11+ 特性**（如 `tomllib`、`datetime.UTC`、`StrEnum`）；`invest-shared` 本身仅用纯 Python 3.10 标准库。数据交换统一使用 JSON（数据包、`market_series`、需求单、随包结构化材料），不用 YAML / CSV。
+> **脚本运行环境硬约束**：所有脚本运行环境均为 **Python 3.10+**，业务脚本的依赖白名单 = 标准库 + 轻量白名单 5 库（`pandas` / `numpy` / `scipy` / `matplotlib` / `openpyxl`），**严禁 `pyyaml`（`import yaml`）与 Python 3.11+ 特性**（如 `tomllib`、`datetime.UTC`、`StrEnum`）；`invest-shared` 本身仅用纯 Python 3.10 标准库。数据交换统一使用 JSON（数据包、`market_series`、需求单、随包结构化材料），不用 YAML / CSV。
 
 ## 五、来源对照（acorn `standard_fields.py` 131 字段 → 本表）
 

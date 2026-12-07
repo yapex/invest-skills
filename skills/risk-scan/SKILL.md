@@ -14,7 +14,7 @@ description: >
 > **定位**：排雷工具，不是选股工具；财报用来排除风险企业，只能证伪，不能证实，不给买卖建议。
 
 ### 数据来源层级（一手优先，二手可进但必标）
-- **一手 = 公司披露原件**（定期报告与临时公告）：判据数字默认取自财报原文，并标明文件名+行号（云端流式读取无行号时降级为章节定位 `section`）。
+- **一手 = 公司披露原件**（定期报告与临时公告）：判据数字默认取自财报原文，并标明文件名+行号（PDF/HTML 等无稳定行号原件降级为章节定位 `section`）。
 - **能一手自算的必须自算**：凡原文有原始科目即由计算器自算，**禁用二手已算比率**（二手比率仅作交叉对照）。
 - **二手 = 其余一切**（L2 结构化序列、电话会、新闻稿、研报）：可入报告，但每处必标【二手·来源】；管理层口径若原文无载，按二手处理。
 - **行情数据**：现价/汇率标【行情·日期】与来源，仅作估值与量级核对，禁与财报口径混算。
@@ -30,16 +30,16 @@ description: >
 | 专项与排险排优 | `references/industry-red-flags.md`、`references/financial-subsidiary-cashflow.md`、`references/strategic-decline-summary.md` | 非传统制造/消费业态补充排雷点；财务子公司四科目 OCF 还原；主动战略调整 vs 被动下滑矩阵 |
 | 三位一体细则 | `references/segments/02-solvency.md`、`references/segments/05-long-term-value.md` | 排险（Step 4.5 偿债指标与阈值）与排优（Step 7.5 100 分制四维评分）细则 |
 | 数据需求单 | `data-requirements.md`、`markets/cn/requirements.md`、`markets/hk/requirements.md`、`markets/us/requirements.md` | 通用字段契约与缺失处置总则；A 股 / 港股 / 美股三市场独立需求单 |
-| 校验与验收脚本 | `scripts/market_specs.py`、`scripts/validate_market.py`、`scripts/lint_report.py`、`scripts/check_report.py`、`scripts/check_paths.py` | 市场配置与 `INVEST_SHARED_HOME` 解析；按市场路由校验；云端/本机双模报告 lint；表达验收；文档路径巡检 |
+| 校验与验收脚本 | `scripts/market_specs.py`、`scripts/validate_market.py`、`scripts/lint_report.py`、`scripts/check_report.py`、`scripts/check_paths.py` | 市场配置与 `INVEST_SHARED_HOME` 解析；按市场路由校验；双模报告 lint（推荐 `--mode local`，兼容历史 `--mode cloud`）；表达验收；文档路径巡检 |
 | 固化计算器 | `calculators/run_bundle.py`、`calculators/calc_solvency.py`、`calculators/calc_fin_sub_ocf.py`、`calculators/calc_cash_conversion.py`、`calculators/calc_layer2.py` | 统一入口（一次出齐 7 类指标 + 预检）；偿债能力；财务子公司 OCF 还原；港股收现比自算；Layer 2 穿透 |
-| 示例与样例 | `examples/sample-bundle.json`、`examples/cloud-report-sample.md` | 合规 A 股脱敏示例数据包；符合 §6.1–§6.8 且过 `lint_report.py` 的云端交付成稿示范 |
+| 示例与样例 | `examples/sample-bundle.json`、`examples/cloud-report-sample.md` | 合规 A 股脱敏示例数据包；符合 §6.1–§6.8 且过 `lint_report.py` 的最小规范成稿示范（历史沿用名） |
 | 共享基础层 | `../invest-shared/data-bundle.md`、`../invest-shared/standard-fields.json`、`../invest-shared/attribution-protocol.md`、`../invest-shared/charting.md`、`../invest-shared/zg-evidence.md`、`../invest-shared/scripts/validate_bundle.py` | 数据包契约、标准字段字典、归因四级判卷协议、配图三规则、zg 检索契约与基础校验器 |
-| 本机编排与版本 | `references/local-orchestration.md`、`references/CHANGELOG.md` | 本机查库闸门/渲染/归档/平台分叉（第三方与云端可跳过）；版本记录 |
+| 本机编排与版本 | `references/local-orchestration.md`、`references/CHANGELOG.md` | 本机查库闸门/渲染/归档/平台分叉（第三方独立使用可跳过）；版本记录 |
 
 ## 一、核心设计与外部引用定位
 
 - **广度 × 深度**：三层信号规则全覆盖（硬伤一票否决 / 加权评分 + C1–C7 组合加分 / Layer 2 深度穿透）× 数据包标准序列 + `calculators/` 固化计算 + 原文定位。**铁律**：每条「关注/不合格」结论必附数据包字段行或原文位置，禁止无证据定性。
-- **外部引用定位（建议外部参考，非必选）**：`tutu` 66 条规则库与 `sherlock-audit` 产出物审查技能均属**建议外部参考（非必选）**；独立或云端环境无外部技能时，按 `references/rules-methodology.md` 三层判据表 + `references/segments/` + `scripts/lint_report.py` 即可完整闭环执行。
+- **外部引用定位（建议外部参考，非必选）**：`tutu` 66 条规则库与 `sherlock-audit` 产出物审查技能均属**建议外部参考（非必选）**；独立环境无外部技能时，按 `references/rules-methodology.md` 三层判据表 + `references/segments/` + `scripts/lint_report.py` 即可完整闭环执行。
 
 ## 二、触发条件与输入说明
 
@@ -98,7 +98,7 @@ python3 calculators/run_bundle.py <工作目录>/bundle.json [--json] [--fin-sub
 
 ### Step 5b — 财报原文穿透验证（异常信号必查）
 - **归因程序**：统一遵循 `../invest-shared/attribution-protocol.md`（数据/解释切开、命题清单化、四级判卷、换尺子核验）。
-- 数据缺口或异常信号触发时回原文核实；检索主通道 `zg`（契约见 `../invest-shared/zg-evidence.md`，语义问句兼查附注与管理层毛利率等叙事段）；云端流式读不到行号时用章节定位（`section`）。
+- 数据缺口或异常信号触发时回原文核实；检索主通道 `zg`（契约见 `../invest-shared/zg-evidence.md`，语义问句兼查附注与管理层毛利率等叙事段）；PDF/HTML 等无行号原件用章节定位（`section`）。
 
 ### Step 6 — 排险定性（营收/利润下滑时触发）
 - 加载 `references/strategic-decline-summary.md` 六项证据矩阵区分**主动战略调整**（≥4 项=积极信号）vs **被动市场下滑**（≥4 项=风险信号）；3:3 混合需继续核验。
@@ -111,7 +111,7 @@ python3 calculators/run_bundle.py <工作目录>/bundle.json [--json] [--fin-sub
 
 ### Step 7.6 — 交付前验收与产出物审查（硬门，不可跳过）
 ```bash
-python3 scripts/lint_report.py --md <报告.md> --mode cloud   # 云端默认（或 --mode local 本机模式）
+python3 scripts/lint_report.py --md <报告.md> --mode local   # 推荐本机/容器模式（含脚本留痕；CLI 缺省兼容历史 --mode cloud）
 python3 scripts/check_report.py <报告.md>                   # 表达规范逐条验收，非 0 不得交付
 ```
 - 顺序固定：**格式与自动 lint → 产出物审查 → 归档/交付**；`sherlock-audit` 为**建议外部参考（非必选）**，无外部技能时跑 `scripts/lint_report.py` + 人工过 A→B→C→F→D→E 即可闭环（必查「判断—证伪对照表」与归因备选排除），有缺陷修完复扫清零再交付。
@@ -120,7 +120,7 @@ python3 scripts/check_report.py <报告.md>                   # 表达规范逐�
 
 - **检查点**：⚠️ **Checkpoint 1**（数据包校验失败或本期核心字段缺失 → 暂停报缺口等决策）；✅ **Checkpoint 2**（全流程完成后展示报告，询问是否存档）。造假与排险异常属正常分析内容，不中断。
 - **执行模式**：默认串行（Step 0→7.6）；Step 2–5 相互独立，可选并行分头扫描后主代理汇总。
-- **归档与平台适配**：本机存档、HTML 渲染、知识库归档与双平台分叉见 `references/local-orchestration.md`（第三方与云端可跳过）。每次改本 skill 须跑 `python3 scripts/check_paths.py --all-docs`，`MISS=0` 才提交。
+- **归档与平台适配**：本机存档、HTML 渲染、知识库归档与双平台分叉见 `references/local-orchestration.md`（第三方独立使用可跳过）。每次改本 skill 须跑 `python3 scripts/check_paths.py --all-docs`，`MISS=0` 才提交。
 
 ---
 

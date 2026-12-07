@@ -8,14 +8,14 @@
 > 溯源锚（`source.quote` / `column` / `render_of`）需要读原文文件才能核，用独立的
 > `python3 scripts/check_sources.py bundle.json --root <材料根目录>`（见 §4「溯源锚」）；
 > 它不进 `validate_bundle`，主校验因此不依赖本机文件系统。
-> **无 Python 环境（如云端只读副本）时，按本文 §4–§5 的契约逐条人工自检；`scripts/validate_bundle.py` 只是把这些条款机械化。** 逐项算指标的口径与公式另见 `../earnings-teardown/references/rules-numeric.md`。
+> **在无法执行 Python 的只读环境时，按本文 §4–§5 的契约逐条人工自检；`scripts/validate_bundle.py` 只是把这些条款机械化。** 逐项算指标的口径与公式另见 `../earnings-teardown/references/rules-numeric.md`。
 
 ## 0. 获取与复用合规数据包（生产者中立契约）
 
 1. **语义发现与备包优先级**：
    - 当业务分析需要 `bundle.json` 而用户未直接提供现成文件时，先检查当前环境已安装的 skills 中是否存在声明「按 `invest-shared/data-bundle.md` 契约生成数据包 / 构建 `bundle.json`」的数据生产者 skill；
    - **存在** → 自动交由该生产者按目标市场需求单构建 `bundle.json` 与随包清单（默认优先构建覆盖多 skill 的全量超集包以支持跨 skill 复用）；**禁止**跳过生产者自行上网零散抓取并手拼 JSON；
-   - **不存在**（如云端沙箱或第三方隔离环境）→ 按对应业务 skill 的 `data-requirements.md` 请用户自备 `bundle.json`（或按随附财报原文走 `raw_inputs` / 云端路径）。
+   - **不存在**（如第三方独立环境）→ 按对应业务 skill 的 `data-requirements.md` 请用户自备 `bundle.json`（或按随附财报原文走 `raw_inputs` 路径）。
 2. **已有包复用与刷新两步快检**：
    - 若工作目录或本地数据包库中已存在目标标的的 `bundle.json`，同时满足以下 3 条可直接复用，否则触发生产者重建：
      1. `meta.as_of` 为当日，或该包系当日由生产者最新构建且 `meta.as_of` 为最近有效交易日（周末/节假日/盘前场景下 `meta.as_of` 保持真实最近交易日）；跨日未刷新不默认复用；
@@ -99,7 +99,7 @@
 
 ### 环境能力声明 `meta.capabilities`（可选）
 
-同一份技能要能在本机与云端两种环境下跑，先把「这台机器能做什么」写进包里，下游才知道哪些动作该降级：
+不同执行环境的能力边界不同（是否有 Python、是否联网、原件是否有行号），先把环境能力写进包里，下游才知道哪些动作该降级：
 
 ```json
 "meta": {"capabilities": {"python": true, "web": false, "line_numbers": true}}
@@ -113,7 +113,7 @@
 
 - 三个键**都可省**；值是布尔（写 `"true"` 字符串 → ERROR）。
 - 未知键（含拼错，如 `pyhton`）→ WARN：能力声明拼错会被静默丢掉，下游会当环境没这个能力。
-- 校验器只查结构，不据此改任何判定——「本机/云端该降级什么」由业务 skill 读这三个键自己决定。
+- 校验器只查结构，不据此改任何判定——「按环境能力该降级什么」由业务 skill 读这三个键自己决定。
 
 ## 3. 期间键
 
@@ -232,7 +232,7 @@ python3 scripts/check_sources.py bundle.json --root /path/to/ir-materials/<code>
 
 ### 定位粒度 `source.anchor`（可选，缺省 `line`）
 
-行号不是所有环境都拿得到：PDF 直接读、云端只读副本、HTML 原件把全文挤成几行——这些场景能给的是「哪个章节 + 原文怎么说」。两种粒度显式声明：
+行号不是所有环境都拿得到：PDF 直接读、SEC XBRL / HTML 原件把全文挤成几行——这些场景能给的是「哪个章节 + 原文怎么说」。两种粒度显式声明：
 
 ```json
 {"tier": "L1", "file": "sh600519/2026q3.txt", "line": 693,

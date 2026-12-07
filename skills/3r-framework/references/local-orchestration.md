@@ -2,7 +2,7 @@
 
 > **第三方可整体跳过本文件。** 这里是从 SKILL.md 搬出的作者本机专属编排：查库闸门与快照库、计算执行环境与内联 Python 纪律、存档 / HTML 渲染 / 发布 / 推送渠道、产出归档、平台分叉、本机判例库。**不含任何分析规则**——方法论的唯一权威版仍是 SKILL.md §〇 / §三 / 买卖区间锚点与 `references/g3-valuation.md`；数据怎么来见 `data-requirements.md`。本文件只讲「在作者机器上怎么跑」。
 > 文中「Step 2」「§四」「§六」等编号一律指 SKILL.md 的章节。词语约定：vault = 作者本机知识库；Hermes / WorkBuddy = 两个执行平台（适配规范 `../invest-shared/platform-adapters.md`）；`$INVEST_TMP` = 平台临时目录（`../invest-shared/paths.py` 按平台解析，真源 `platform.toml`）；🔀 = 平台分叉标记。
-> **路径不进代码，只进配置**：依赖位置一律由环境变量 / 配置给出，脚本与文档不写死本机绝对路径。常用两项——`INVEST_SHARED_HOME`＝invest-shared skill 目录（缺省按同级安装约定 `../invest-shared`，`scripts/_common.py` 解析）；`$INVEST_TMP`＝平台临时目录（`../invest-shared/paths.py`）。**数据材料路径**（数据包、年报 TXT `--dir` / `--verify-dir`、快照库 `--db-root`）一律由命令行传入，本地与云端只改传参；`IR_MATERIALS`＝原料归档根（`../invest-shared/paths.py`，环境变量覆盖）。本节及下文出现的 `<…根>` / 尖括号路径一律指「由本机配置给出」，不是缺失。
+> **路径不进代码，只进配置**：依赖位置一律由环境变量 / 配置给出，脚本与文档不写死本机绝对路径。常用两项——`INVEST_SHARED_HOME`＝invest-shared skill 目录（缺省按同级安装约定 `../invest-shared`，`scripts/_common.py` 解析）；`$INVEST_TMP`＝平台临时目录（`../invest-shared/paths.py`）。**数据材料路径**（数据包、年报 TXT `--dir` / `--verify-dir`、快照库 `--db-root`）一律由命令行传入，不同运行环境只改传参；`IR_MATERIALS`＝原料归档根（`../invest-shared/paths.py`，环境变量覆盖）。本节及下文出现的 `<…根>` / 尖括号路径一律指「由本机配置给出」，不是缺失。
 > 搬出：2026-12-01，v2.13.0。各节条目正文为原文逐字搬入（只改了已经不存在的东西：取数命令 → 数据包、旧仓库路径 → 现路径）；SKILL.md 对应位置留一行指针。
 
 ## 一、查库闸门与增量分诊（SKILL.md Step 2 / Step 2.5 的本机部分）

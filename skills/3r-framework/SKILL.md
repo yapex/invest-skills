@@ -13,7 +13,7 @@ description: >
 # 3R 分析框架
 
 > **路径约定**：本文件中的路径一律相对本 skill 目录（`scripts/…`、`references/…`、`templates/…`、`data-requirements.md`）。`../invest-shared/…` 是配套的基础层 skill（字段字典、数据包契约、校验器、判断准则、估值口径），**默认与本 skill 安装在同一 skills 目录下；换安装位置用 `INVEST_SHARED_HOME` 指向 invest-shared 目录即可（见 `references/local-orchestration.md`），代码不改**。
-> v2.14.0（2026-12-06）：三市场需求单与 `scripts/validate_market.py` 门禁、`scripts/run_3r_check.py` 一键核验与 `scripts/lint_report.py` 本地/云端双模验收、共用引擎下沉 `../invest-shared/` 与 Python 3.10 沙箱兼容验证。
+> v2.14.0（2026-12-06）：三市场需求单与 `scripts/validate_market.py` 门禁、`scripts/run_3r_check.py` 一键核验与 `scripts/lint_report.py` 双模验收、共用引擎下沉 `../invest-shared/` 与 Python 3.10 轻量隔离兼容验证。
 > v2.13.0（2026-12-01）：数据解耦——Step 3 改为读数据包（`validate_bundle.py` + `scripts/` 固化计算器吃 `bundle.json`），外部字段名换 `../invest-shared/standard-fields.json` 标准名，本机编排迁 `references/local-orchestration.md`，联网 / 生产者侧脚本移出；§〇 时间尺度、§三 3R 清单本体与 G3 估值方法论零改动。
 > **本 skill 的判断方法继承自 `../invest-shared/analysis-principles/SKILL.md`（来源分级、证据观、判断观、沉默观、省力观、逆向五法）。开工前必须同时加载它**，否则下面引用它的条款就是空指针。
 
@@ -398,7 +398,7 @@ L3 分发层二分：网络连接型（含 user↔user，可升不可能型）�
 
 > 归档动作（知识库双写、实体页更新、台账入账、快照库的本机位置）属作者编排，唯一权威版见 `references/local-orchestration.md` §四（第三方可跳过）。与报告内容有关的只有两条：
 - **改 skill 必审（1031 老板定）**：每次修改本 skill 的 SKILL.md / templates 之后，必须跑指针检查 `python3 scripts/check_paths.py --all-docs`（默认仅查 `SKILL.md`，加 `--all-docs` 覆盖核心文档，所有 `../invest-shared/…`、`references/…`、`templates/…`、`scripts/…` 指针逐条验存在，MISS 即非零退出），且 SKILL.md 的数据源禁词 / 本机编排词 grep 均为 0——正文只允许规则和动作，不允许预置观点；不通过不能提交
-- **报告自动验收**：定稿前跑 `python3 scripts/lint_report.py --md <报告.md> [--mode cloud|local]`（断言本体在 `scripts/report_assertions.py`，覆盖 §〇 三条量化门槛、§四 结构红线与估值留痕门；云端样例见 `examples/cloud-report-sample.md`）
+- **报告自动验收**：定稿前跑 `python3 scripts/lint_report.py --md <报告.md> --mode local`（断言本体在 `scripts/report_assertions.py`，覆盖 §〇 三条量化门槛、§四 结构红线与估值留痕门；CLI 缺省仍兼容历史 `--mode cloud`，规范样例见 `examples/cloud-report-sample.md`）
 - **定稿落快照**：`scripts/snapshot_3r.py init` → 填 report 路径 / price_model 估值参数 → `validate` → `set-final`（FAST / INCREMENT 重估走 `refresh`）——快照与报告同源演进，是下次 Step 2.5 分诊的依据；台账承诺与 SELL 触发条件的入账 / 核销在 Step 2 闸门内
 
 ---

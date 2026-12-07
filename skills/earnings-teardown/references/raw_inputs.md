@@ -91,7 +91,7 @@
 | `tier` | 必须给 | 校验行为 |
 |---|---|---|
 | `line`（缺省） | `file`（非空）、`line`（正整数）、`quote`（非空） | 三项缺任一 → 校验失败（exit 1）。`quote` 是行内片段，比对由 `check_sources` 那一层做，本入口只查结构 |
-| `section` | `section`（非空章节名）、`quote`（**≥6 字**） | **不要求 `line`**，写了也不校验（PDF 直读 / 云端无行号环境的常态）。`file` 建议给，不强制 |
+| `section` | `section`（非空章节名）、`quote`（**≥6 字**） | **不要求 `line`**，写了也不校验（PDF/HTML 直读等无稳定行号原件的常态）。`file` 建议给，不强制 |
 
 - `tier` 只认 `line` / `section`，其它值（含拼错）→ 校验失败。
 - `column` / `render_of` 可照数据包写法带上（原样透传到 `source`），本入口不校验。
