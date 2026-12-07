@@ -8,3 +8,9 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Local Docker runtime data, work output, secrets & pytest cache
+.env
+data/
+work/
+.pytest_cache/

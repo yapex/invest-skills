@@ -17,6 +17,7 @@
 ```
 invest-skills/
 ├── README.md  LICENSE(MIT)
+├── Dockerfile  docker-compose.yml  .env.example  invest-docker  docker/entrypoint.sh  ← 一键 Docker 运行包
 ├── tools/                     build_report_html.py（交付层可选工具：出图 → md2html → base64 内嵌）
 └── skills/                    五个目录默认保持兄弟关系（基础层位置可用 INVEST_SHARED_HOME 覆盖）
     ├── invest-shared/         基础层（纯标准库）
@@ -26,7 +27,7 @@ invest-skills/
     │   ├── data-bundle.md     数据包契约（人读）：fields + market_series + issues + 需求单格式 + 校验器退出码
     │   ├── scripts/           validate_bundle.py、bundle_io.py、shared_locator.py、market_base.py、path_checker.py、report_lint.py …
     │   ├── analysis-principles/  判断准则（来源等级 L1/L2/L3 的权威定义）、valuation-params.md 估值口径
-    │   ├── tests/             221 单测（含契约、底座定位、三大引擎、联合云端清单、仓内卫生）
+    │   ├── tests/             225 单测（含契约、底座定位、三大引擎、联合云端清单、Docker 打包、仓内卫生）
     │   └── paths.py, platform.toml, archiving.md, charting.md …  本机工作流适配，第三方可忽略
     ├── earnings-teardown/     财报拆解
     │   ├── SKILL.md           方法论与流程（路径相对本目录；跨 skill 写 ../invest-shared/…）
@@ -48,7 +49,7 @@ invest-skills/
     │   │                      roiic / market_position / consistency / dcf_scenario / g3_valuation / validate_market / lint_report / check_paths …
     │   ├── templates/charts/  render_charts.py、build_pe_series.py：可选离线出图（matplotlib + numpy）
     │   ├── references/        g3-valuation.md、pitfalls-full.md、local-orchestration.md …；cases/ examples/
-    │   └── tests/             158 单测（pytest）
+    │   └── tests/             159 单测（pytest）
     └── data-pipeline/         联网数据生产者（V2 Filings-First；自带 pyproject.toml 由 uv 独立管理，零 acorn 依赖）
         ├── SKILL.md  pyproject.toml  uv.lock
         ├── scripts/           data_pipeline.py（8 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
@@ -71,7 +72,31 @@ invest-skills/
 
 本仓库遵循 [Agent Skills](https://agentskills.io) 约定（`SKILL.md` + `name` / `description` frontmatter），面向具备 Python 3.10+ 脚本执行能力的通用 Agent（Claude Code、Codex、Cursor、Antigravity、Hermes 或容器/服务器环境）。
 
-### 标准安装方式
+### 方式 0（推荐零配置开箱）：Docker 一键运行
+
+宿主机只需装好 Docker（照常挂载 `skills/` 给 AI Agent 读 `SKILL.md`），Python 3.10（双隔离 venv：`core` 仅含标准库 + 白名单 5 库，`pipeline` 按 `uv.lock` 锁定）、`uv`、Node.js 22 + 预装 `westock-data-skillhub@1.0.5`、中文字体全部打包在镜像内；`./work` 与容器 `/app/work` 挂载一致，宿主机/容器相对路径零转换。
+
+```bash
+git clone https://github.com/yapex/invest-skills.git && cd invest-skills
+
+# 1) 首次运行自动构建镜像并体检（或显式 ./invest-docker build-image；国内构建可传 PIP_INDEX_URL / NPM_REGISTRY）
+./invest-docker doctor
+
+# 2) 一站式备料 + 校验 + 固化计算 + 离线出图 + 验收（命令路径与本机一致）
+./invest-docker prepare 600519.SH --target all --out work/bundle.json
+./invest-docker validate teardown work/bundle.json
+./invest-docker teardown-calc work/bundle.json
+./invest-docker risk-calc work/bundle.json
+./invest-docker 3r-calc work/bundle.json
+./invest-docker render-charts skills/3r-framework/cases/hk00700-3r-2026h1/charts.json --out work/charts
+./invest-docker lint risk-scan --md work/report.md --mode local
+./invest-docker test
+```
+
+- **可选配置**：需要海外代理（`LOCAL_PROXY`，本机 `127.0.0.1`/`localhost` 进容器自动改写为 `host.docker.internal`）、自定义 `SEC_USER_AGENT` 或同花顺 API Key 时，执行 `cp .env.example .env` 填入即可；也可用标准 Compose：`docker compose run --rm invest doctor`。
+- **只读与持久化**：`./data` 自动持久化 `ir-materials`、`invest-db` 与磁盘缓存；仓库 `./skills`、`./tools` 默认只读挂载（设 `INVEST_MOUNT_REPO=0` 可纯镜像独立运行）。
+
+### 标准本机安装方式（不走 Docker）
 
 **必须满足的目录契约**：`invest-shared`、`earnings-teardown`、`risk-scan`、`3r-framework`（及可选 `data-pipeline`）默认**保持同级兄弟关系**，业务 skill 通过 `../invest-shared/…` 引用基础层；若 `invest-shared` 必须放在其他位置，运行前设置环境变量 `INVEST_SHARED_HOME=<path/to/invest-shared>`。
 
@@ -169,12 +194,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（221 + 250 + 142 + 158 = 771）
+# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 250 + 142 + 159 = 776）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，148 passed；全仓合计 919 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，148 passed；全仓合计 924 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

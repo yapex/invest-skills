@@ -1,0 +1,95 @@
+name: Docker Image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - invest-docker
+      - docker-compose.yml
+      - skills/data-pipeline/pyproject.toml
+      - skills/data-pipeline/uv.lock
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    name: Build, Smoke Test & Publish Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        if: github.event_name != 'pull_request'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+
+      - name: Build native image for smoke tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: invest-skills:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container commands & full suite
+        run: |
+          mkdir -p data/ir-materials data/invest-db data/cache work/chart-smoke
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
+            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            invest-skills:ci doctor
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
+            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            invest-skills:ci validate teardown skills/earnings-teardown/examples/sample-bundle.json
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
+            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            invest-skills:ci render-charts skills/3r-framework/cases/hk00700-3r-2026h1/charts.json --out work/chart-smoke
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
+            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            invest-skills:ci test
+
+      - name: Build & push multi-arch image to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

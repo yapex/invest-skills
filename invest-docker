@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+read_dotenv_var() {
+  local key="$1"
+  local env_file="$REPO_ROOT/.env"
+  [ -f "$env_file" ] || return 1
+  local line val=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [ -z "$line" ] && continue
+    case "$line" in \#*) continue ;; esac
+    case "$line" in export\ *) line="${line#export }" ;; esac
+    case "$line" in
+      "${key}="*)
+        val="${line#*=}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if [[ "$val" =~ ^\"(.*)\"$ ]] || [[ "$val" =~ ^\'(.*)\'$ ]]; then
+          val="${BASH_REMATCH[1]}"
+        fi
+        printf '%s' "$val"
+        return 0
+        ;;
+    esac
+  done < "$env_file"
+  return 1
+}
+
+resolve_setting() {
+  local key="$1"
+  local default_val="$2"
+  local env_val=""
+  env_val="$(printenv "$key" 2>/dev/null || true)"
+  if [ -n "$env_val" ]; then
+    printf '%s' "$env_val"
+    return 0
+  fi
+  local file_val=""
+  if file_val="$(read_dotenv_var "$key")" && [ -n "$file_val" ]; then
+    printf '%s' "$file_val"
+    return 0
+  fi
+  printf '%s' "$default_val"
+}
+
+resolve_repo_path() {
+  local raw="$1"
+  case "$raw" in
+    /*) printf '%s' "$raw" ;;
+    *) printf '%s/%s' "$REPO_ROOT" "$raw" ;;
+  esac
+}
+
+print_help() {
+  cat <<'EOF'
+invest-docker — Turnkey Docker launcher for invest-skills
+
+Usage:
+  ./invest-docker <command> [args...]
+
+Image Management:
+  build-image [docker-build-args...]    Build local image from Dockerfile
+  rebuild [docker-build-args...]        Rebuild local image with --no-cache
+
+Data Pipeline (V2 Filings-First):
+  doctor                                Check Python, providers, invest-shared & westock
+  prepare <symbol> [opts]               Fetch IR materials + build/reuse bundle.json
+  build <symbol> [opts]                 Build/reuse bundle.json + manifest.json
+  fetch|snapshot|filings|transcript|verify-quote|research-diff [opts]
+  pipeline <subcommand> [opts]          Direct passthrough to data_pipeline.py
+
+Validation, Calculators & Charts:
+  validate <teardown|risk-scan|3r> <bundle.json> [opts]
+  teardown-calc <bundle.json> [opts]    Run earnings-teardown calc_verify.py
+  risk-calc <bundle.json> [opts]        Run risk-scan calculators/run_bundle.py
+  3r-calc <bundle.json> [opts]          Run 3r-framework run_3r_check.py
+  g3 [opts]                             Run 3r-framework g3_valuation.py
+  render-charts <charts.json> [opts]    Render PNG charts into work/ or custom outdir
+
+Acceptance & Tests:
+  lint <teardown|risk-scan|3r> --md <report.md> [opts]
+  accept --md <report.md> --out <ACCEPT.md> [opts]
+  test                                  Run all static/path/bundle checks + 920+ tests
+  core <python-args...>                 Run Python inside isolated core venv
+  shell | bash | sh                     Open interactive shell in container
+
+Environment Overrides:
+  INVEST_IMAGE       Image tag (default: invest-skills:local)
+  INVEST_PULL=1      Pull INVEST_IMAGE instead of building on first run
+  INVEST_DATA_DIR    Host data dir mapped to /data (default: ./data)
+  INVEST_WORK_DIR    Host work dir mapped to /app/work (default: ./work)
+  INVEST_MOUNT_REPO  1 = mount ./skills & ./tools read-only (default: 1); 0 = use baked image
+  LOCAL_PROXY        Host proxy URL (127.0.0.1/localhost auto-rewritten to host.docker.internal)
+EOF
+}
+
+if [ $# -eq 0 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
+  print_help
+  exit 0
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "[invest-docker] ERROR: 'docker' command not found. Install Docker Desktop, OrbStack, or Docker Engine first." >&2
+  exit 1
+fi
+if ! docker info >/dev/null 2>&1; then
+  echo "[invest-docker] ERROR: Docker daemon is not reachable. Start Docker Desktop / OrbStack / Docker Engine and retry." >&2
+  exit 1
+fi
+
+INVEST_IMAGE="$(resolve_setting INVEST_IMAGE "invest-skills:local")"
+RAW_DATA_DIR="$(resolve_setting INVEST_DATA_DIR "data")"
+RAW_WORK_DIR="$(resolve_setting INVEST_WORK_DIR "work")"
+INVEST_MOUNT_REPO="$(resolve_setting INVEST_MOUNT_REPO "1")"
+INVEST_PULL="$(resolve_setting INVEST_PULL "0")"
+
+DATA_DIR="$(resolve_repo_path "$RAW_DATA_DIR")"
+WORK_DIR="$(resolve_repo_path "$RAW_WORK_DIR")"
+
+run_docker_build() {
+  local extra_args=()
+  if [ -n "${PIP_INDEX_URL:-}" ]; then
+    extra_args+=(--build-arg "PIP_INDEX_URL=${PIP_INDEX_URL}")
+  fi
+  if [ -n "${UV_DEFAULT_INDEX:-}" ]; then
+    extra_args+=(--build-arg "UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}")
+  fi
+  if [ -n "${NPM_REGISTRY:-}" ]; then
+    extra_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
+  fi
+  docker build -t "$INVEST_IMAGE" ${extra_args[@]+"${extra_args[@]}"} ${1+"$@"} "$REPO_ROOT"
+}
+
+case "${1:-}" in
+  build-image)
+    shift
+    run_docker_build ${1+"$@"}
+    exit 0
+    ;;
+  rebuild)
+    shift
+    run_docker_build --no-cache ${1+"$@"}
+    exit 0
+    ;;
+esac
+
+if ! docker image inspect "$INVEST_IMAGE" >/dev/null 2>&1; then
+  if [ "$INVEST_PULL" = "1" ]; then
+    echo "[invest-docker] Pulling image $INVEST_IMAGE..." >&2
+    docker pull "$INVEST_IMAGE"
+  else
+    echo "[invest-docker] Building image $INVEST_IMAGE (first run)..." >&2
+    run_docker_build
+  fi
+fi
+
+mkdir -p "$DATA_DIR/ir-materials" "$DATA_DIR/invest-db" "$DATA_DIR/cache" "$WORK_DIR"
+
+docker_args=(
+  run --rm
+  --user "${INVEST_DOCKER_USER:-$(id -u):$(id -g)}"
+  --add-host=host.docker.internal:host-gateway
+)
+
+if [ -t 0 ] && [ -t 1 ]; then
+  docker_args+=(-it)
+elif [ ! -t 0 ]; then
+  docker_args+=(-i)
+fi
+
+if [ -f "$REPO_ROOT/.env" ]; then
+  docker_args+=(--env-file "$REPO_ROOT/.env")
+fi
+
+for var in LOCAL_PROXY SEC_USER_AGENT HITHINK_FINANCE_API_KEY MCP_HEXIN_IFIND_GLOBAL_STOCK_API_KEY TZ INVEST_SHARED_HOME; do
+  val="$(printenv "$var" 2>/dev/null || true)"
+  if [ -n "$val" ]; then
+    docker_args+=(-e "${var}=${val}")
+  fi
+done
+
+docker_args+=(
+  -v "$DATA_DIR:/data"
+  -v "$WORK_DIR:/app/work"
+)
+
+if [ "$INVEST_MOUNT_REPO" != "0" ]; then
+  docker_args+=(
+    -v "$REPO_ROOT/skills:/app/skills:ro"
+    -v "$REPO_ROOT/tools:/app/tools:ro"
+  )
+fi
+
+exec docker "${docker_args[@]}" "$INVEST_IMAGE" "$@"

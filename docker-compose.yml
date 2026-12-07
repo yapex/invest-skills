@@ -1,0 +1,23 @@
+services:
+  invest:
+    image: ${INVEST_IMAGE:-invest-skills:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      LOCAL_PROXY: ${LOCAL_PROXY:-}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-invest-data-pipeline research@example.com}
+      HITHINK_FINANCE_API_KEY: ${HITHINK_FINANCE_API_KEY:-}
+      MCP_HEXIN_IFIND_GLOBAL_STOCK_API_KEY: ${MCP_HEXIN_IFIND_GLOBAL_STOCK_API_KEY:-}
+    volumes:
+      - ${INVEST_DATA_DIR:-./data}:/data
+      - ${INVEST_WORK_DIR:-./work}:/app/work
+      - ./skills:/app/skills:ro
+      - ./tools:/app/tools:ro
