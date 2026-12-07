@@ -17,7 +17,8 @@
 ```
 invest-skills/
 ├── README.md  LICENSE(MIT)
-├── Dockerfile  docker-compose.yml  .env.example  invest-docker  docker/entrypoint.sh  ← 一键 Docker 运行包
+├── Dockerfile  .dockerignore  docker-compose.yml  .env.example  invest-docker  docker/entrypoint.sh  ← Docker 打包脚本与编排（按需构建，不强制本机常驻镜像）
+├── .github/workflows/         ci.yml（全量测试门禁）、docker.yml（Docker 构建冒烟与按需发布）
 ├── tools/                     build_report_html.py（交付层可选工具：出图 → md2html → base64 内嵌）
 └── skills/                    五个目录默认保持兄弟关系（基础层位置可用 INVEST_SHARED_HOME 覆盖）
     ├── invest-shared/         基础层（纯标准库）
@@ -52,7 +53,7 @@ invest-skills/
     │   └── tests/             159 单测（pytest）
     └── data-pipeline/         联网数据生产者（V2 Filings-First；自带 pyproject.toml 由 uv 独立管理，零 acorn 依赖）
         ├── SKILL.md  pyproject.toml  uv.lock
-        ├── scripts/           data_pipeline.py（8 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
+        ├── scripts/           data_pipeline.py（9 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
         ├── references/        architecture.md、providers.md、bundle-mapping.md、storage-layout.md、pitfalls.md
         ├── examples/          sample-manifest.json
         └── tests/             148 单测（uv run --project skills/data-pipeline pytest）
@@ -72,29 +73,52 @@ invest-skills/
 
 本仓库遵循 [Agent Skills](https://agentskills.io) 约定（`SKILL.md` + `name` / `description` frontmatter），面向具备 Python 3.10+ 脚本执行能力的通用 Agent（Claude Code、Codex、Cursor、Antigravity、Hermes 或容器/服务器环境）。
 
-### 方式 0（推荐零配置开箱）：Docker 一键运行
+### 方式 0（可选零配置开箱）：Docker 打包脚本与一键运行
 
-宿主机只需装好 Docker（照常挂载 `skills/` 给 AI Agent 读 `SKILL.md`），Python 3.10（双隔离 venv：`core` 仅含标准库 + 白名单 5 库，`pipeline` 按 `uv.lock` 锁定）、`uv`、Node.js 22 + 预装 `westock-data-skillhub@1.0.5`、中文字体全部打包在镜像内；`./work` 与容器 `/app/work` 挂载一致，宿主机/容器相对路径零转换。
+仓库保留完整 Docker 打包脚本与编排文件（`Dockerfile`、`.dockerignore`、`docker/entrypoint.sh`、`docker-compose.yml`、`.env.example`、`invest-docker`、`.github/workflows/docker.yml`），**不强制本机常驻镜像**——适合新机器、Linux/Windows 或服务器免配 Python 3.10、`uv`、Node 22/`westock` 与中文字体一键开跑；本机已配齐 `uv` + Node 时，直接走下方「标准本机安装方式」更轻快。
+
+- **与宿主 Agent 协作**：宿主机照常挂载 `skills/` 给 AI Agent（Claude Code、Codex、Cursor、Antigravity、Hermes）读 `SKILL.md`；需要跑脚本时在仓库根调用 `./invest-docker <子命令>`，宿主机 `./work` 与容器 `/app/work` 挂载一致，相对路径零转换。
 
 ```bash
 git clone https://github.com/yapex/invest-skills.git && cd invest-skills
 
-# 1) 首次运行自动构建镜像并体检（或显式 ./invest-docker build-image；国内构建可传 PIP_INDEX_URL / NPM_REGISTRY）
+# 1) 首次运行自动构建镜像并体检（也可显式构建/无缓存重建；国内构建可传 PIP_INDEX_URL / UV_DEFAULT_INDEX / NPM_REGISTRY）
 ./invest-docker doctor
+./invest-docker build-image
+./invest-docker rebuild
 
-# 2) 一站式备料 + 校验 + 固化计算 + 离线出图 + 验收（命令路径与本机一致）
+# 2) 全链路命令（与本机 work/ 路径完全一致）
 ./invest-docker prepare 600519.SH --target all --out work/bundle.json
-./invest-docker validate teardown work/bundle.json
+./invest-docker build 600519.SH --target all --reuse --out work/bundle.json
+./invest-docker validate <teardown|risk-scan|3r> work/bundle.json
 ./invest-docker teardown-calc work/bundle.json
 ./invest-docker risk-calc work/bundle.json
 ./invest-docker 3r-calc work/bundle.json
+./invest-docker g3 --help
 ./invest-docker render-charts skills/3r-framework/cases/hk00700-3r-2026h1/charts.json --out work/charts
-./invest-docker lint risk-scan --md work/report.md --mode local
+./invest-docker lint <teardown|risk-scan|3r> --md work/report.md --mode local
+./invest-docker accept --md work/report.md --out work/ACCEPT.md
 ./invest-docker test
+./invest-docker shell
+
+# 3) Compose / 纯镜像 / 预构建镜像 / 用完清理本地镜像
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm invest doctor
+INVEST_MOUNT_REPO=0 ./invest-docker doctor
+INVEST_PULL=1 INVEST_IMAGE=ghcr.io/yapex/invest-skills:main ./invest-docker doctor
+docker rmi invest-skills:local   # 验证或用完无需保留镜像时随时删除，仓库只留打包脚本
 ```
 
-- **可选配置**：需要海外代理（`LOCAL_PROXY`，本机 `127.0.0.1`/`localhost` 进容器自动改写为 `host.docker.internal`）、自定义 `SEC_USER_AGENT` 或同花顺 API Key 时，执行 `cp .env.example .env` 填入即可；也可用标准 Compose：`docker compose run --rm invest doctor`。
-- **只读与持久化**：`./data` 自动持久化 `ir-materials`、`invest-db` 与磁盘缓存；仓库 `./skills`、`./tools` 默认只读挂载（设 `INVEST_MOUNT_REPO=0` 可纯镜像独立运行）。
+- **可选环境变量（执行 `cp .env.example .env` 按需填写，或直接在命令行前置传入）**：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `INVEST_IMAGE` | `invest-skills:local` | 镜像标签；配合 `INVEST_PULL=1` 可直接拉取远端镜像 |
+| `INVEST_DATA_DIR` / `INVEST_WORK_DIR` | `./data` / `./work` | 宿主机映射进容器 `/data`（原件/DB/缓存持久化）与 `/app/work` 的目录 |
+| `INVEST_MOUNT_REPO` | `1` | `1` = 只读挂载 `./skills` 与 `./tools`（默认）；`0` = 纯镜像独立运行 |
+| `LOCAL_PROXY` | 空 | 海外站（SEC EDGAR / 美财政部）代理；国内站直连；`127.0.0.1`/`localhost` 进容器自动改写为 `host.docker.internal` |
+| `SEC_USER_AGENT` | `invest-data-pipeline research@example.com` | SEC EDGAR 合规 UA（建议替换为自己的联系邮箱） |
+| `HITHINK_FINANCE_API_KEY` / `MCP_HEXIN_IFIND_GLOBAL_STOCK_API_KEY` | 空 | 可选商业源密钥，留空自动降级免费 L1/L2 源 |
+| `TZ` | `Asia/Shanghai` | 自然日缓存与 `as_of` 日期边界时区 |
 
 ### 标准本机安装方式（不走 Docker）
 
@@ -133,7 +157,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 
 ## 给 AI Agent 的运行协议
 
-**一句话**：三个业务 skill 不取数。Agent 按以下固定顺序执行，禁止跳过校验或手抄算术结果：
+**一句话**：三个业务 skill 不取数。Agent 按以下固定顺序执行，禁止跳过校验或手抄算术结果（使用 Docker 封装时，第 2–5 步命令直接替换为 `./invest-docker <prepare|build|validate|teardown-calc|risk-calc|3r-calc|lint|accept>`，`work/` 路径完全一致）：
 
 1. **加载规范**：先读目标业务 skill 的 `SKILL.md` 与 `data-requirements.md`（及对应 `markets/{cn,hk,us}/requirements.md`），同时加载 [`skills/invest-shared/analysis-principles/SKILL.md`](skills/invest-shared/analysis-principles/SKILL.md)（来源等级 L1/L2/L3 与判断准则）和 [`skills/invest-shared/data-bundle.md`](skills/invest-shared/data-bundle.md)（字段标准名见 [`standard-fields.json`](skills/invest-shared/standard-fields.json)）。
 2. **备包或取包（按 `data-bundle.md` §0）**：
@@ -174,6 +198,9 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 ## 快速上手 / 验收命令
 
 ```bash
+# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 924 单测；验完可用 docker rmi invest-skills:local 清理镜像）
+./invest-docker test
+
 # 1) 校验示例包：拿各自的需求单校验各自的示例包，三个都应 "0 ERROR, 0 WARN, 0 缺口"（exit 0）
 #    故意删一个必需字段 / 删 market_series 某条 → exit 1 并报缺哪个；缺但在 issues 登记 → exit 0，缺口照打
 for s in earnings-teardown risk-scan 3r-framework; do

@@ -113,7 +113,7 @@ python3 templates/charts/build_pe_series.py <bundle.json> --merge cases/<名字>
 python3 templates/charts/render_charts.py cases/<名字>/charts.json --out <产物目录>
 ```
 
-**运行环境约束**：两个脚本只用 Python 3.10 标准库 + `matplotlib` / `numpy`（沙盒白名单内），不联网、不依赖任何外部仓库路径；`render_charts.py` 是**可选离线出图能力**——没有 matplotlib 的环境可跳过，只交 Markdown。`build_pe_series.py` 吃数据包（`../invest-shared/data-bundle.md` 的 `market_series.pe_ttm`，缺失时按 `data-requirements.md` 要求由备包方补齐）；禁写 `str | None` 这类 3.10+ 注解（作者本机 3.9 环境一导入就 `TypeError`），需要新语法时用 `Optional` 或干脆不注解。作者本机两个平台的 python 环境差异见 `references/local-orchestration.md` §二。
+**运行环境约束**：两个脚本只用 Python 3.10 标准库 + `matplotlib` / `numpy`（轻量白名单内），不联网、不依赖任何外部仓库路径；`render_charts.py` 是**可选离线出图能力**——没有 matplotlib 的环境可跳过，只交 Markdown。中文字体默认按 macOS（`PingFang SC` / `Hiragino Sans GB` / `STHeiti`）→ Linux / Docker（`Noto Sans CJK SC` / `WenQuanYi Zen Hei` / `Source Han Sans SC`）→ Windows（`Microsoft YaHei`）回退（v2.14.1 起）；Docker 环境可直接通过仓库根 `./invest-docker render-charts <charts.json> --out work/charts` 零配置出图。`build_pe_series.py` 吃数据包（`../invest-shared/data-bundle.md` 的 `market_series.pe_ttm`，缺失时按 `data-requirements.md` 要求由备包方补齐）；禁写 `str | None` 这类 3.10+ 注解（作者本机 3.9 环境一导入就 `TypeError`），需要新语法时用 `Optional` 或干脆不注解。作者本机两个平台的 python 环境差异见 `references/local-orchestration.md` §二。
 
 ## 常见坑（出图前自查）
 

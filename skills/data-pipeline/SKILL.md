@@ -42,6 +42,8 @@ description: >
 
 ## 二、CLI 速查（一律通过 `uv run --project` 执行）
 
+> **可选 Docker 零配置运行**：宿主机未装 Python / uv / Node 时，可在仓库根直接用 `./invest-docker <doctor|prepare|build|fetch|snapshot|filings|transcript|verify-quote|research-diff> ...` 调用同套 9 子命令（镜像内置独立 pipeline venv、预装 `westock-data-skillhub@1.0.5`，并自动把 `LOCAL_PROXY` 的 `127.0.0.1`/`localhost` 改写为 `host.docker.internal`）；本机已配齐 `uv` + Node 时仍推荐下方原生命令直接运行。
+
 所有命令在仓库根目录运行（可通过 `--ir-root` / `--db-root` / `--cache-dir` 或环境变量覆盖路径）：
 
 ```bash
