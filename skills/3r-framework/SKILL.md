@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 2.14.0
+version: 2.14.1
 license: MIT
 description: >
   3R 分析框架：以巴菲特 right business / people / price 穿透公司，按十年序列判卷（第零部分经营状态分栏、三树干 1.1–3.6、People 五流 + 六维、Price 四道检查），
@@ -13,6 +13,7 @@ description: >
 # 3R 分析框架
 
 > **路径约定**：本文件中的路径一律相对本 skill 目录（`scripts/…`、`references/…`、`templates/…`、`data-requirements.md`）。`../invest-shared/…` 是配套的基础层 skill（字段字典、数据包契约、校验器、判断准则、估值口径），**默认与本 skill 安装在同一 skills 目录下；换安装位置用 `INVEST_SHARED_HOME` 指向 invest-shared 目录即可（见 `references/local-orchestration.md`），代码不改**。
+> v2.14.1（2026-12-07）：`templates/charts/render_charts.py` 补充 Linux / Windows / Docker 跨平台中文字体回退（Noto Sans CJK SC / WenQuanYi Zen Hei / Source Han Sans SC / Microsoft YaHei），macOS 优先序列不变。
 > v2.14.0（2026-12-06）：三市场需求单与 `scripts/validate_market.py` 门禁、`scripts/run_3r_check.py` 一键核验与 `scripts/lint_report.py` 双模验收、共用引擎下沉 `../invest-shared/` 与 Python 3.10 轻量隔离兼容验证。
 > v2.13.0（2026-12-01）：数据解耦——Step 3 改为读数据包（`validate_bundle.py` + `scripts/` 固化计算器吃 `bundle.json`），外部字段名换 `../invest-shared/standard-fields.json` 标准名，本机编排迁 `references/local-orchestration.md`，联网 / 生产者侧脚本移出；§〇 时间尺度、§三 3R 清单本体与 G3 估值方法论零改动。
 > **本 skill 的判断方法继承自 `../invest-shared/analysis-principles/SKILL.md`（来源分级、证据观、判断观、沉默观、省力观、逆向五法）。开工前必须同时加载它**，否则下面引用它的条款就是空指针。

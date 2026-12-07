@@ -469,6 +469,37 @@ def test_render_charts_offline_smoke(tmp_path):
     assert q.returncode == 0 and (out_dir / "m.png").stat().st_size > 1000, q.stderr
 
 
+def test_render_charts_declares_cross_platform_cjk_font_fallbacks(tmp_path):
+    """render_charts.py 保留 macOS 优先字体并声明 Linux/Docker/Windows CJK 回退，且中文标题可离线渲染。"""
+    src = (CHARTS / "render_charts.py").read_text(encoding="utf-8")
+    for font_name in ("PingFang SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei", "Microsoft YaHei"):
+        assert font_name in src, f"缺少字体回退: {font_name}"
+    pytest.importorskip("matplotlib")
+    out_dir = tmp_path / "cn_png"
+    cn_spec = tmp_path / "cn.json"
+    cn_spec.write_text(
+        json.dumps(
+            {
+                "charts": [
+                    {
+                        "file": "cn_bar.png",
+                        "kind": "bar",
+                        "title": "归母净利润与自由现金流（亿元）",
+                        "x": ["2024", "2025"],
+                        "y": [120.5, 145.2],
+                        "value_fmt": "{:.1f}",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    proc = run(CHARTS / "render_charts.py", cn_spec, "--out", out_dir)
+    assert proc.returncode == 0, proc.stderr
+    assert (out_dir / "cn_bar.png").stat().st_size > 1000
+
+
 # ─────────────────────────── 校验闭环：示例包 + 反向对照 + 指针 + 禁词 ───────────────────────────
 
 def _sample():
