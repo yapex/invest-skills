@@ -505,3 +505,197 @@ def test_identity_derivation_fills_only_missing_periods() -> None:
     assert fields["minority_interest_income"]["values"]["FY2025"]["value"] == 3.0
     assert fields["minority_interest_income"]["values"]["FY2024"]["value"] == 9.9  # 真值不被覆盖
     assert any("minority_interest_income" in n for n in notes)
+
+
+# ---------------------------------------------------------------------------
+# 10. Real-world bug fixes (2026-12-06): year substring, CN Big-4 parser, SEC XBRL
+# ---------------------------------------------------------------------------
+
+
+def test_year_substring_never_matches_stock_code_prefix(tmp_path: Path) -> None:
+    """hk02020：股票代码 02020 含 '2020'，不得把 2018 年报或 2025 中报误判为 2020 期。"""
+    from builders.filing_fetcher import _pick_pdf_without_txt
+
+    txt_2018 = tmp_path / "02020_安踏体育_2018_an.txt"
+    txt_2025_ir = tmp_path / "02020_安踏体育_2025_ir.txt"
+    txt_hk_2018 = tmp_path / "hk02020_安踏体育_2018_an.txt"
+    txt_bare_2025 = tmp_path / "2025_an.txt"
+    for p in (txt_2018, txt_2025_ir, txt_hk_2018, txt_bare_2025):
+        p.write_text("綜合損益表", encoding="utf-8")
+
+    assert _pick_filing_for_period([txt_2018], "FY2020") is None
+    assert _pick_filing_for_period([txt_hk_2018], "FY2020") is None
+    assert _pick_filing_for_period([txt_2025_ir], "FY2020H1") is None
+    assert _pick_filing_for_period([txt_bare_2025], "FY2025") == txt_bare_2025
+
+    txt_2020 = tmp_path / "02020_安踏体育_2020_an.txt"
+    txt_2020.write_text("綜合損益表", encoding="utf-8")
+    assert _pick_filing_for_period([txt_2018, txt_2020], "FY2020") == txt_2020
+
+    pdf_dir = tmp_path / "pdf_only"
+    pdf_dir.mkdir()
+    pdf_2018 = pdf_dir / "02020_安踏体育_2018_an.pdf"
+    pdf_2020 = pdf_dir / "02020_安踏体育_2020_an.pdf"
+    pdf_2018.write_bytes(b"%PDF-1.4")
+    pdf_2020.write_bytes(b"%PDF-1.4")
+    assert _pick_pdf_without_txt([pdf_2018], "FY2020") is None
+    assert _pick_pdf_without_txt([pdf_2018, pdf_2020], "FY2020") == pdf_2020
+
+
+def test_cn_big4_statement_ignores_prose_and_quarterly_summary() -> None:
+    """A 股四大所「合并及公司*」报表 + 千元单位 + 中文附注号：拒绝正文 亿 口径与分季度表。"""
+    from builders.filings_fallback import PARSER_VERSION
+
+    assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 6)
+
+    midea_like = (
+        "致股东的信\n"
+        "公司 2025 年营业总收入4,585 亿元，同比增长 12%。\n"
+        "分季度主要财务指标\n"
+        "单位：千元\n"
+        "营业收入 127,838,538 123,285,176\n"
+        "审计报告及财务报表附注\n"
+        "在合并日前实现的净利润在合并利润表中单列项目反映。\n"
+        "合并及公司资产负债表\n"
+        "(除特别注明外，金额单位为人民币千元)\n"
+        "货币资金 四(1) 85,247,150 140,410,308\n"
+        "应收账款 四(5) 40,450,097 35,798,974\n"
+        "存货 四(11) 64,628,834 63,339,188\n"
+        "资产总计 608,791,766 604,351,853\n"
+        "合并及公司资产负债表(续)\n"
+        "合同负债 四(31) 46,993,060 49,254,717\n"
+        "负债合计 372,367,543 376,684,462\n"
+        "归属于母公司股东权益合计 223,221,305 216,750,057\n"
+        "股东权益合计 236,424,223 227,667,391\n"
+        "2025 年度合并及公司利润表\n"
+        "(除特别注明外，金额单位为人民币千元)\n"
+        "一、营业总收入 458,502,407 409,084,266\n"
+        "其中：营业收入 四(48),\n"
+        "十八(3) 456,451,731 407,149,600\n"
+        "减：营业成本 四(48) (335,989,528) (299,584,935)\n"
+        "税金及附加 四(50) (2,217,289) (2,119,625)\n"
+        "销售费用 四(51) (42,891,490) (38,753,649)\n"
+        "管理费用 四(52) (16,092,311) (14,505,864)\n"
+        "研发费用 四(53) (17,787,624) (16,232,771)\n"
+        "二、营业利润 52,978,773 46,393,752\n"
+        "归属于母公司股东的\n"
+        "净利润 43,945,411 38,537,237\n"
+        "2025 年度合并及公司现金流量表\n"
+        "(除特别注明外，金额单位为人民币千元)\n"
+        "经营活动产生/(使用)的现金流量净额 53,345,930 60,511,572\n"
+        "购建固定资产、无形资产和其他长期资产支付的\n"
+        "现金 (11,141,889) (7,839,636)\n"
+        "财务报表附注\n"
+        "经营活动产生的现金流量净额 9,999,999\n"
+    )
+    expected = {
+        "total_revenue": 458502.407,
+        "operating_revenue": 456451.731,
+        "operating_cost": 335989.528,
+        "sell_expense": 42891.49,
+        "admin_expense": 16092.311,
+        "rd_expense": 17787.624,
+        "operating_profit": 52978.773,
+        "parent_net_profit": 43945.411,
+        "cash_and_equivalents": 85247.15,
+        "accounts_receivable": 40450.097,
+        "contract_liab": 46993.06,
+        "total_assets": 608791.766,
+        "parent_equity": 223221.305,
+        "total_equity": 236424.223,
+        "operating_cash_flow": 53345.93,
+        "capital_expenditure": 11141.889,
+    }
+    for fname, exp in expected.items():
+        hit, err = extract_cn_field_from_text(midea_like, fname, "sz000333/000333_美的集团_2025_an.txt")
+        assert err is None and hit is not None, f"{fname} failed: {err}"
+        assert hit.value_mn == pytest.approx(exp, rel=1e-5), f"{fname}: got {hit.value_mn} != {exp}"
+
+
+def test_sec_xbrl_earliest_disclosed_at_and_us_derived_operating_profit() -> None:
+    """usNKE：比较期 filed 不得覆盖历史首发披露日；缺 OperatingIncomeLoss 时用毛利减 SG&A 推导营业利润。"""
+    from builders.bundle_builder import _derive_operating_profit
+    from providers.sec_xbrl import INCOME_SPECS, _extract_table
+
+    facts = {
+        "us-gaap": {
+            "NetIncomeLoss": {
+                "units": {
+                    "USD": [
+                        {
+                            "start": "2023-06-01",
+                            "end": "2024-05-31",
+                            "val": 5_700_000_000,
+                            "form": "10-K",
+                            "filed": "2024-07-25",
+                            "fy": 2024,
+                            "fp": "FY",
+                        },
+                        # Comparative column inside FY2026 10-K filed two years later (slight restatement)
+                        {
+                            "start": "2023-06-01",
+                            "end": "2024-05-31",
+                            "val": 5_710_000_000,
+                            "form": "10-K",
+                            "filed": "2026-07-15",
+                            "fy": 2026,
+                            "fp": "FY",
+                        },
+                    ]
+                }
+            }
+        }
+    }
+    rows, ccy = _extract_table(facts, INCOME_SPECS, "usNKE", is_instant=False)
+    assert ccy == "USD" and len(rows) == 1
+    assert rows[0]["NetIncome"] == 5_710_000_000.0  # value uses latest restated filing
+    assert rows[0]["filed"] == "2026-07-15"  # latest filing provenance preserved
+    assert rows[0]["disclosed_at"] == "2024-07-25"  # point-in-time first disclosure date
+
+    _flds, disclosures, _pes = map_financials_envelope(
+        Envelope(domain="financials", symbol="usNKE", provider="sec_xbrl", data={"income": rows}, as_of="2026-10-02", ccy="USD"),
+        market="us",
+        currency="USD",
+        fiscal_year_end="05-31",
+        as_of="2026-10-02",
+    )
+    assert disclosures["FY2024"] == "2024-07-25"
+
+    # Derived operating_profit when OperatingIncomeLoss is omitted
+    fields: dict[str, dict[str, Any]] = {
+        "gross_profit": {
+            "unit": "USD_mn",
+            "cumulative": True,
+            "values": {
+                "FY2025": {"value": 19790.0, "period_end": "2025-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+                "FY2024": {"value": 22887.0, "period_end": "2024-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+            },
+        },
+        "sga_expense": {
+            "unit": "USD_mn",
+            "cumulative": True,
+            "values": {
+                "FY2025": {"value": 16088.0, "period_end": "2025-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+                "FY2024": {"value": 16576.0, "period_end": "2024-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+            },
+        },
+        "rd_expense": {
+            "unit": "USD_mn",
+            "cumulative": True,
+            "values": {
+                "FY2024": {"value": 100.0, "period_end": "2024-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+            },
+        },
+        "operating_profit": {
+            "unit": "USD_mn",
+            "cumulative": True,
+            "values": {
+                "FY2024": {"value": 6500.0, "period_end": "2024-05-31", "source": {"tier": "L1", "provider": "sec_xbrl"}},
+            },
+        },
+    }
+    note = _derive_operating_profit(fields, "us")
+    assert note is not None
+    assert fields["operating_profit"]["values"]["FY2025"]["value"] == 3702.0
+    assert fields["operating_profit"]["values"]["FY2025"]["source"]["derived"] == "gross_profit - sga_expense"
+    assert fields["operating_profit"]["values"]["FY2024"]["value"] == 6500.0  # reported value never overwritten

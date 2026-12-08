@@ -580,7 +580,7 @@ def _allowed_source_keys(
 
 def _extract_disclosure_date(row: dict[str, Any], as_of: Optional[str]) -> Optional[str]:
     as_of_d = _parse_iso_date(as_of) if as_of else None
-    for key in ("InfoPublDate", "filed", "publish_date", "PublishDate", "disclosed_at"):
+    for key in ("disclosed_at", "InfoPublDate", "filed", "publish_date", "PublishDate"):
         d = _parse_iso_date(row.get(key))
         if d is None:
             continue

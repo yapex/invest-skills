@@ -17,8 +17,6 @@ SUPPORTED_MARKETS = ["HK"]
 
 
 def calculate(data):
-    import pandas as pd
-
     rev = data["total_revenue"].astype(float)
     ar = data["accounts_receivable"].astype(float)
     defer = data["deferred_revenue"].astype(float)

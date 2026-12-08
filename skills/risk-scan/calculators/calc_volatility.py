@@ -20,20 +20,25 @@ def calculate(data):
     Returns:
         pd.Series - 仅最新年份有值的 Series
     """
-    import pandas as pd
-    import numpy as np
+    from pathlib import Path
+    import sys
+
+    calc_dir = str(Path(__file__).resolve().parent)
+    if calc_dir not in sys.path:
+        sys.path.insert(0, calc_dir)
+    from _series_compat import isna, make_series
 
     series = data["roe"].dropna()
 
     if len(series) < 2:
-        return pd.Series(dtype=float)
+        return make_series(dtype=float)
 
     mean_val = series.mean()
-    if mean_val == 0 or pd.isna(mean_val):
-        return pd.Series(dtype=float)
+    if mean_val == 0 or isna(mean_val):
+        return make_series(dtype=float)
 
     volatility = series.std() / abs(mean_val)
 
-    result = pd.Series(dtype=float)
+    result = make_series(dtype=float)
     result[series.index[-1]] = float(volatility)
     return result

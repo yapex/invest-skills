@@ -25,6 +25,7 @@ scripts/check_paths.py
 scripts/check_report.py
 scripts/report_assertions.py
 scripts/lint_report.py
+calculators/_series_compat.py
 calculators/calc_asset_turnover.py
 calculators/calc_cagr.py
 calculators/calc_cash_conversion.py

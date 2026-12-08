@@ -211,3 +211,29 @@ def test_skill_md_slimmed_and_no_legacy_markers():
     for legacy in ("[PASS]", "[WARN]", "[FAIL]"):
         assert legacy not in text, f"SKILL.md 不应残留旧版标记 {legacy}"
 
+
+def test_run_bundle_works_without_pandas_or_numpy():
+    """裸 python3 无 pandas/numpy 时，run_bundle.py 纯标准库回退与 pandas 产出一致（exit 0）。"""
+    pd_proc = subprocess.run(
+        [sys.executable, str(RUN_BUNDLE), str(SAMPLE_BUNDLE), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert pd_proc.returncode == 0, pd_proc.stderr
+
+    # Run in subprocess that blocks pandas & numpy before importing run_bundle
+    code = (
+        "import runpy, sys; "
+        "sys.modules['pandas'] = None; sys.modules['numpy'] = None; "
+        "script = sys.argv[1]; "
+        "sys.argv = [script, sys.argv[2], '--json']; "
+        "runpy.run_path(script, run_name='__main__')"
+    )
+    std_proc = subprocess.run(
+        [sys.executable, "-c", code, str(RUN_BUNDLE), str(SAMPLE_BUNDLE)],
+        capture_output=True,
+        text=True,
+    )
+    assert std_proc.returncode == 0, f"stderr={std_proc.stderr}\nstdout={std_proc.stdout}"
+    assert json.loads(std_proc.stdout) == json.loads(pd_proc.stdout)
+

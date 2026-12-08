@@ -43,20 +43,20 @@ invest-skills/
     │   ├── calculators/       run_bundle.py 统一入口：7 类固化指标（CAGR / 周转率 / 收现比 / Layer 2 / 波动率 / 偿债 / 财务子公司 OCF，pandas + numpy）
     │   ├── scripts/           validate_market.py、lint_report.py、check_report.py、check_paths.py
     │   ├── references/        rules-methodology.md、output-format.md、segments/、local-orchestration.md …；examples/
-    │   └── tests/             142 单测（pytest）
+    │   └── tests/             143 单测（pytest）
     ├── 3r-framework/          3R 穿透与估值（含 G3）
     │   ├── SKILL.md  data-requirements.md（17 必需 / 39 可选 + market_series.close / pe_ttm；分市场见 markets/）
     │   ├── scripts/           固化计算器直接吃 bundle.json：run_3r_check.py、gold_content / pe_percentile / buyback_percentile /
     │   │                      roiic / market_position / consistency / dcf_scenario / g3_valuation / validate_market / lint_report / check_paths …
     │   ├── templates/charts/  render_charts.py、build_pe_series.py：可选离线出图（matplotlib + numpy）
     │   ├── references/        g3-valuation.md、pitfalls-full.md、local-orchestration.md …；cases/ examples/
-    │   └── tests/             159 单测（pytest）
+    │   └── tests/             161 单测（pytest）
     └── data-pipeline/         联网数据生产者（V2 Filings-First；自带 pyproject.toml 由 uv 独立管理，零 acorn 依赖）
         ├── SKILL.md  pyproject.toml  uv.lock
         ├── scripts/           data_pipeline.py（9 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
         ├── references/        architecture.md、providers.md、bundle-mapping.md、storage-layout.md、pitfalls.md
         ├── examples/          sample-manifest.json
-        └── tests/             148 单测（uv run --project skills/data-pipeline pytest）
+        └── tests/             151 单测（uv run --project skills/data-pipeline pytest）
 ```
 
 ## 运行环境与依赖白名单
@@ -198,7 +198,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 ## 快速上手 / 验收命令
 
 ```bash
-# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 924 单测；验完可用 docker rmi invest-skills:local 清理镜像）
+# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 930 单测；验完可用 docker rmi invest-skills:local 清理镜像）
 ./invest-docker test
 
 # 1) 校验示例包：拿各自的需求单校验各自的示例包，三个都应 "0 ERROR, 0 WARN, 0 缺口"（exit 0）
@@ -221,12 +221,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 250 + 142 + 159 = 776）
+# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 250 + 143 + 161 = 779）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，148 passed；全仓合计 924 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 930 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

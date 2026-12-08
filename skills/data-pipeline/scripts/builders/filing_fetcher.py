@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from builders.filings_fallback import _filing_kind, _pick_filing_for_period
+from builders.filings_fallback import _filename_matches_year, _filing_kind, _pick_filing_for_period
 from core.config import PipelineConfig, load_config
 from core.engine import FallbackEngine
 from core.symbols import canonical_symbol, market_code
@@ -72,7 +72,7 @@ def _pick_pdf_without_txt(files: Sequence[Path], period: str) -> Optional[Path]:
     suffix = m.group(2) or "FY"
     wanted_kind = {"FY": "FY", "H1": "H1", "H2": "FY", "Q1": "Q1", "Q2": "H1", "Q3": "Q3", "Q4": "FY"}[suffix]
 
-    pdfs = [p for p in files if p.suffix.lower() == ".pdf" and year in p.name]
+    pdfs = [p for p in files if p.suffix.lower() == ".pdf" and _filename_matches_year(p.name, year)]
     if not pdfs:
         return None
 

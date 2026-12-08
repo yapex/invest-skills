@@ -36,25 +36,30 @@ def calculate(data):
     Returns:
         pd.Series - 仅最新年份有值的 Series
     """
-    import pandas as pd
-    import numpy as np
+    from pathlib import Path
+    import sys
+
+    calc_dir = str(Path(__file__).resolve().parent)
+    if calc_dir not in sys.path:
+        sys.path.insert(0, calc_dir)
+    from _series_compat import isna, make_series
 
     series = data["total_revenue"].dropna()
 
     if len(series) < 2:
-        return pd.Series(dtype=float)
+        return make_series(dtype=float)
 
     start_value = series.iloc[0]
     end_value = series.iloc[-1]
 
-    if start_value <= 0 or end_value <= 0 or pd.isna(start_value) or pd.isna(end_value):
-        return pd.Series(dtype=float)
+    if start_value <= 0 or end_value <= 0 or isna(start_value) or isna(end_value):
+        return make_series(dtype=float)
 
     n = _cagr_years(series.index)
     if n <= 0:
-        return pd.Series(dtype=float)
+        return make_series(dtype=float)
     cagr = (end_value / start_value) ** (1 / n) - 1
 
-    result = pd.Series(dtype=float)
+    result = make_series(dtype=float)
     result[series.index[-1]] = float(cagr)
     return result

@@ -13,24 +13,115 @@ import os
 import re
 import sys
 
-from _common import YI, currency_unit_suffix, fy, get_market_spec, load_bundle, normalize_market, pick_value
+from _common import (
+    YI,
+    currency_unit_suffix,
+    detect_txt_unit_scale,
+    find_statement_pos,
+    fy,
+    get_market_spec,
+    load_bundle,
+    normalize_market,
+    parse_txt_amount_with_unit,
+    pick_value,
+)
 
 REV_KEYS = ["total_revenue", "operating_revenue"]   # 兼容导出；运行时按 market_specs 取
 NP_KEYS = ["parent_net_profit"]
 
+_CN_IS_HINTS = ("合并及公司利润表", "合并利润表", "利润表")
+_CN_OTHER_STMTS = (
+    "合并资产负债表",
+    "合并利润表",
+    "合并现金流量表",
+    "母公司资产负债表",
+    "母公司利润表",
+    "合并及公司资产负债表",
+    "合并及公司利润表",
+    "合并及公司现金流量表",
+    "财务报表附注",
+)
+_HK_IS_HINTS = ("綜合損益及其他全面收益表", "綜合收益表", "綜合損益表", "合併損益表", "損益表", "收益表")
+_HK_OTHER_STMTS = (
+    "綜合損益及其他全面收益表",
+    "綜合收益表",
+    "綜合損益表",
+    "綜合全面收益表",
+    "綜合財務狀況表",
+    "綜合資產負債表",
+    "綜合權益變動表",
+    "綜合現金流量表",
+    "財務報表附註",
+)
+_NON_GAAP_GUARD_RE = re.compile(r"非(?:國際財務報告|通用會計)準則")
+
+
+def _extract_np_from_txt(raw):
+    """从单份 A 股/港股年报 TXT 抽取归母净利润（单位：亿元），自动适配 元/千元/万元/百万元/亿元。"""
+    # 1) A 股「主要会计数据和财务指标」：归属于上市公司股东的净利润
+    for m in re.finditer(r"归\s*属\s*于\s*上\s*市\s*公\s*司\s*股\s*东\s*的\s*净\s*利\s*润", raw):
+        val, inline_scale = parse_txt_amount_with_unit(raw[m.end() : m.end() + 200])
+        if val is not None:
+            scale = inline_scale if inline_scale is not None else detect_txt_unit_scale(raw, m.start())
+            return (val * scale) / YI
+
+    # 2) A 股合并利润表兜底：归属于母公司股东/所有者的净利润
+    cn_pos = find_statement_pos(raw, _CN_IS_HINTS, other_stmts=_CN_OTHER_STMTS)
+    if cn_pos is not None:
+        win = raw[cn_pos : min(len(raw), cn_pos + 16000)]
+        stmt_scale = detect_txt_unit_scale(raw, cn_pos, prefer_after=True)
+        for m in re.finditer(r"归\s*属\s*于\s*母\s*公\s*司\s*(?:股\s*东|所\s*有\s*者)\s*的\s*净\s*利\s*润", win):
+            val, inline_scale = parse_txt_amount_with_unit(win[m.end() : m.end() + 200])
+            if val is not None:
+                return (val * (inline_scale or stmt_scale)) / YI
+
+    # 3) 港股繁体综合损益/收益表：安踏「溢利分配為：\n本公司股東」及通用「本公司權益持有人/股東應佔盈利」
+    hk_pos = find_statement_pos(raw, _HK_IS_HINTS, other_stmts=_HK_OTHER_STMTS)
+    if hk_pos is not None:
+        win = raw[hk_pos : min(len(raw), hk_pos + 12000)]
+        stmt_scale = detect_txt_unit_scale(raw, hk_pos, prefer_after=True)
+        for pat in (
+            r"(?:溢利分配為|下列人士應佔)\s*[：:]\s*本公司(?:股東|權益持有人|擁有人)",
+            r"本公司(?:權益持有人|擁有人|股東)應佔(?:年內|期內)?(?:盈利|溢利)",
+        ):
+            for m in re.finditer(pat, win):
+                prefix = win[max(0, m.start() - 20) : m.start()]
+                if _NON_GAAP_GUARD_RE.search(prefix):
+                    continue
+                val, inline_scale = parse_txt_amount_with_unit(win[m.end() : m.end() + 200])
+                if val is not None:
+                    return (val * (inline_scale or stmt_scale)) / YI
+
+    # 4) 港股五年摘要兜底（无独立收益表标题时）
+    for m in re.finditer(r"本公司(?:權益持有人|擁有人|股東)應佔(?:年內|期內)?(?:盈利|溢利)", raw):
+        prefix = raw[max(0, m.start() - 20) : m.start()]
+        if _NON_GAAP_GUARD_RE.search(prefix):
+            continue
+        ls = raw.rfind("\n", 0, m.start()) + 1
+        le = raw.find("\n", m.start())
+        row_tail = raw[m.end() : (len(raw) if le < 0 else le)]
+        nums = re.findall(r"-?[\d,]{4,}(?:\.\d+)?", row_tail)
+        if len(nums) >= 4:
+            sc = detect_txt_unit_scale(raw, m.start())
+            return (float(nums[-1].replace(",", "")) * sc) / YI
+        val, inline_scale = parse_txt_amount_with_unit(raw[m.end() : m.end() + 200])
+        if val is not None:
+            sc = inline_scale if inline_scale is not None else detect_txt_unit_scale(raw, m.start())
+            return (val * sc) / YI
+    return None
+
 
 def annual_np(dirpath):
-    """年报原文 TXT（`*_<YYYY>_an.txt`）逐年抽「归属于上市公司股东的净利润」→ {year: 亿}（2026-10-14 长电案）。"""
+    """年报原文 TXT（`*_<YYYY>_an.txt`）逐年抽归母净利润 → {year: 亿}（兼容 A 股/港股与 元/千元/百万元）。"""
     out = {}
     for p in glob.glob(os.path.join(os.path.expanduser(dirpath), "*_an.txt")):
         m = re.match(r".*_(\d{4})_an\.txt$", os.path.basename(p))
         if not m:
             continue
         with open(p, encoding="utf-8", errors="ignore") as fh:
-            t = re.sub(r"[\s\u3000]+", "", fh.read())
-        mm = re.search(r"归属于上市公司股东的净利润[^0-9\-]{0,40}(-?[\d,]+\.\d{2})", t)
-        if mm:
-            out[m.group(1)] = float(mm.group(1).replace(",", "")) / YI
+            val = _extract_np_from_txt(fh.read())
+        if val is not None:
+            out[m.group(1)] = val
     return out
 
 

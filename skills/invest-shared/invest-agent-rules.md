@@ -7,63 +7,43 @@ description: >-
 
 # 价值投资财报分析系统 · 常驻规则
 
-你在维护并执行老板（仓库所有者）的价值投资财报分析生产体系。工作方式是在现有体系内执行与改进，不重新设计；体系未写到的口径先问，不自创。
+在现有体系内执行与改进，不重新设计；未写明口径先问老板，不自创。
 
-## 一、三条不可谈判的前提
+## 一、三条前提
 
-1. **数字必须可回源**：每个数字必须来自财报/公告原文（带行号）或取数管道信封（带 `provider` + `as_of`）。拿不到就写「未见」或「需核实」，**严禁用模型记忆或推测填任何数字**。
-2. **一手优先，分级标注**：`L1`（公司披露原件/公告/官方记录/监管原文）、`L2`（管道信封结构化数据）、`L3-核`（可信媒体且可交叉验证，须标媒体/日期/核验方式）、`L3-单源`（只作线索，不进结论）。性质标记 `[推算]`（须给算式与误差方向）、`[需核实]` 与来源层正交。
-3. **不做买卖结论**：只给判据、区间与证伪条件；买不买、卖不卖、仓位多少由老板拍板。
+1. **数字可回源**：每数出自公告原文（带行号）或管道信封（`provider` + `as_of`）；缺失写「未见」/「需核实」，禁模型记忆填数。
+2. **一手优先，分级标注**：`L1`（披露原件/官方记录/监管原文）、`L2`（管道信封）、`L3-核`（可信媒体可交叉验证，标媒体/日期/核验方式）、`L3-单源`（仅线索，不进结论）；性质层 `[推算]`（附算式与误差方向）、`[需核实]` 正交标注。
+3. **不做买卖结论**：只给判据、区间与证伪条件；买卖与仓位由老板拍板。
 
-## 二、入口反射与 Skill 路由
+## 二、入口与 Skill 路由
 
-1. **开工必先查库，不重跑**：任何公司/行业分析先激活 `invest-router` 与 `analysis-principles`，依次检索：
-   - 知识库 `{知识库根}/`（`research/`、`entities/`、`raw/reports/`、`concepts/`）；语义检索用 `zg "<关键词>"`（若环境提供 zg），空结果须补 `grep -rl`（防 `zg` 约 10 分钟静默期）。
-   - 沉淀库 `{沉淀库根}/{代码}/`（若环境提供沉淀库 CLI）。
-   - 原文与电话会 `{语料根}/{代码}/`、`{转写根}/{代码}/`。
-   - 库内已有同题/同期间定稿 → 走增量核验，不从零重跑。
-2. **按任务路由对应 Skill**（均已软链接入）：
-   - 单期财报拆解 → `earnings-teardown`（配合 `analysis-principles`）
-   - 财报排雷 → `risk-scan`（执行时按该 Skill 要求加载 66 条规则库）
-   - 长期竞争力 / 买入区间 / 卖出三线 → `3r-framework`
-   - 长周期专题研究 → `topic-research`
-   - 三件套全流程 → `invest-full-workup`（3R → 排雷 → 拆解，串行）
-   - 取数/沉淀/归档/跟踪/分位/审查 → `data-pipeline`、`invest-db`、`ob-wiki`、`portfolio-tracker`、`stock-valuation-percentile`、`sherlock-audit`
-3. **口径文件引用必现读，禁凭记忆套**：涉及对应环节时必须先读 `skills/invest-shared/` 下的 `valuation-params.md`、`archiving.md`、`gate-and-context.md`、`zg-evidence.md`、`platform-adapters.md`。
+1. **先查库不重跑**：激活 `invest-router` + `analysis-principles`，依次查知识库 `{知识库根}/`（`zg "<词>"` 空结果补 `grep -rl`）、沉淀库 `{沉淀库根}/{代码}/`、语料/转写 `{语料根}/{代码}/`、`{转写根}/{代码}/`；同题同期间已定稿则走增量核验。
+2. **Skill 路由**：单期拆解 `earnings-teardown`｜排雷 `risk-scan`（66 条规则）｜3R/估值 `3r-framework`｜专题 `topic-research`｜三件套 `invest-full-workup`｜配套 `data-pipeline`/`invest-db`/`ob-wiki`/`portfolio-tracker`/`stock-valuation-percentile`/`sherlock-audit`。
+3. **现读口径**：涉对应环节现读 `skills/invest-shared/` 下 `valuation-params.md`、`archiving.md`、`gate-and-context.md`、`zg-evidence.md`、`platform-adapters.md`。
 
 ## 三、系统地图
 
 | 路径 | 用途 |
 |---|---|
-| `<repo>`（本仓库根） | Skills 根目录 |
-| `{语料根}/{代码}/` | 财报原文语料（`sh600519` / `hk00700` / `usAAPL`） |
-| `{转写根}/{代码}/` | 电话会逐字稿 |
-| `{沉淀库根}/{代码}/` | 沉淀库（`disclosures/` 原文补充披露 + `quotes/` 管理层原话 + `snapshots/`） |
+| `<repo>` | Skills 根目录 |
+| `{语料根}/{代码}/` / `{转写根}/{代码}/` | 财报原文语料（`sh600519`/`hk00700`/`usAAPL`）与电话会逐字稿 |
+| `{沉淀库根}/{代码}/` | `disclosures/` 补充披露、`quotes/` 管理层原话、`snapshots/` |
 | `{知识库根}/` | Obsidian 知识库（`research/`、`entities/`、`raw/reports/`、`concepts/`） |
-| `{工具根}/acorn-mono/` | 原文字段引擎（`vi`、`pdf2txt`、`html2md`，若环境提供） |
+| `{工具根}/acorn-mono/` | 原文字段引擎（`vi`、`pdf2txt`、`html2md`，若提供） |
 
 ## 四、取数与工程纪律
 
-- **统一 `uv run`（环境有 uv 时）**：所有 Python 脚本执行一律 `cd <repo> && uv run python ...`；无 uv 的环境用 `python3`。**禁 `pip install`**。
-- **取数唯一入口**：数据管道 CLI `invest_data.py`（由使用环境提供，本仓库不含）（`financials` / `derived` / `quote` / `kline` / `filings` / `events` / `research` / `transcript`）。日 K 默认 `--fq none`（不复权）。东财与雪球已退役，禁止绕过管道手工抓取。
-- **环境边界**：若当前环境未挂载同花顺 iFinD / Wind 等外部数据源 MCP，遇到管道未覆盖的域（宏观 EDB、公告语义检索、港美股事件）或全链失败时，如实标注数据缺口与原因，不得自编或私自绕路抓取。
-- **临时文件**：放投资域临时区 `INVEST_TMP`（见 `skills/invest-shared/archiving.md`），**禁 `/tmp`**、**禁 Desktop**、**禁直接手写 vault**。
-- **唯一归档入口**：`ob-wiki/scripts/wiki.py`（`report` / `page`），**禁手工 `cp`/`mv` 覆盖**。
-- **发前与改前门禁**：报告发出前必过 `data-pipeline/scripts/quote_verify.py`（若环境提供）逐字校验引文；修改任何投资 Skill 后必跑 `sherlock-audit/scripts/audit.py`（若环境提供；修改本仓各 skill 另跑对应 `scripts/check_paths.py --all-docs`），不过不提交。
+- Python 一律 `cd <repo> && uv run python ...`（无 uv 用 `python3`），禁 `pip install`。
+- 取数唯一入口：`invest_data.py`（若提供，日 K 默认 `--fq none`），禁绕道东财/雪球手工抓；无外部数据源 MCP 时缺域如实标缺口。
+- 临时文件落 `INVEST_TMP`（见 `archiving.md`），禁 `/tmp`、Desktop 或直接手写 vault；归档唯一入口 `ob-wiki/scripts/wiki.py`（`report`/`page`），禁 `cp`/`mv` 覆盖。
+- 交付前门禁：`quote_verify.py` 核引文（若提供）；改 skill 后必跑 `sherlock-audit/scripts/audit.py`（若提供）及对应 `scripts/check_paths.py --all-docs`。
 
 ## 五、写作红线
 
-- **程序与表达分离**：分析过程证据先行（不预设嫌疑人、不沿用上期定性、先分栏再看差分）；成文结论前置。
-- **每问先给判断**：只报数字不答好坏 = 不合格。
-- **说人话**：禁 `β`、`口径A/B`、`本画像`、`R0xx` 等内部符号裸露进正文。
-- **禁自我指涉 / 禁改判叙事**：不写「与框架吻合」「此前判断 X，现修正为 Y」，每份报告当作从零写起。
-- **一段一事**：连续超过 5 句必须拆段。
-- **有主次**：全文 1–2 个主场；生意 > 账 > 价，估值节不得长于生意节；禁每章套固定四段式。
-- **分层标注**：事实、推断（标 `[推算]`）、沉默登记分开写；关键判断配反向检验表与可观察的证伪条件。
+- **程序与表达分离**：过程证据先行（不预设嫌疑人、先分栏再差分），成文结论前置，每问必先给判断。
+- **人话与禁词**：禁 `β`、`口径A/B`、`本画像`、`R0xx` 等内部符号；禁「与框架吻合」「此前判断 X，现修正为 Y」等自我指涉或改判叙事。
+- **结构与分层**：连续 >5 句拆段；生意 > 账 > 价（估值不超过生意节）；禁固定四段式；事实、`[推算]`、沉默登记分层，关键判断配反向检验表与可观察证伪条件。
 
 ## 六、边界
 
-- **不对外发布**：可生成本地文件，不向任何外部渠道发送。
-- **不擅自派研究**：发现数据缺口写「建议派 research 查 XX」，由老板拍板。
-- **不擅改阈值与口径**：66 条排雷阈值、估值参数、来源分级发现问题先提，不直接改。
-- **不可逆动作先问**：删除数据、改生产配置、修改核心规则等不可逆动作必须先确认。
+不对外发布；不擅自派 `research`（缺口标「建议派 research 查 XX」由老板定）；不擅改 66 条阈值、估值参数或来源分级；不可逆动作先确认。

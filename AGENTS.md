@@ -130,7 +130,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 225 / earnings-teardown 250 / risk-scan 142 / 3r-framework 159**（4 个核心 skill 合计 **776 passed**）+ **data-pipeline 148 passed**（全仓合计 **924 passed**）。
+当前基线：**invest-shared 225 / earnings-teardown 250 / risk-scan 143 / 3r-framework 161**（4 个核心 skill 合计 **779 passed**）+ **data-pipeline 151 passed**（全仓合计 **930 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
@@ -153,7 +153,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 全仓自下而上架构回归重构 | 已完成（2026-12-05）：下沉 `shared_locator` / `path_checker` / `market_base` / `report_lint` 至 `invest-shared`；`paths.py` / `platform.toml` / `record_audit_metrics.py` 去本机硬编码；补齐 `invest-shared/cloud-manifest.txt` 与联合云端隔离闭环测试；三 skill 补齐 `check_paths.py --all-docs` 与 Python 3.10 沙箱兼容测试对称性；静态 `check_env.py` 66 文件 0 违规 + 全量 **732 passed** |
 | 语义拔插全程粘合（`invest-shared` 中性契约 + `data-pipeline --reuse`） | 已完成（2026-12-05）：三业务 skill 零改动、`invest-shared` 零生产者耦合；`data-bundle.md` §0 补齐中性发现与复用两步快检契约（单测守门）；`data-pipeline` `build` 支持 `--reuse`（`manifest.built_date` + `meta.as_of` 双轨新鲜度 + 期次 + 目标需求单四重快检）与 `--refresh`，`SKILL.md` 对齐下游唤醒词与交接协议；全仓合计 **861 passed**（沙箱 4 skill 735 + `data-pipeline` 126） |
 | 放弃 Gemini 云端运行目标 | 已调整（2026-12-07）：实测确认 Gemini 沙箱无法执行脚本，项目不再以 Gemini + Google Drive 为运行目标，统一聚焦本机/服务器/容器等具备 Python 脚本执行能力的通用 Agent 环境；保留轻量依赖白名单、Python 3.10 兼容与零本机路径硬编码作为可移植护栏；历史 `cloud-manifest.txt` / `--mode cloud` / 样例测试暂保留以维持 919 基线，后续按需另开代码清理 |
-| Docker 打包脚本与零配置运行方案 | 已完成并验证（2026-12-08）：新增 `Dockerfile`（双隔离 venv + Node 22 + 预装 `westock-data-skillhub@1.0.5` + `fonts-wqy-zenhei`）、`.dockerignore`、`docker/entrypoint.sh`（自动改写 loopback `LOCAL_PROXY`）、`docker-compose.yml`、`.env.example`、`./invest-docker`、`.github/workflows/docker.yml`、`test_docker_packaging.py` 与 `render_charts.py` 跨平台中文字体回退（`3r-framework` v2.14.1）；实测镜像构建（1.07GB）与容器内 `924 passed` / 双 venv 隔离 / CJK 出图全过；仓库仅保留打包脚本，本地验证镜像已清理不常驻 |
+| Docker 打包脚本与零配置运行方案 | 已完成并验证（2026-12-08）：新增 `Dockerfile`（双隔离 venv + Node 22 + 预装 `westock-data-skillhub@1.0.5` + `fonts-wqy-zenhei`）、`.dockerignore`、`docker/entrypoint.sh`（自动改写 loopback `LOCAL_PROXY`）、`docker-compose.yml`、`.env.example`、`./invest-docker`、`.github/workflows/docker.yml`、`test_docker_packaging.py` 与 `render_charts.py` 跨平台中文字体回退（`3r-framework` v2.14.2）；实测镜像构建（1.07GB）与容器内 `924 passed` / 双 venv 隔离 / CJK 出图全过（合入 `main` 后全量 **930 passed**）；仓库仅保留打包脚本，本地验证镜像已清理不常驻 |
 
 ## 十、常见坑
 

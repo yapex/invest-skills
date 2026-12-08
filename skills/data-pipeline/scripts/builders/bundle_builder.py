@@ -251,6 +251,110 @@ def _derive_identity_fields(fields: dict[str, dict[str, Any]]) -> list[str]:
     return derived
 
 
+def _derive_operating_profit(
+    fields: dict[str, dict[str, Any]],
+    market: str,
+) -> Optional[str]:
+    """Derive US `operating_profit` as `gross_profit - sga_expense [- rd_expense]` when OperatingIncomeLoss is omitted.
+
+    Some US issuers (e.g. Nike) omit US-GAAP OperatingIncomeLoss from the income statement and
+    report GrossProfit, SellingGeneralAndAdministrativeExpense (and optionally R&D) before
+    non-operating interest/other items. Never overwrites a reported operating_profit period.
+    """
+    if (market or "").lower() != "us":
+        return None
+    sga_entry = fields.get("sga_expense") or {}
+    sga_vals = sga_entry.get("values") or {}
+    if not sga_vals:
+        return None
+
+    gp_vals = (fields.get("gross_profit") or {}).get("values") or {}
+    rev_vals = (
+        (fields.get("total_revenue") or {}).get("values")
+        or (fields.get("operating_revenue") or {}).get("values")
+        or {}
+    )
+    cost_vals = (fields.get("operating_cost") or {}).get("values") or {}
+    rd_vals = (fields.get("rd_expense") or {}).get("values") or {}
+    existing = ((fields.get("operating_profit") or {}).get("values")) or {}
+
+    unit = (fields.get("gross_profit") or {}).get("unit") or sga_entry.get("unit")
+    made = False
+    for p, scell in sga_vals.items():
+        if existing.get(p, {}).get("value") is not None:
+            continue
+        if not isinstance(scell, dict):
+            continue
+        sval = scell.get("value")
+        pe = scell.get("period_end")
+        if not isinstance(sval, (int, float)) or isinstance(sval, bool):
+            continue
+
+        gp_val: Optional[float] = None
+        gp_src: Optional[dict[str, Any]] = None
+        gp_expr = ""
+
+        gcell = gp_vals.get(p) or {}
+        if (
+            isinstance(gcell.get("value"), (int, float))
+            and not isinstance(gcell.get("value"), bool)
+            and gcell.get("period_end") == pe
+        ):
+            gp_val = float(gcell["value"])
+            gp_src = dict(gcell.get("source") or {})
+            gp_expr = "gross_profit"
+        else:
+            rcell = rev_vals.get(p) or {}
+            ccell = cost_vals.get(p) or {}
+            if (
+                isinstance(rcell.get("value"), (int, float))
+                and not isinstance(rcell.get("value"), bool)
+                and isinstance(ccell.get("value"), (int, float))
+                and not isinstance(ccell.get("value"), bool)
+                and rcell.get("period_end") == pe
+                and ccell.get("period_end") == pe
+            ):
+                gp_val = float(rcell["value"]) - float(ccell["value"])
+                gp_src = dict(rcell.get("source") or {})
+                gp_expr = "(total_revenue - operating_cost)"
+
+        if gp_val is None or gp_src is None:
+            continue
+
+        rcell_rd = rd_vals.get(p) or {}
+        rval = rcell_rd.get("value")
+        if (
+            isinstance(rval, (int, float))
+            and not isinstance(rval, bool)
+            and rcell_rd.get("period_end") == pe
+        ):
+            op_val = round(gp_val - float(sval) - float(rval), 4)
+            formula = f"{gp_expr} - sga_expense - rd_expense"
+        else:
+            op_val = round(gp_val - float(sval), 4)
+            formula = f"{gp_expr} - sga_expense"
+
+        entry = fields.setdefault(
+            "operating_profit",
+            {"unit": unit, "cumulative": True, "values": {}},
+        )
+        src = dict(gp_src)
+        src["derived"] = formula
+        cell: dict[str, Any] = {
+            "value": op_val,
+            "period_end": pe,
+            "source": src,
+            "note": "报表未单列 OperatingIncomeLoss，由毛利减营业费用推导营业利润（不含非经营性其他收支）",
+        }
+        if op_val == 0.0:
+            cell["asserted_zero"] = True
+        entry["values"][p] = cell
+        existing = entry["values"]
+        made = True
+
+    return "operating_profit = gross_profit - sga_expense [- rd_expense]" if made else None
+
+
 def _inject_share_capital_scalar(
     fields: dict[str, dict[str, Any]],
     market: str,
@@ -1202,9 +1306,12 @@ def build_bundle(
         if fx_env is not None and fx_env.as_of and str(fx_env.as_of)[:10] > as_of:
             as_of = str(fx_env.as_of)[:10]
 
-    # 4b. Fill share capital scalar (CN), exact accounting identities, and share count proxy.
+    # 4b. Fill share capital scalar (CN), exact accounting identities, US operating profit fallback, and share count proxy.
     _inject_share_capital_scalar(fields, mkt, report_ccy)
     derived_notes = _derive_identity_fields(fields)
+    op_note = _derive_operating_profit(fields, mkt)
+    if op_note:
+        derived_notes.append(op_note)
     if derived_notes:
         fallback_notes.extend(f"恒等式派生: {note}" for note in derived_notes)
     share_proxy = _fill_share_count_proxy(fields)

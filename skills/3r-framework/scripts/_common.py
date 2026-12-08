@@ -220,3 +220,163 @@ def by_annual(rows):
         if d.endswith(suffix):
             out[d[:4]] = r
     return out
+
+
+# ─────────────────────────── 年报 TXT 原文抽取辅助（单位识别 / 报表锚定 / 数值解析） ───────────────────────────
+
+_TXT_UNIT_RE = re.compile(
+    r"(?:单位|單位)\s*(?:[：:]|为|為)\s*[^\n]{0,20}?(亿元|億元|百万元|百萬元|万元|萬元|千元|元)"
+    r"|(?:人民币|人民幣|RMB|港币|港幣|港元|HK\$|美元|US\$)\s*(百萬元|百万元|千元|萬元|万元|億元|亿元)",
+    re.IGNORECASE,
+)
+_TXT_UNIT_SCALE = {
+    "亿元": 1e8,
+    "億元": 1e8,
+    "百万元": 1e6,
+    "百萬元": 1e6,
+    "万元": 1e4,
+    "萬元": 1e4,
+    "千元": 1e3,
+    "元": 1.0,
+}
+_STMT_YEAR_RE = re.compile(r"二零[一二]\d年|20\d{2}")
+_TOC_DOT_RE = re.compile(r"[\.·…]{3,}\s*\d+$")
+_TOC_PAGE_PREFIX_RE = re.compile(r"^\d{1,4}[\s\t]+(?!年度?)")
+_CN_NOTE_REF_RE = re.compile(
+    r"^(?:[一二三四五六七八九十百]+[、.．]?[（(]\d{1,3}[）)](?:[（(][a-z0-9]{1,4}[）)])*[\s,，、;；]*)+",
+    re.IGNORECASE,
+)
+_EN_SUBNOTE_REF_RE = re.compile(r"^(?:\d{1,2}\s*(?:\([a-z]{1,3}\)|\([ivx]{1,4}\))+|附[註注]\s*\d{0,3}(?:\([a-z0-9]+\))*)[\s,，;；]*", re.I)
+_INLINE_UNIT_RE = re.compile(r"^[（(]\s*(亿元|億元|百万元|百萬元|万元|萬元|千元|元)\s*[）)][\s,，;；]*")
+_TXT_NUM_OR_DASH_RE = re.compile(
+    r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|-?\d[\d,]*(?:\.\d+)?|(?<!\S)[–—](?!\S)"
+)
+_PROSE_SUFFIX_RE = re.compile(r"^\s*[亿億万萬%％倍年月日个個家项項]")
+
+
+def _scale_of_txt_unit_match(m):
+    tok = (m.group(1) or m.group(2) or "").strip()
+    return _TXT_UNIT_SCALE.get(tok)
+
+
+def detect_txt_unit_scale(text, near_pos=None, prefer_after=False, default=1.0):
+    """识别年报 TXT 局部金额单位倍率（转为基本货币单位元）：元=1 / 千元=1e3 / 万元=1e4 / 百万元=1e6 / 亿元=1e8。"""
+    if not text:
+        return default
+    if near_pos is not None:
+        before_win = text[max(0, near_pos - 2000) : near_pos]
+        after_win = text[near_pos : min(len(text), near_pos + 500)]
+        order = (after_win, before_win) if prefer_after else (before_win, after_win)
+        for win_idx, win in enumerate(order):
+            matches = list(_TXT_UNIT_RE.finditer(win))
+            if matches:
+                # prefer_after 时表头单位常紧跟标题之后，取第一个；向上回溯时取离行最近的最后一个
+                pick_m = matches[0] if (prefer_after and win_idx == 0) else matches[-1]
+                sc = _scale_of_txt_unit_match(pick_m)
+                if sc is not None:
+                    return sc
+
+    counts = {}
+    for m in _TXT_UNIT_RE.finditer(text):
+        sc = _scale_of_txt_unit_match(m)
+        if sc is not None:
+            counts[sc] = counts.get(sc, 0) + 1
+    if counts:
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+    return default
+
+
+def _is_non_statement_heading(text, pos, hint, other_stmts=()):
+    ls = text.rfind("\n", 0, pos) + 1
+    le = text.find("\n", pos)
+    if le < 0:
+        le = len(text)
+    line = text[ls:le].strip()
+    if len(line) > 36 or any(p in line for p in ("。", "，", "；", "：", "確認", "載於", "貸入", "确认", "载于", "•", "‧", "·")):
+        return True
+    if any(tok in line for tok in ("项目附注", "項目附註", "补充资料", "補充資料")):
+        return True
+    if _TOC_DOT_RE.search(line) or _TOC_PAGE_PREFIX_RE.match(line):
+        return True
+    around = text[max(0, pos - 20) : min(len(text), pos + 180)]
+    if any(tok in around for tok in ("摘要", "概要", "目錄", "目录", "主要會計數據", "主要財務指標", "主要会计数据", "主要财务指标", "分季度")):
+        return True
+    header = text[pos : min(len(text), pos + 350)]
+    if len(set(_STMT_YEAR_RE.findall(header))) >= 4:
+        return True
+    near = text[pos : min(len(text), pos + 180)]
+    other_hits = sum(1 for tok in other_stmts if tok != hint and tok in near)
+    if other_hits >= 2:
+        return True
+    return False
+
+
+def find_statement_pos(text, hints, other_stmts=(), skip_condensed=True):
+    """在年报 TXT 中定位主财务报表起点（自动跳过目录 / 审计报告列表 / 五年摘要 / 简明报表）。"""
+    for hint in hints:
+        condensed = None
+        start = 0
+        while True:
+            pos = text.find(hint, start)
+            if pos < 0:
+                break
+            if not _is_non_statement_heading(text, pos, hint, other_stmts=other_stmts):
+                prefix = text[max(0, pos - 4) : pos]
+                if skip_condensed and ("簡明" in prefix or "简明" in prefix):
+                    if condensed is None:
+                        condensed = pos
+                else:
+                    return pos
+            start = pos + 1
+        if condensed is not None:
+            return condensed
+    return None
+
+
+def parse_txt_amount_with_unit(tail):
+    """从标签后文本解析首个报表数值及可选内联单位 -> (float_value | None, inline_scale | None)。"""
+    s = re.sub(r"[\s\u3000]+", " ", tail or "")
+    inline_scale = None
+    while s:
+        s2 = s.lstrip(" ,，、;；")
+        um = _INLINE_UNIT_RE.match(s2)
+        if um:
+            inline_scale = _TXT_UNIT_SCALE.get(um.group(1), inline_scale)
+            s2 = s2[um.end() :]
+        for pat in (_CN_NOTE_REF_RE, _EN_SUBNOTE_REF_RE):
+            pm = pat.match(s2)
+            if pm:
+                s2 = s2[pm.end() :]
+        if s2 == s:
+            break
+        s = s2
+
+    matches = list(_TXT_NUM_OR_DASH_RE.finditer(s[:160]))
+    if not matches:
+        return None, inline_scale
+
+    scan_start = 0
+    for i, m in enumerate(matches):
+        gap = s[scan_start : m.start()].strip()
+        if len(gap) > 24 or re.search(r"[\u4e00-\u9fff。，；：]", gap):
+            return None, inline_scale
+        if _PROSE_SUFFIX_RE.match(s[m.end() : m.end() + 8]):
+            return None, inline_scale
+        tok = m.group(0).strip()
+        if tok in ("–", "—"):
+            return None, inline_scale
+        # 跳过纯 1-2 位附注编号（后面紧跟带千分位/小数/括号/负号/破折号的数字）
+        if i < len(matches) - 1 and tok.isdigit() and len(tok) <= 2:
+            nxt = matches[i + 1].group(0).strip()
+            if "," in nxt or "." in nxt or nxt.startswith(("(", "-", "–", "—")):
+                scan_start = m.end()
+                continue
+        neg = tok.startswith("(") and tok.endswith(")")
+        cleaned = tok[1:-1].strip() if neg else tok
+        cleaned = cleaned.replace(",", "")
+        try:
+            val = float(cleaned)
+        except ValueError:
+            return None, inline_scale
+        return (-val if neg else val), inline_scale
+    return None, inline_scale
