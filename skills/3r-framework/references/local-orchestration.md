@@ -2,7 +2,7 @@
 
 > 本文件专供**本机环境**使用；独立环境可忽略本文件，按 `data-requirements.md` 与 `../invest-shared/platform-adapters.md` 运行。注意：**文档与脚本不得硬编码具体个人宿主路径**，一律通过参数或环境变量注入。
 
-## §1 查库与分诊（Step 2 / Step 2.5）
+## §1 查库与分诊（Step 1 / `adapters/triage-refresh.md`）
 
 1. **查旧档与台账**：在进入 Step 3 前，先检索本机知识库实体页（如 `entities/<公司>.md`）与快照库（`--db-root <snapshots_dir>` 下的 `snapshot_3r.json`）以及最近季报拆解/排雷记录，检查是否已有历史定级与未核销承诺台账。
 2. **分诊调用**：

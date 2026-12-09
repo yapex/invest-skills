@@ -1,13 +1,14 @@
 ---
-name: g3-valuation
-description: G3 三分式估值（格林沃尔德 MAX(AV,EPV)+NFA+GV）。默认随 3R Right Price 双跑，也可独立按需调用；重资本/常规标的谁低以谁为准，轻资产提价盲区仅正文提底座、明细进附录。
+name: heavy-asset-g3
+description: G3 三分式估值插件（格林沃尔德 MAX(AV,EPV)+NFA+GV）。当标的属重资产/强周期/公用事业/烟蒂股时触发调用；轻资产提价型/缩表返还型主线仅跑 DCF + Reverse DCF，不强制 G3。
 ---
 
-# G3 三分式估值（`scripts/g3_valuation.py`）
+# G3 三分式估值插件（`scripts/g3_valuation.py`）
 
-## 1. 定位与公式真源
+## 1. 触发条件与定位
 
-默认随 3R Right Price 双跑（`dcf_scenario.py --g3` 按「谁低以谁为准」裁决；轻资产提价型/缩表型若 G3 < 中性 DCF × 80%，正文写一句「G3 极端防守底座 = X（轻资产盲区）」，明细进附录）。独立调用时产出保守价值锚，不替代 3R 判卷。
+- **触发条件（满足其一即调用）**：① 重资产制造 / 资源周期 / 公用事业（固定资产+在建占比高、再投资强度大）；② 烟蒂股/清算资产估值（配合 `adapters/cigar-butt.md`）；③ DCF 对高资本消耗企业存在明显盲区时作为下限底座。
+- **不默认触发**：轻资产高提价品牌、高回购缩表消费/科技平台，主线走 `dcf_scenario.py` + `implied_growth_revalue.py`；若仍加跑 G3 且 `G3 < 中性 DCF × 80%`，维持 DCF 区间，正文仅附一句「G3 极端防守底座 = X（轻资产盲区）」，明细入附录。独立调用时产出保守价值锚，不替代 3R 判卷。
 
 ```
 V   = MAX(AV, EPV) + NFA + GV

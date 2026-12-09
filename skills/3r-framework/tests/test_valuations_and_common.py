@@ -579,8 +579,9 @@ def test_check_paths_current_skill_md_has_zero_missing():
     proc = subprocess.run([sys.executable, str(SCRIPTS / "check_paths.py")], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "SUMMARY: OK=" in proc.stdout and "MISS=0" in proc.stdout
-    for must in ("data-requirements.md", "references/local-orchestration.md", "references/g3-valuation.md",
-                 "scripts/check_paths.py", "templates/charts/render_charts.py", "../invest-shared/scripts/validate_bundle.py"):
+    for must in ("data-requirements.md", "references/local-orchestration.md", "adapters/heavy-asset-g3.md",
+                 "scripts/pricing_power.py", "scripts/check_paths.py", "templates/charts/render_charts.py",
+                 "../invest-shared/scripts/validate_bundle.py"):
         assert f"OK  {must}" in proc.stdout, must
 
 
@@ -614,7 +615,7 @@ def test_skill_md_frontmatter_normalized():
     cl_match = re.search(r"^- \*\*v(\d+\.\d+\.\d+)\*\*", changelog, re.M)
     assert cl_match and cl_match.group(1) == ver
     assert len(re.search(r"description: >\n(.*?)\n---", text, re.S).group(1)) <= 1024
-    for must in ("## 〇、时间尺度", "## 三、3R 清单本体", "### 买卖区间锚点", "references/local-orchestration.md", "data-requirements.md"):
+    for must in ("## 三、3R 十项核心清单", "## 四、行业与场景触发插件", "B3", "references/local-orchestration.md", "data-requirements.md"):
         assert must in text, must
 
 
@@ -648,6 +649,7 @@ def test_no_hardcoded_home_paths_in_docs_or_scripts():
     历史记录（references/CHANGELOG.md）不在扫描面内；tests/ 自带的反例字符串也不在。
     """
     targets = [SKILL_DIR / "SKILL.md", SKILL_DIR / "data-requirements.md", SKILL_DIR / "cloud-manifest.txt"]
+    targets += sorted((SKILL_DIR / "adapters").glob("*.md"))
     targets += sorted((SKILL_DIR / "references").glob("*.md"))
     targets += sorted((SKILL_DIR / "markets").rglob("*.md"))
     targets += sorted(SCRIPTS.glob("*.py")) + sorted(CHARTS.glob("*.py"))

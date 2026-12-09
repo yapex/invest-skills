@@ -17,19 +17,21 @@ ALL_DOCS = (
     "markets/cn/requirements.md",
     "markets/hk/requirements.md",
     "markets/us/requirements.md",
-    "references/g3-valuation.md",
-    "references/layout-spec.md",
-    "references/buy-zones.md",
-    "references/buffett-28-questions.md",
+    "adapters/heavy-asset-g3.md",
+    "adapters/bidding-2g2b.md",
+    "adapters/regulated-utility.md",
+    "adapters/cigar-butt.md",
+    "adapters/quick-screen.md",
+    "adapters/triage-refresh.md",
     "references/pricing-power-crisis-test.md",
     "references/competitive-history-research.md",
     "references/strategy-drift-research.md",
-    "references/bidding-3r.md",
-    "references/regulated-utility-3r.md",
-    "references/right-business-quick-screen.md",
+    "references/report-narrative.md",
+    "references/pitfalls-full.md",
+    "references/local-orchestration.md",
+    "references/hk-market-field-map.md",
     "references/us-market-field-map.md",
     "references/japan-market-data.md",
-    "references/a-share-case-fenzhong.md",
     "templates/charts/README.md",
 )
 
@@ -47,8 +49,11 @@ def _load_market_specs():
     return mod
 
 
+import re
 _PC = _load_market_specs().load_shared_module("path_checker.py", "invest_shared_path_checker")
-PATH_RE = _PC.DEFAULT_PATH_RE
+PATH_RE = re.compile(
+    _PC.DEFAULT_PATH_RE.pattern.replace("references|", "references|adapters|")
+)
 ALLOWED_MISSING = []
 
 

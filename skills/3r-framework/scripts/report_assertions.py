@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""3R 报告断言共用层：T1–T3 + S1–S5 + V1 的唯一判据实现（纯标准库，Python 3.10+ 兼容）。
+"""3R 报告断言共用层：T2–T3 + S1–S5 + V1 + Q1–Q3 的唯一判据实现（纯标准库，Python 3.10+ 兼容）。
 
-本模块供 `lint_report.py`（跨环境 / 本机 CLI）与测试直接调用。
-判据全部源自 `skills/3r-framework/SKILL.md` 明文规则（§〇 时间尺度三条量化门槛、
-§三 3R 清单本体、§四 输出格式），不新增口径、不放宽原阈值。
+本模块供 `lint_report.py` 与测试直接调用。
+判据源自 `skills/3r-framework/SKILL.md` v3.0 规则（时间尺度、十项核心骨架、
+提价权实质门 Q1、People 资本配置实绩门 Q2、证伪闭环门 Q3 与报告结构/估值留痕）。
 
 对外契约：
     check(md_text, mode="cloud") -> [(code, status, desc), ...]
-    - mode: "cloud"（云端无 Python 路由，V1 走正证据制且禁 *.py）
-            或 "local"（本机路由，V1 认脚本输出留痕或手算台账）
+    - mode: "cloud"（无脚本路由，V1 走正证据制且禁 *.py）
+            或 "local"（本地路由，V1 认脚本输出留痕或手算台账）
     - status: "PASS" | "FAIL" | "SKIP" | "WARN"
 """
 import importlib.util
@@ -36,27 +36,20 @@ HEADING_RE = _RL.HEADING_RE
 HEADING_2_4_RE = re.compile(r"^#{2,4}\s+(.*)$")
 SEP_ROW_RE = _RL.SEP_ROW_RE
 
-# ---- T1：当期变化 / 第零部分 ----
-T1_TITLE_RE = re.compile(r"第零部分|经营状态分栏|当期变化")
-T1_MAX_RATIO = 0.05
-
-# ---- T2：单季标签财务数字占比 ----
+# ---- T2：单季标签财务数字占比（WARN 提醒，不阻断） ----
 T2_MAX_RATIO = 0.15
 QUARTER_LABEL_RE = re.compile(r"本季|单季|(?<![A-Za-z])Q[1-4](?![0-9])", re.IGNORECASE)
-# 财务数字：带显式量纲/单位的数字（排除孤立年份与章节编号）
 FIN_NUM_UNIT_RE = re.compile(
     r"(?<![A-Za-z0-9.])"
     r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?"
     r"\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|PE|PB|PS|EV)"
     r"(?![A-Za-z0-9])"
 )
-# 表格单元格里的纯小数/数值（排除 4 位年份和序号）
 FIN_TABLE_NUM_RE = re.compile(r"^[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?$")
 YEAR_ONLY_RE = re.compile(r"^(?:199\d|20[0-3]\d)$")
 
 # ---- T3：十年序列期数 ----
 T3_MIN_YEARS = 5
-# 匹配独立 4 位年度（支持 2016年 / 2016FY / 2016），排除 YYYY-MM-DD 日期中的年份
 YEAR_TOKEN_RE = re.compile(r"(?<!\d)(199\d|20[0-3]\d)(?!\d|-\d{2}-\d{2}|/\d{2}/\d{2})")
 
 # ---- S1：无投资建议结论词（豁免卖出三线制度术语与规则声明）----
@@ -81,40 +74,38 @@ S5_BLACKLIST_RE = re.compile(r"公司概况|核心竞争力")
 V1_TITLE_RE = re.compile(r"附录.*(?:估值|复核|留痕)|估值计算与复核留痕")
 PYSCRIPT_RE = _RL.PYSCRIPT_RE
 V1_LEDGER_MARKER_RE = re.compile(
-    r"手算台账|valuation-params\.md|g3-valuation\.md|[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"
+    r"手算台账|valuation-params\.md|heavy-asset-g3\.md|g3-valuation\.md|[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"
 )
 V1_FORMULA_RE = re.compile(r"\d+(?:\.\d+)?\s*[×÷*/+\-−=]\s*\d+")
 V1_LOCAL_SCRIPT_RE = re.compile(
-    r"dcf_scenario\.py|g3_valuation\.py|[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.py\b"
+    r"dcf_scenario\.py|g3_valuation\.py|implied_growth_revalue\.py|pricing_power\.py|[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.py\b"
 )
 
+# ---- Q1：提价权实质门 ----
+Q1_TOPIC_RE = re.compile(r"提价权|定价权")
+Q1_VERDICT_RE = re.compile(r"(?:[ABC]\s*级|✅✅|行业豁免|管制核价|不适用)")
+Q1_EVIDENCE_KW_RE = re.compile(r"毛利率|毛销差|SG&A|ASP|吨价|客单价|单价|净息差|费率")
+Q1_NUM_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:%|pp|个百分点|元|港元|美元|CNY|HKD|USD|倍|次)")
+
+# ---- Q2：Right People 资本配置实绩门 ----
+Q2_TITLE_RE = re.compile(r"Right\s*People", re.I)
+Q2_CAP_ALLOC_RE = re.compile(r"分红|派息|回购|留存|CapEx|资本开支|SBC|增发")
+Q2_MIN_NUMBERS = 2
+
+# ---- Q3：证伪闭环门 ----
+Q3_SECTION_RE = re.compile(r"证伪|边界")
+Q3_ID_RE = re.compile(r"(?<![A-Za-z0-9])H[1-5](?![0-9])")
+Q3_THRESHOLD_RE = re.compile(
+    r"(?:[<≤>≥]|低于|高于|下破|跌破|大于|小于|超过|下滑超?|下降超?|回撤超?)\s*\d+(?:\.\d+)?"
+    r"(?:\s*(?:%|pp|个百分点|亿元|亿|元|港元|美元|CNY|HKD|USD|倍|x|X))?"
+    r"|\d+(?:\.\d+)?\s*(?:%|pp|个百分点|亿元|亿|元|港元|美元|CNY|HKD|USD|倍|x|X)"
+)
+Q3_TIME_RE = re.compile(
+    r"(?:20\d{2}|FY\s*\d{2,4})(?:H[12]|Q[1-4])?"
+    r"|年报|季报|半年报|年度|季度|半年|股东会|(?<![A-Za-z])Q[1-4](?![0-9])"
+)
 
 _find_section = _RL.find_heading_section
-
-
-def check_t1(lines, add):
-    """T1：第零部分 / 当期变化节非空行数 ÷ 全文非空行数 ≤ 5%。"""
-    total_nonempty = sum(1 for l in lines if l.strip())
-    if total_nonempty == 0:
-        add("FAIL", "T1", "报告正文为空，缺少第零部分经营状态分栏")
-        return
-
-    si, sj = _find_section(lines, T1_TITLE_RE)
-    if si == -1:
-        add("FAIL", "T1", "缺少第零部分（经营状态分栏 / 当期变化节）")
-        return
-
-    body_nonempty = sum(1 for l in lines[si + 1:sj] if l.strip())
-    if body_nonempty == 0:
-        add("FAIL", "T1", "第零部分（经营状态分栏 / 当期变化节）内容为空")
-        return
-
-    sec_nonempty = sum(1 for l in lines[si:sj] if l.strip())
-    ratio = sec_nonempty / total_nonempty
-    if ratio <= T1_MAX_RATIO:
-        add("PASS", "T1", f"当期变化节占全文 {sec_nonempty}/{total_nonempty} 非空行（{ratio:.1%} ≤ 5%）")
-    else:
-        add("FAIL", "T1", f"当期变化节占全文 {sec_nonempty}/{total_nonempty} 非空行（{ratio:.1%} > 5%）")
 
 
 def _extract_line_fin_numbers(line):
@@ -151,7 +142,7 @@ def _extract_line_fin_numbers(line):
 
 
 def check_t2(lines, add):
-    """T2：带「本季/单季/Q1-Q4」邻近标签的财务数字 ÷ 全文财务数字总数 ≤ 15%。"""
+    """T2：带「本季/单季/Q1-Q4」邻近标签的财务数字 ÷ 全文财务数字总数 ≤ 15%（超标只作 WARN 提醒）。"""
     total = 0
     quarterly = 0
     for line in lines:
@@ -161,35 +152,75 @@ def check_t2(lines, add):
                 quarterly += 1
 
     if total == 0:
-        add("FAIL", "T2", "全文未检出定量财务数字，无法核验单季标签数字占比")
+        add("WARN", "T2", "全文未检出定量财务数字，跳过单季标签数字占比检验")
         return
 
     ratio = quarterly / total
     if ratio <= T2_MAX_RATIO:
         add("PASS", "T2", f"单季标签财务数字 {quarterly}/{total}（{ratio:.1%} ≤ 15%）")
     else:
-        add("FAIL", "T2", f"单季标签财务数字 {quarterly}/{total}（{ratio:.1%} > 15%）")
+        add("WARN", "T2", f"单季标签财务数字 {quarterly}/{total}（{ratio:.1%} > 15%，提醒控制季报噪声占比）")
+
+
+def _excluded_line_indices(lines, *title_res):
+    """收集匹配任一章节标题正则的整节行索引集合，供 T3/Q1 排除非目标节污染。"""
+    excluded = set()
+    for pat in title_res:
+        for i, line in enumerate(lines):
+            m = HEADING_RE.match(line)
+            if not m:
+                continue
+            level = len(m.group(1))
+            if pat.search(m.group(2)):
+                j = i + 1
+                while j < len(lines):
+                    nm = HEADING_RE.match(lines[j])
+                    if nm and len(nm.group(1)) <= level:
+                        break
+                    j += 1
+                excluded.update(range(i, j))
+    return excluded
 
 
 def check_t3(lines, add):
-    """T3：正文定量数据表/序列中年份覆盖 ≥ 5 个不同年度。"""
-    years = set()
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or SEP_ROW_RE.match(stripped):
-            continue
-        if stripped.startswith("|"):
-            years.update(YEAR_TOKEN_RE.findall(stripped))
-        else:
-            row_years = set(YEAR_TOKEN_RE.findall(stripped))
-            if len(row_years) >= T3_MIN_YEARS:
-                years.update(row_years)
+    """T3：正文单一连续定量数据表或序列中年份覆盖 ≥ 5 个不同年度（防止跨表零散未来年份拼凑）。"""
+    excluded = _excluded_line_indices(lines, Q3_SECTION_RE, V1_TITLE_RE)
+    best_years = set()
 
-    if len(years) >= T3_MIN_YEARS:
-        ordered = sorted(years)
+    def _consider(candidate):
+        nonlocal best_years
+        if len(candidate) > len(best_years):
+            best_years = candidate
+
+    table_years = set()
+    in_table = False
+    for idx, line in enumerate(lines):
+        if idx in excluded:
+            if in_table:
+                _consider(table_years)
+                table_years = set()
+                in_table = False
+            continue
+        stripped = line.strip()
+        if stripped.startswith("|") or (in_table and SEP_ROW_RE.match(stripped)):
+            in_table = True
+            if not SEP_ROW_RE.match(stripped):
+                table_years.update(YEAR_TOKEN_RE.findall(stripped))
+        else:
+            if in_table:
+                _consider(table_years)
+                table_years = set()
+                in_table = False
+            if stripped:
+                _consider(set(YEAR_TOKEN_RE.findall(stripped)))
+    if in_table:
+        _consider(table_years)
+
+    if len(best_years) >= T3_MIN_YEARS:
+        ordered = sorted(best_years)
         add("PASS", "T3", f"定量表/序列覆盖 {len(ordered)} 个年度（{ordered[0]}–{ordered[-1]}，≥5 年）")
     else:
-        ordered = sorted(years)
+        ordered = sorted(best_years)
         listed = "、".join(ordered) if ordered else "无"
         add("FAIL", "T3", f"定量表/序列仅覆盖 {len(ordered)} 个年度（{listed}，<5 年）")
 
@@ -296,29 +327,105 @@ def check_v1(lines, add, mode="cloud"):
                 name = s.rsplit("/", 1)[-1]
                 if name not in names:
                     names.append(name)
-            add("FAIL", "V1", f"云端附录不得引用脚本：{'、'.join(names)}（云端无此文件；须给纯手算台账）")
+            add("FAIL", "V1", f"附录不得引用脚本：{'、'.join(names)}（须给手算台账或切换 --mode local）")
             return
         if has_ledger_marker and has_formula:
-            add("PASS", "V1", "云端附录含手算台账正证据（口径引用/手算台账 + 具体算式）且零 *.py 引用")
+            add("PASS", "V1", "附录含手算台账正证据（口径引用/手算台账 + 具体算式）且零 *.py 引用")
         else:
-            add("FAIL", "V1", "云端附录缺手算台账正证据（须含「手算台账」或 valuation-params.md / "
-                              "g3-valuation.md 引用及具体算式；空话不算正证据）")
+            add("FAIL", "V1", "附录缺手算台账正证据（须含「手算台账」或 valuation-params.md / "
+                              "heavy-asset-g3.md 引用及具体算式；空话不算正证据）")
         return
 
     if mode == "local":
         if V1_LOCAL_SCRIPT_RE.search(body):
-            add("PASS", "V1", "本地附录含估值脚本留痕（dcf_scenario.py / g3_valuation.py 等）")
+            add("PASS", "V1", "本地附录含估值脚本留痕（dcf_scenario.py / implied_growth_revalue.py 等）")
         elif has_ledger_marker and has_formula:
             add("PASS", "V1", "本地附录含手算台账正证据")
         else:
-            add("FAIL", "V1", "本地附录缺估值计算留痕（须含 dcf_scenario.py / g3_valuation.py 命令或输出留痕，或手算台账）")
+            add("FAIL", "V1", "本地附录缺估值计算留痕（须含估值脚本命令或输出留痕，或手算台账）")
         return
 
     raise ValueError(f"unsupported mode: {mode!r} (expected 'cloud' or 'local')")
 
 
+def check_q1(lines, md_text, add):
+    """Q1：提价权实质门（须在正文内含提价/定价权定级 + 毛利率/毛销差/ASP 等定量实证，排除证伪动作与附录）。"""
+    excluded = _excluded_line_indices(lines, Q3_SECTION_RE, V1_TITLE_RE)
+    body_lines = [line for idx, line in enumerate(lines) if idx not in excluded]
+    body_text = "\n".join(body_lines)
+
+    missing = []
+    if not Q1_TOPIC_RE.search(body_text):
+        missing.append("提价权/定价权论述")
+    if not Q1_VERDICT_RE.search(body_text):
+        missing.append("显式定级（A/B/C 级、✅✅ 或 行业豁免/管制核价/不适用）")
+
+    has_quant = any(
+        Q1_EVIDENCE_KW_RE.search(line) and Q1_NUM_RE.search(line)
+        for line in body_lines
+    )
+    if not has_quant:
+        missing.append("毛利率/毛销差/ASP/费率定量数值实证")
+
+    if missing:
+        add("FAIL", "Q1", "提价权实质证据不足：" + "；".join(missing))
+    else:
+        add("PASS", "Q1", "提价权定级与毛利率/毛销差/量价实证齐备")
+
+
+def check_q2(lines, add):
+    """Q2：Right People 资本配置实绩门（须含分红/回购/留存等资本配置关键词且至少 2 个财务数字）。"""
+    si, sj = _find_section(lines, Q2_TITLE_RE)
+    if si == -1:
+        add("FAIL", "Q2", "缺少 Right People 节，无法验收资本配置定量实绩")
+        return
+
+    sec_lines = lines[si + 1:sj]
+    sec_text = "\n".join(sec_lines)
+    has_kw = bool(Q2_CAP_ALLOC_RE.search(sec_text))
+    num_count = sum(len(_extract_line_fin_numbers(l)) for l in sec_lines)
+
+    missing = []
+    if not has_kw:
+        missing.append("分红/回购/留存/CapEx/SBC 等资本配置要素")
+    if num_count < Q2_MIN_NUMBERS:
+        missing.append(f"定量财务数字不足（检出 {num_count} 个，须 ≥{Q2_MIN_NUMBERS} 个）")
+
+    if missing:
+        add("FAIL", "Q2", "Right People 资本配置实绩不足：" + "；".join(missing))
+    else:
+        add("PASS", "Q2", f"Right People 含资本配置实绩与 {num_count} 个定量财务数字")
+
+
+def check_q3(lines, md_text, add):
+    """Q3：证伪闭环门（文末证伪节须含 ≥3 条 H1–H5 条款，且条款行带 ≥2 处量化阈值与 ≥1 处验证时点）。"""
+    si, sj = _find_section(lines, Q3_SECTION_RE)
+    if si != -1:
+        scope_lines = [line for line in lines[si:sj] if Q3_ID_RE.search(line)]
+    else:
+        scope_lines = [line for line in lines if Q3_ID_RE.search(line)]
+
+    scope_text = "\n".join(scope_lines)
+    ids = sorted(set(Q3_ID_RE.findall(scope_text)))
+    thresholds = Q3_THRESHOLD_RE.findall(scope_text)
+    has_time = bool(Q3_TIME_RE.search(scope_text))
+
+    missing = []
+    if len(ids) < 3:
+        missing.append(f"H1–H5 条款不足 3 条（当前仅 {', '.join(ids) or '无'}）")
+    if len(thresholds) < 2:
+        missing.append(f"量化阈值不足 2 处（当前 {len(thresholds)} 处）")
+    if not has_time:
+        missing.append("缺少验证时点（年/季/Q1-Q4/H1/FY/年份）")
+
+    if missing:
+        add("FAIL", "Q3", "证伪闭环不完整：" + "；".join(missing))
+    else:
+        add("PASS", "Q3", f"证伪闭环齐备（覆盖 {'/'.join(ids)}，含 {len(thresholds)} 处量化阈值与验证时点）")
+
+
 def check(md_text, mode="cloud"):
-    """运行全部 3R 报告断言，返回 [(code, status, desc), ...]。"""
+    """运行全部 3R v3 报告断言，返回 [(code, status, desc), ...]。"""
     if mode not in ("cloud", "local"):
         raise ValueError(f"unsupported mode: {mode!r} (expected 'cloud' or 'local')")
 
@@ -328,7 +435,6 @@ def check(md_text, mode="cloud"):
     def add(status, code, desc):
         results.append((code, status, desc))
 
-    check_t1(lines, add)
     check_t2(lines, add)
     check_t3(lines, add)
     check_s1(lines, add)
@@ -337,5 +443,8 @@ def check(md_text, mode="cloud"):
     check_s4(lines, add)
     check_s5(lines, add)
     check_v1(lines, add, mode=mode)
+    check_q1(lines, md_text, add)
+    check_q2(lines, add)
+    check_q3(lines, md_text, add)
 
     return results

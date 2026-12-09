@@ -2,7 +2,7 @@
 """反向隐含增长阶梯 — 拆解现价里市场打入的假设（3R Right Price 交叉工具）
 
 用途：财报/事件后重估时回答「现价里市场相信什么」，把多空分歧定位到信念参数。
-方法与判读规则：references/external-valuation-crosscheck.md §反向隐含增长阶梯
+方法与判读规则：SKILL.md V1（历史推演归档见 references/archive/external-valuation-crosscheck.md）
 口径纪律：../invest-shared/attribution-protocol.md（脉冲年 E 禁作分母；FCF≈NI 仅限现金流奶牛）
 
 用法（以泡泡玛特 2026-10-28 为例）：

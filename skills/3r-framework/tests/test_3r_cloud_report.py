@@ -1,4 +1,4 @@
-"""3R 云端报告自动化验收器测试：双向验证 T1–T3 / S1–S5 / V1 与 CLI 行为。
+"""3R v3 报告自动化验收器测试：双向验证 T2–T3 / S1–S5 / V1 / Q1–Q3 与 CLI 行为。
 
 按文件路径以独立模块名 `r3_report_assertions` 加载本 skill 的 `report_assertions.py`，
 避免与兄弟 skill `earnings-teardown/scripts/report_assertions.py` 在全仓 pytest 下冲突。
@@ -29,6 +29,8 @@ def _load_r3_assertions():
 
 R3 = _load_r3_assertions()
 
+ALL_CODES = ("T2", "T3", "S1", "S2", "S3", "S4", "S5", "V1", "Q1", "Q2", "Q3")
+
 
 def run_lint(md_path, mode=None, as_json=False):
     cmd = [sys.executable, str(SCRIPT), "--md", str(md_path)]
@@ -48,20 +50,23 @@ def _replace_appendix(text, new_body):
     return head + "## 附录：估值计算与复核留痕\n\n" + new_body.strip() + "\n"
 
 
-def test_cloud_sample_passes_lint_all_pass():
+def test_sample_passes_lint_all_pass_without_section_zero():
+    text = SAMPLE.read_text(encoding="utf-8")
+    assert "第零部分" not in text
     proc = run_lint(SAMPLE, mode="cloud")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "FAIL=0" in proc.stdout
     assert "exit=0" in proc.stdout
-    for code in ("T1", "T2", "T3", "S1", "S2", "S3", "S4", "S5", "V1"):
+    for code in ALL_CODES:
         assert f"PASS  {code}" in proc.stdout
+    assert "T1" not in proc.stdout
 
 
-def test_cloud_sample_json_output_and_no_py_in_appendix():
+def test_sample_json_output_and_no_py_in_appendix():
     proc = run_lint(SAMPLE, mode="cloud", as_json=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(proc.stdout)
-    assert len(data) == 9
+    assert [item["code"] for item in data] == list(ALL_CODES)
     assert all(item["status"] == "PASS" for item in data)
 
     text = SAMPLE.read_text(encoding="utf-8")
@@ -70,7 +75,7 @@ def test_cloud_sample_json_output_and_no_py_in_appendix():
     assert "手算台账" in appendix
 
 
-@pytest.mark.parametrize("script_name", ["dcf_scenario.py", "g3_valuation.py"])
+@pytest.mark.parametrize("script_name", ["dcf_scenario.py", "g3_valuation.py", "implied_growth_revalue.py"])
 def test_cloud_mode_rejects_py_scripts_in_appendix(tmp_path, script_name):
     text = SAMPLE.read_text(encoding="utf-8")
     bad = _replace_appendix(
@@ -98,11 +103,12 @@ def test_cloud_mode_rejects_empty_claim_without_positive_evidence(tmp_path):
     assert "FAIL  V1" in proc.stdout
 
 
-def test_local_mode_accepts_dcf_script_trace_in_appendix(tmp_path):
+@pytest.mark.parametrize("script_name", ["dcf_scenario.py", "implied_growth_revalue.py"])
+def test_local_mode_accepts_valuation_script_trace_in_appendix(tmp_path, script_name):
     text = SAMPLE.read_text(encoding="utf-8")
     local_md = _replace_appendix(
         text,
-        "```bash\npython3 scripts/dcf_scenario.py --bundle bundle.json --markdown\n```\n"
+        f"```bash\npython3 scripts/{script_name} --bundle bundle.json\n```\n"
         "中性情景每股值：31.40 CNY。",
     )
     res = _by_code(R3.check(local_md, mode="local"))
@@ -115,25 +121,7 @@ def test_local_mode_accepts_dcf_script_trace_in_appendix(tmp_path):
     assert "PASS  V1" in proc.stdout
 
 
-def test_t1_fails_when_section_zero_exceeds_5_percent():
-    text = SAMPLE.read_text(encoding="utf-8")
-    extra = "\n".join(f"- 补充当期变化明细第 {i} 条：订单波动与渠道库存跟踪。" for i in range(1, 10))
-    bloated = text.replace("## 第一部分：能力圈自检门", extra + "\n\n## 第一部分：能力圈自检门")
-    res = _by_code(R3.check(bloated, mode="cloud"))
-    assert res["T1"][0] == "FAIL", res["T1"]
-    assert ">" in res["T1"][1]
-
-
-def test_t1_fails_when_section_zero_missing():
-    text = SAMPLE.read_text(encoding="utf-8")
-    head, rest = text.split("## 第零部分：经营状态分栏", 1)
-    _, tail = rest.split("## 第一部分：能力圈自检门", 1)
-    no_sec0 = head + "## 第一部分：能力圈自检门" + tail
-    res = _by_code(R3.check(no_sec0, mode="cloud"))
-    assert res["T1"][0] == "FAIL", res["T1"]
-
-
-def test_t2_fails_when_quarterly_numbers_exceed_15_percent():
+def test_t2_warns_not_fails_when_quarterly_numbers_exceed_15_percent(tmp_path):
     text = SAMPLE.read_text(encoding="utf-8")
     q_lines = "\n".join(
         f"- 本季营收 30.{i} 亿，单季净利 6.{i} 亿，Q3 毛利率 38.{i}%，Q4 预计增速 12.{i}%。"
@@ -141,17 +129,23 @@ def test_t2_fails_when_quarterly_numbers_exceed_15_percent():
     )
     heavy_q = text + "\n" + q_lines + "\n"
     res = _by_code(R3.check(heavy_q, mode="cloud"))
-    assert res["T2"][0] == "FAIL", res["T2"]
+    assert res["T2"][0] == "WARN", res["T2"]
     assert ">" in res["T2"][1]
+
+    p = tmp_path / "warn_q.md"
+    p.write_text(heavy_q, encoding="utf-8")
+    proc = run_lint(p, mode="cloud")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WARN  T2" in proc.stdout
+    assert "WARN=1" in proc.stdout
 
 
 def test_t3_fails_when_fewer_than_5_years():
     text = SAMPLE.read_text(encoding="utf-8")
-    # 将 2016–2021 的表格行删除，仅保留 2022–2025（4 年）
-    filtered = "\n".join(
-        line for line in text.splitlines()
-        if not re.match(r"^\|\s*20(?:1[6-9]|2[01])\s*\|", line)
-    )
+    # 将十年横表的 2016–2021 年份替换为普通序号，使定量表仅剩 2022–2025（4 年）
+    filtered = text
+    for yr, tag in (("2021", "Y6"), ("2020", "Y5"), ("2019", "Y4"), ("2018", "Y3"), ("2017", "Y2"), ("2016", "Y1")):
+        filtered = re.sub(rf"\b{yr}\b", tag, filtered)
     res = _by_code(R3.check(filtered, mode="cloud"))
     assert res["T3"][0] == "FAIL", res["T3"]
     assert "<5 年" in res["T3"][1]
@@ -160,7 +154,7 @@ def test_t3_fails_when_fewer_than_5_years():
 @pytest.mark.parametrize("bad_phrase", ["建议买入，目标价 35 CNY", "投资评级：BUY", "综合结论：审慎持有"])
 def test_s1_fails_on_investment_recommendation(bad_phrase):
     text = SAMPLE.read_text(encoding="utf-8")
-    bad = text.replace("处于历史中低位置。", f"处于历史中低位置，{bad_phrase}。")
+    bad = text.replace("处于历史中低位置", bad_phrase).replace("介于悲观与中性之间", f"介于悲观与中性之间，{bad_phrase}")
     res = _by_code(R3.check(bad, mode="cloud"))
     assert res["S1"][0] == "FAIL", res["S1"]
 
@@ -178,7 +172,7 @@ def test_s2_and_s3_fail_when_required_structure_missing():
     res_s2 = _by_code(R3.check(no_sell_lines, mode="cloud"))
     assert res_s2["S2"][0] == "FAIL", res_s2["S2"]
 
-    no_people = text.replace("## 第三部分：Right People", "## 第三部分：管理层讨论")
+    no_people = text.replace("## 2. Right People", "## 2. 管理层讨论")
     res_s3 = _by_code(R3.check(no_people, mode="cloud"))
     assert res_s3["S3"][0] == "FAIL", res_s3["S3"]
 
@@ -186,12 +180,119 @@ def test_s2_and_s3_fail_when_required_structure_missing():
 def test_s4_fails_on_meta_discourse_and_s5_fails_on_blacklisted_heading():
     text = SAMPLE.read_text(encoding="utf-8")
 
-    with_meta = text.replace("一句话生意：", "结论先行：一句话生意：")
+    with_meta = text.replace("一句话生意：", "结论先行：")
+    if with_meta == text:
+        with_meta = text.replace("**摘要定级**", "结论先行：**摘要定级**")
     res_s4 = _by_code(R3.check(with_meta, mode="cloud"))
     assert res_s4["S4"][0] == "FAIL", res_s4["S4"]
     assert "结论先行" in res_s4["S4"][1]
 
-    with_blacklist = text.replace("## 第一部分：能力圈自检门", "## 公司概况")
+    with_blacklist = text.replace("## 1. Right Business", "## 公司概况")
     res_s5 = _by_code(R3.check(with_blacklist, mode="cloud"))
     assert res_s5["S5"][0] == "FAIL", res_s5["S5"]
     assert "公司概况" in res_s5["S5"][1]
+
+
+def test_q1_pricing_power_requires_verdict_and_quantitative_evidence():
+    text = SAMPLE.read_text(encoding="utf-8")
+
+    # 1) 缺提价权定级
+    no_grade = text.replace("B 级（结构升级型）", "表现良好").replace("B 级", "良好")
+    res1 = _by_code(R3.check(no_grade, mode="cloud"))
+    assert res1["Q1"][0] == "FAIL", res1["Q1"]
+    assert "定级" in res1["Q1"][1]
+
+    # 2) 有定级但全篇无毛利率/毛销差/ASP 定量数值
+    no_quant = re.sub(r"毛利率|毛销差|SG&A|ASP|吨价|客单价|单价|净息差|费率", "指标", text)
+    res2 = _by_code(R3.check(no_quant, mode="cloud"))
+    assert res2["Q1"][0] == "FAIL", res2["Q1"]
+    assert "定量数值" in res2["Q1"][1]
+
+    # 3) 显式行业豁免 + 净息差定量实证通过 Q1
+    exempt = text.replace(
+        "B3 提价权（危机压力测试）**：**B 级（结构升级型）**。十年毛利率稳定在 37.5%–39.8%",
+        "B3 提价权**：**行业豁免**（管制/金融业态，改查净息差 1.65%–1.80%）",
+    )
+    res3 = _by_code(R3.check(exempt, mode="cloud"))
+    assert res3["Q1"][0] == "PASS", res3["Q1"]
+
+
+def test_q1_ignores_grade_mentioned_only_in_falsification_table():
+    text = SAMPLE.read_text(encoding="utf-8")
+    # 正文移除 B 级定级，仅文末 H2 触发动作留有「降为 C 级」，Q1 不得被证伪动作误放行
+    no_body_grade = text.replace("B 级（结构升级型）", "表现良好").replace("B 级", "良好")
+    assert "C 级" in no_body_grade
+    res = _by_code(R3.check(no_body_grade, mode="cloud"))
+    assert res["Q1"][0] == "FAIL", res["Q1"]
+
+
+def test_q2_right_people_requires_quantitative_capital_allocation():
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, tail = text.split("## 2. Right People", 1)
+    _, after_people = tail.split("## 3. Right Price", 1)
+    qual_only = (
+        head
+        + "## 2. Right People\n\n管理层诚实稳健、专注主业、长期主义。\n\n## 3. Right Price"
+        + after_people
+    )
+    res = _by_code(R3.check(qual_only, mode="cloud"))
+    assert res["Q2"][0] == "FAIL", res["Q2"]
+    assert "资本配置" in res["Q2"][1]
+
+
+def test_q2_fails_when_people_has_keywords_but_fewer_than_2_numbers():
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, tail = text.split("## 2. Right People", 1)
+    _, after_people = tail.split("## 3. Right Price", 1)
+    one_num = (
+        head
+        + "## 2. Right People\n\n管理层坚持分红与回购，派息率 50%。\n\n## 3. Right Price"
+        + after_people
+    )
+    res = _by_code(R3.check(one_num, mode="cloud"))
+    assert res["Q2"][0] == "FAIL", res["Q2"]
+    assert "不足" in res["Q2"][1]
+
+
+def test_q3_falsification_requires_3_clauses_thresholds_and_time_anchor():
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, rest = text.split("## 4. 边界与证伪表", 1)
+    _, appendix = rest.split("## 附录：估值计算与复核留痕", 1)
+
+    # 1) 条款不足 3 条
+    too_few = (
+        head
+        + "## 4. 边界与证伪表\n\n| 条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作 |\n|---|---|---|---|---|\n"
+        "| H1 | 毛利率 | 低于 32% | 2026 年报 | 卖出 |\n"
+        "| H2 | 净现比 | 低于 0.70 | 2027 年报 | 核查 |\n\n## 附录：估值计算与复核留痕"
+        + appendix
+    )
+    res1 = _by_code(R3.check(too_few, mode="cloud"))
+    assert res1["Q3"][0] == "FAIL", res1["Q3"]
+    assert "不足 3 条" in res1["Q3"][1]
+
+    # 2) 有 3 条但缺量化阈值
+    no_thresh = (
+        head
+        + "## 4. 边界与证伪表\n\n| 条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作 |\n|---|---|---|---|---|\n"
+        "| H1 | 毛利率 | 明显恶化 | FY2026 | 卖出 |\n"
+        "| H2 | 净现比 | 持续变差 | FY2027 | 核查 |\n"
+        "| H3 | 份额 | 大幅流失 | FY2027 | 降级 |\n\n## 附录：估值计算与复核留痕"
+        + appendix
+    )
+    res2 = _by_code(R3.check(no_thresh, mode="cloud"))
+    assert res2["Q3"][0] == "FAIL", res2["Q3"]
+    assert "量化阈值" in res2["Q3"][1]
+
+    # 3) 有 3 条与量化阈值但缺验证时点
+    no_time = (
+        head
+        + "## 4. 边界与证伪表\n\n| 条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作 |\n|---|---|---|---|---|\n"
+        "| H1 | 毛利率 | 低于 32% | 持续观察 | 卖出 |\n"
+        "| H2 | 净现比 | 低于 0.70 | 持续观察 | 核查 |\n"
+        "| H3 | 份额 | 下滑 >5pp | 持续观察 | 降级 |\n\n## 附录：估值计算与复核留痕"
+        + appendix
+    )
+    res3 = _by_code(R3.check(no_time, mode="cloud"))
+    assert res3["Q3"][0] == "FAIL", res3["Q3"]
+    assert "验证时点" in res3["Q3"][1]

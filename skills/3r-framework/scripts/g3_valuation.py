@@ -8,7 +8,7 @@
     GV  = EPV × ((ROC−g)/(ROC×(1−g/WACC)) − 1)     （ROC≤WACC 时 GV≤0，照实输出）
     ROC = ΔEBIT / Δ全资本（全资本 = 归母权益 + 有息负债），10 年窗与 5 年窗各算
 
-方法论真源：references/g3-valuation.md §②（口径以其公式为准；作者本机概念页见 references/local-orchestration.md）
+方法论真源：adapters/heavy-asset-g3.md §②（口径以其公式为准；作者本机概念页见 references/local-orchestration.md）
 数据：只读数据包 bundle.json（../invest-shared/data-bundle.md 契约；十年 FY 序列由 data-requirements.md 声明），
       ROC 与 E₀ 自动序列取 operating_profit / parent_equity|total_equity / interest_bearing_debt|long_term_debt 的 FY 读数。
 
@@ -193,7 +193,7 @@ def implied_g(av, epv, nfa, roc, wacc, mcap):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         prog="g3_valuation.py",
-        description="G3 三分式估值 V=MAX(AV,EPV)+NFA+GV（方法论真源 references/g3-valuation.md §②）",
+        description="G3 三分式估值 V=MAX(AV,EPV)+NFA+GV（方法论真源 adapters/heavy-asset-g3.md §②）",
         epilog="人工口径参数必须从年报核，脚本不猜；缺参数 exit 2 并列出取数出处。",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bundle", help="数据包 bundle.json（自动序列：operating_profit / 权益 / 有息负债 FY；现价 close）")

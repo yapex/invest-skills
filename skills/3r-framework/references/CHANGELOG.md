@@ -1,5 +1,6 @@
 # 3r-framework 更新日志
 
+- **v3.0.0** (2026-12-09)：**v3.0 十项核心重构与提价权闭环**：① 三市场需求单升格毛利/成本、销售(或美股 SG&A)、应收、合同负债为 `degraded` 必填，新增 `scripts/pricing_power.py` 并接入 `run_3r_check.py`（5→6 计算器）② 重构 `SKILL.md` 为 `M0 + B1–B6 + P1–P2 + V1` 十项极简骨架（242→100 余行），合并重复项，降级错认词族机械 grep ③ 行业/场景变体抽离为 `adapters/` 6 个触发式插件（G3 降级为重资产/烟蒂触发插件，主线聚焦 DCF + Reverse DCF + PE 分位），合并 `layout-spec.md` 入 `report-narrative.md`，7 份历史文档归档至 `references/archive/` ④ `report_assertions.py` 移除机械 `T1`、将 `T2` 降为 `WARN`、新增 `Q1`（提价权定级+实证）/ `Q2`（People 定量资本配置）/ `Q3`（H1–H5 量化证伪）三条实质阻断门。
 - **v2.14.2** (2026-12-08)：`templates/charts/render_charts.py` 补充跨平台中文字体回退（`Noto Sans CJK SC` / `WenQuanYi Zen Hei` / `Source Han Sans SC` / `Microsoft YaHei` / `DejaVu Sans`），消除 Linux/Docker 容器与 Windows 离线出图中文乱码（macOS 字体优先级不变）。
 - **v2.14.1** (2026-12-06)：升级 L1 年报 TXT 抽取模块（`_common.py` 新增局部单位识别 `detect_txt_unit_scale` 与报表边界锚定 `find_statement_pos`，修复 `consistency.py` / `annual_cf_extract.py` / `annual_series_extract.py` 在 A 股千元+四大所写法与港股繁体收益/溢利分配/在建工程/千-百万切换下的错配）；升级 `dcf_scenario.py` 按 `meta.currency`（或 `--currency`）渲染 `亿 USD`/`USD` 币种标签并修复 `--g2` 小数百分率格式化。
 - **v2.14.0** (2026-12-06)：`validate_bundle.py` / `market_base.py` / `report_lint.py` / `shared_locator.py` 与 `path_checker.py` 下沉至 `invest-shared`；移除文档与脚本中本机硬编码路径，新增 `check_paths.py --all-docs` 与 Python 3.10 沙箱隔离兼容性回归测试。

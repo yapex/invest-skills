@@ -62,7 +62,7 @@ MARKET_SPECS = {
         "revenue_denominator_fields": ("operating_revenue",),
         # 3.6 记分卡分子：A 股扣非归母优先、归母兜底
         "profit_fields": ("deduct_profit", "parent_net_profit"),
-        # G3 三分式估值（与 references/g3-valuation.md 实战口径一致）
+        # G3 三分式估值（与 adapters/heavy-asset-g3.md 实战口径一致）
         "g3_main_wacc": 0.09,
         "g3_default_grid": (0.08, 0.09, 0.10),
         "g3_eq_keys": ("parent_equity", "total_equity"),
