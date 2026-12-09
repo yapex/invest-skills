@@ -92,7 +92,7 @@ Environment Overrides:
   INVEST_PULL=1      Pull INVEST_IMAGE instead of building on first run
   INVEST_DATA_DIR    Host data dir mapped to /data (default: ./data)
   INVEST_WORK_DIR    Host work dir mapped to /app/work (default: ./work)
-  INVEST_MOUNT_REPO  1 = mount ./skills & ./tools read-only (default: 1); 0 = use baked image
+  INVEST_MOUNT_REPO  1 = mount ./skills read-only (default: 1); 0 = use baked image
   LOCAL_PROXY        Host proxy URL (127.0.0.1/localhost auto-rewritten to host.docker.internal)
 EOF
 }
@@ -190,7 +190,6 @@ docker_args+=(
 if [ "$INVEST_MOUNT_REPO" != "0" ]; then
   docker_args+=(
     -v "$REPO_ROOT/skills:/app/skills:ro"
-    -v "$REPO_ROOT/tools:/app/tools:ro"
   )
 fi
 

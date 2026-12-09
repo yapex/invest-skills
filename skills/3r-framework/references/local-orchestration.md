@@ -24,7 +24,7 @@
 ## §3 草稿、HTML 渲染与发布命名
 
 1. **数据-呈现分离**：3R 报告交付物为结构化 Markdown + `charts.json` / PNG 图表；`templates/` 目录保持**零公司实例数据**，案例规格统一置于独立的 `cases/<slug>/` 目录。
-2. **HTML 渲染剥离**：3R 本身只管 Markdown 成文；如需交付单文件 HTML（含 base64 内嵌压缩图片用于弱网预览），调用仓库根 `tools/build_report_html.py` 等独立交付工具，不在 `3r-framework` 内拼装 f-string HTML/CSS/JS。
+2. **HTML 呈现自由化**：3R 计算、机械验收与归档以 Markdown + `charts.json`/PNG 为真源；不再绑定固定转换器或 HTML 模板，如需交付单文件 HTML，由 Agent 根据自身审美直接生成（含图时做好内嵌与视觉自查）。
 3. **发布与版本命名**：文件名按 `<规范代码>_3r_<季度版本>.md`（如 `hk00700_3r_2026Q3.md`）组织，严禁使用具体某一天日期命名报告版本。
 
 ## §4 归档与快照沉淀（Step 7）

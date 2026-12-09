@@ -32,10 +32,10 @@ cd <ob-wiki 根> && uv run python scripts/wiki.py page --type entity --name <公
 
 `wiki.py page` 追加后须归位合并为单一定稿状态（只记长期有效判断，季度数留快照）：①当前判定+证伪条件 ②跟踪台账（承诺｜出处｜核销） ③经营位置信号 ④产出导航 ⑤更新日志。**vault 只写不读**（写失败跳过不阻塞交付；核销走 `track.py`）。
 
-## 四、快照完整性与 HTML 渲染
+## 四、快照完整性与 HTML 呈现
 
 - 快照必须含逐节全文（禁摘要式快照，排雷 ≥9 节）。
-- HTML 属临时交付物，不落 vault：`md2html.py` 即时渲染到 `$INVEST_TMP/hermes_reports/`（MEDIA 取 `out目录/原名.html`）交付即弃。
+- HTML 属临时交付物，不落 vault；不再绑定固定转换脚本或 HTML 模板，需要交付 HTML 时由 Agent 根据自身审美直接生成独立单文件 HTML（如含图则做好内嵌）交付即弃。
 
 ## 五、跟踪项入账与推送
 
@@ -44,4 +44,4 @@ cd <portfolio-tracker 根> && uv run python scripts/track.py add --company <公�
 cd <portfolio-tracker 根> && uv run python scripts/track.py list --company <公司> --status open
 ```
 
-推送文末附归档路径；MEDIA 直推成品 HTML，摘要 ≤10 行，买入区间/卖出三线置顶（禁给 BUY/SELL 结论）。
+推送文末附归档路径；MEDIA 直推成品 HTML（若有），摘要 ≤10 行，买入区间/卖出三线置顶（禁给 BUY/SELL 结论）。

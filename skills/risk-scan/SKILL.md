@@ -1,6 +1,6 @@
 ---
 name: risk-scan
-version: 1.4.1
+version: 1.4.2
 license: MIT
 description: >
   财报排雷/风险扫描（排雷+排险+排优三位一体）：按 66 条信号规则（Layer 0 硬伤一票否决 / Layer 1 加权评分 / Layer 2 穿透验证）逐条扫描上市公司财报，
@@ -8,7 +8,7 @@ description: >
   输出风险等级 + 证据引用 + 判断—证伪对照表。触发词：财报排雷、排雷、排险、排优、财务造假排查、财报体检、风险扫描、利润为真吗、利润含金量、偿债、这家公司财报有没有雷、能不能信。
 ---
 
-# risk-scan — 财报排雷（风险扫描）🔍 v1.4.1
+# risk-scan — 财报排雷（风险扫描）🔍 v1.4.2
 
 > **路径约定**：相对本目录（`markets/…`、`scripts/…`、`calculators/…`、`references/…`、`examples/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（异地用 `INVEST_SHARED_HOME`）。
 > **定位**：证伪排雷工具，不选股、不估值、不给买卖建议。
@@ -72,4 +72,4 @@ description: >
 
 ---
 
-> **版本记录**：`references/CHANGELOG.md`（当前 v1.4.1）。
+> **版本记录**：`references/CHANGELOG.md`（当前 v1.4.2）。

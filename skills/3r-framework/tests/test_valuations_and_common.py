@@ -638,6 +638,8 @@ def test_no_pipeline_modules_or_main_repo_hardcode_anywhere():
         assert not (SCRIPTS / gone).exists(), gone
     assert not (SKILL_DIR / "cases" / "hk00700-3r-2026h1" / "legacy").exists()
     assert not (SKILL_DIR / "templates" / "publish_3r_report.sh").exists()
+    assert not (SKILL_DIR / "templates" / "archive").exists()
+    assert (CHARTS / "render_charts.py").is_file()
 
 
 HOME_PATH_RE = re.compile(r"(?:^|[\s(（`\"'=])(?:~/|/Users/|/home/)")

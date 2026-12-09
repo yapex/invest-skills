@@ -5,7 +5,7 @@
   辅助源不能替代主稿；
 - check_transcripts.py：复用 _transcript_util 后的 YYYYQn / YYYYHn / YYYYFY 扫描与 --require；
 - calc_verify.py：除零不崩、分部加总核验、剔除明星子项剩余增速、数据包单季倒算与近 3 期序列；
-- tools/build_report_html.py：已迁出业务 skill 至独立交付工具目录；verify_images / check_duplicate_images / 出图命令走可配置参数，无硬编码外部路径；
+- 固定 HTML 转换脚本与模板移除：已移除 `tools/build_report_html.py` 与各 skill 归档 HTML 模板，改为保留 Markdown 真源并允许 Agent 自主生成 HTML，由离线回归断言守门；
 - check_paths.py：collect_paths 与当前 SKILL.md MISS=0；
 - calc_verify.py --period / extract_period_inputs：直接读 examples/sample-bundle.json（零手抄），显式 CLI 参数优先；
 - examples/sample-bundle.json：过 validate_bundle.py --requirements data-requirements.md（exit 0），删一个必需字段 → exit 1，累计序列单调；
@@ -864,137 +864,120 @@ def test_cli_bundle_single_quarter_and_series(tmp_path):
     assert "近 3 期序列" in proc.stdout
 
 
-# ================================================================ build_report_html（已剥离至 tools/）
-# ---- verify_images ----
+# ================================================================ 固定 HTML 转换脚本与 HTML 模板移除回归守门
 
-def _load_build_report_html():
-    tool_path = ROOT / "tools" / "build_report_html.py"
-    assert tool_path.is_file(), f"缺少交付工具：{tool_path}"
-    spec = importlib.util.spec_from_file_location("tool_build_report_html", tool_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_build_report_html_relocated_out_of_skill():
-    """HTML 渲染脚本属于交付层，已迁出 earnings-teardown/scripts/ 到 tools/。"""
+def test_build_report_html_removed_from_repo():
+    """固定 Markdown→HTML 转换脚本 tools/build_report_html.py 与历史 scripts/build_report_html.py 均已移除。"""
     assert not (SCRIPTS / "build_report_html.py").exists()
-    assert (ROOT / "tools" / "build_report_html.py").is_file()
+    assert not (ROOT / "tools" / "build_report_html.py").exists()
+    assert not (ROOT / "tools").exists()
 
 
-def test_verify_images_ok():
-    mod = _load_build_report_html()
-    md = "![图1](charts/a.png)"
-    html = '<img src="data:image/png;base64,AAA">'
-    assert mod.verify_images(md, html) == []
+def test_html_templates_removed_from_all_skills():
+    """各业务 skill templates/ 下不再保留归档 HTML 模板文件。"""
+    html_in_templates = [
+        p.relative_to(ROOT).as_posix()
+        for p in sorted((ROOT / "skills").glob("*/templates/**/*.html"))
+    ]
+    assert html_in_templates == [], f"发现残留 HTML 模板：{html_in_templates}"
+    assert not (ROOT / "skills" / "3r-framework" / "templates" / "archive").exists()
+    assert not (ROOT / "skills" / "risk-scan" / "templates" / "archive").exists()
 
 
-def test_verify_images_zero_references_is_legal():
-    mod = _load_build_report_html()
-    assert mod.verify_images("无图", "<p>正文</p>") == []
+def test_local_orchestration_no_md2html_or_build_report_html():
+    """earnings-teardown local-orchestration 不再绑定 build_report_html / md2html，改由 Agent 按审美自由生成 HTML。"""
+    text = (SKILL_DIR / "references" / "local-orchestration.md").read_text(encoding="utf-8")
+    assert "build_report_html" not in text
+    assert "md2html" not in text
+    assert "审美" in text
 
 
-def test_verify_images_leftover_external_link():
-    mod = _load_build_report_html()
-    failures = mod.verify_images("![图1](charts/a.png)", '<img src="charts/a.png">')
-    assert any("外链残留" in f for f in failures)
+def test_rules_language_keeps_md_truth_without_fixed_html_converter():
+    """rules-language 保留 Markdown 为分析/验收/归档真源，不再硬绑固定 HTML 转换器或禁止自主生成 HTML。"""
+    text = (SKILL_DIR / "references" / "rules-language.md").read_text(encoding="utf-8")
+    assert "禁子代理直产 HTML" not in text
+    assert "md2html" not in text
+    assert "build_report_html" not in text
+    assert "真源" in text
 
 
-def test_verify_images_count_mismatch():
-    mod = _load_build_report_html()
-    failures = mod.verify_images("![图1](a.png)![图2](b.png)",
-                                 '<img src="data:image/png;base64,AAA">')
-    assert any("不等于" in f for f in failures)
+def test_markdown_report_template_preserved_and_clean():
+    """Markdown 报告骨架 templates/report-template.md 完整保留在最小可移植清单内，且不含 HTML/CSS 壳。"""
+    tpl = SKILL_DIR / "templates" / "report-template.md"
+    assert tpl.is_file()
+    text = tpl.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" not in text
+    assert "<style>" not in text
+    assert "templates/report-template.md" in manifest_lines()
 
 
-# ---- check_duplicate_images ----
-
-def test_check_duplicate_images_hits_out_charts(tmp_path):
-    mod = _load_build_report_html()
-    out, md_dir = tmp_path / "out", tmp_path / "md"
-    (out / "charts").mkdir(parents=True)
-    (md_dir / "charts").mkdir(parents=True)
-    (out / "charts" / "a.png").write_bytes(b"new")
-    (md_dir / "charts" / "a.png").write_bytes(b"old")
-    assert mod.check_duplicate_images("![图1](charts/a.png)", out, md_dir) == ["a.png"]
-
-
-def test_check_duplicate_images_same_content(tmp_path):
-    mod = _load_build_report_html()
-    out, md_dir = tmp_path / "out", tmp_path / "md"
-    (out / "charts").mkdir(parents=True)
-    (md_dir / "charts").mkdir(parents=True)
-    (out / "charts" / "a.png").write_bytes(b"same")
-    (md_dir / "charts" / "a.png").write_bytes(b"same")
-    assert mod.check_duplicate_images("![图1](charts/a.png)", out, md_dir) == []
-
-
-def test_check_duplicate_images_falls_back_to_out_root(tmp_path):
-    mod = _load_build_report_html()
-    out, md_dir = tmp_path / "out", tmp_path / "md"
-    out.mkdir()
-    (md_dir / "charts").mkdir(parents=True)
-    (out / "a.png").write_bytes(b"new")
-    (md_dir / "charts" / "a.png").write_bytes(b"old")
-    assert mod.check_duplicate_images("![图1](a.png)", out, md_dir) == ["a.png"]
-
-
-# ---- 出图命令不再硬编码系统 python / 外部仓库 ----
-
-def test_render_command_uses_uv_not_hardcoded_python(tmp_path):
-    mod = _load_build_report_html()
-    cmd = mod.render_charts_cmd(tmp_path / "charts.json", tmp_path / "out")
-    assert cmd[:3] == ["uv", "run", "python"]
-    assert cmd[-2:] == ["--out", str(tmp_path / "out")]
-    assert "/usr/bin/python3" not in " ".join(cmd)
-
-
-def test_source_has_no_hardcoded_system_python_or_external_repo():
-    src = (ROOT / "tools" / "build_report_html.py").read_text(encoding="utf-8")
-    assert "/usr/bin/python3" not in src
-    for banned in ("yapex-skills", "ob-wiki", "acorn-mono"):
-        assert banned not in src, banned
-
-
-def test_build_report_html_title_escape_path_guard_and_uv_fallback(tmp_path, monkeypatch):
-    """build_report_html: title 转义 & 反斜杠安全、拒绝绝对/越界图片路径、无 uv 时回退 sys.executable。"""
-    import shutil
-    mod = _load_build_report_html()
-
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    cmd_no_uv = mod.render_charts_cmd(tmp_path / "charts.json", tmp_path / "charts_out")
-    assert cmd_no_uv[0] == sys.executable
-
-    out = tmp_path / "out"
-    out.mkdir()
-    secret_png = tmp_path / "secret.png"
-    secret_png.write_bytes(b"SECRET_PNG")
-    md_file = tmp_path / "r.md"
-    md_file.write_text("# 标题\n\n正文\n", encoding="utf-8")
-    fake_md2html = tmp_path / "fake_md2html.py"
-    fake_md2html.write_text(
-        "import sys\nfrom pathlib import Path\n"
-        "md = Path(sys.argv[1]); out = Path(sys.argv[sys.argv.index('--out')+1])\n"
-        "html = ('<html><head><title>old</title></head><body>'\n"
-        "        f'<img src=\"../secret.png\"><img src=\"{md.parent / \"secret.png\"}\"></body></html>')\n"
-        "(out / (md.stem + '.html')).write_text(html, encoding='utf-8')\n",
+def test_lint_report_rejects_raw_html_as_markdown_source(tmp_path):
+    """lint_report.py 仍以 Markdown 报告为验收真源，直接传入裸 HTML 文档必须失败（exit != 0）。"""
+    bad_html = tmp_path / "raw_html_report.md"
+    bad_html.write_text(
+        "<!DOCTYPE html><html><head><title>Test</title></head>"
+        "<body><h1>腾讯控股 2026Q3</h1><p>纯 HTML 报告</p></body></html>\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(sys, "argv", [
-        "build_report_html.py",
-        "--md", str(md_file),
-        "--md2html", str(fake_md2html),
-        "--out-dir", str(out),
-        "--name", "final.html",
-        "--title", r"A & B <C> \1",
-    ])
-    with pytest.raises(SystemExit) as exc:
-        mod.main()
-    assert exc.value.code == 1
-    html_out = (out / "final.html").read_text(encoding="utf-8")
-    assert r"<title>A &amp; B &lt;C&gt; \1</title>" in html_out
-    assert "data:image/png;base64," not in html_out
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "lint_report.py"), "--md", str(bad_html)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0, f"裸 HTML 不应通过 Markdown lint：{proc.stdout}\n{proc.stderr}"
+
+
+def test_docker_files_do_not_mount_removed_tools_dir():
+    """Docker 编排与 CI 工作流不再挂载已删除的 tools 目录。"""
+    for rel in ("docker-compose.yml", "invest-docker", ".github/workflows/docker.yml"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        for forbidden in ("./tools", "$REPO_ROOT/tools", "$PWD/tools", "/app/tools"):
+            assert forbidden not in text, f"{rel} 仍残留 {forbidden}"
+
+
+def test_readme_and_agents_reflect_html_converter_removal():
+    """README 与 AGENTS 同步反映固定 HTML 转换脚本已移除，改为 Agent 按自身审美自由生成。"""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "tools/build_report_html.py" not in readme
+    assert "md2html" not in readme
+    assert "审美" in readme
+    assert "审美" in agents
+
+
+def test_invest_shared_docs_no_md2html_or_build_report_html():
+    """invest-shared/archiving.md 与 charting.md 不再引用 md2html 或 build_report_html。"""
+    for rel in ("archiving.md", "charting.md"):
+        text = (ROOT / "skills" / "invest-shared" / rel).read_text(encoding="utf-8")
+        assert "md2html" not in text, f"{rel} 仍引用 md2html"
+        assert "build_report_html" not in text, f"{rel} 仍引用 build_report_html"
+
+
+def test_sibling_skills_docs_allow_agent_html_without_fixed_converter():
+    """3r-framework 与 risk-scan 文档不再绑定 build_report_html / md2html / 禁直接产 HTML。"""
+    targets = (
+        ROOT / "skills" / "3r-framework" / "references" / "local-orchestration.md",
+        ROOT / "skills" / "3r-framework" / "references" / "report-narrative.md",
+        ROOT / "skills" / "risk-scan" / "references" / "local-orchestration.md",
+        ROOT / "skills" / "risk-scan" / "references" / "output-format.md",
+    )
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        for forbidden in ("build_report_html", "md2html", "禁直接产 HTML"):
+            assert forbidden not in text, f"{path.relative_to(ROOT)} 仍含 {forbidden}"
+        assert "审美" in text, f"{path.relative_to(ROOT)} 缺少 Agent 自主审美呈现说明"
+
+
+def test_check_env_passes_after_tools_removal():
+    """移除 tools/ 后全仓静态环境白名单检查保持 0 违规。"""
+    check_env = ROOT / "skills" / "invest-shared" / "scripts" / "check_env.py"
+    proc = subprocess.run(
+        [sys.executable, str(check_env), str(ROOT)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"check_env 失败：{proc.stdout}\n{proc.stderr}"
+    assert "0 violations" in proc.stdout
 
 
 def test_et_honors_invest_shared_home_and_missing_exits_2(tmp_path):

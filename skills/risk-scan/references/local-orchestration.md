@@ -23,7 +23,7 @@
    cd <ob-wiki 根> && uv run python scripts/wiki.py page --type entity --name <公司名> --file $INVEST_TMP/scratch/entity_update.md
    ```
    快照须含逐节全文（排雷 ≥9 个 `##` 节）；`page` 只写新增/解除雷点与风险等级变化增量；交付文末附归档路径。
-2. **HTML 渲染 🔀**：MD 为唯一真源（禁直接产 HTML），由 `md2html` 即时渲染到 `$INVEST_TMP/hermes_reports/`，渲染后最后一步重命名为 `{公司}-{报告类型}-{期}.html` 并改 `<title>`（Hermes 推送，WorkBuddy 拷到工作区后 `present_files`）；配图见 `../invest-shared/charting.md`。
+2. **HTML 呈现 🔀**：MD 为归档与门禁验收真源；不再绑定固定转换脚本或 HTML 模板，如需交付 HTML，由 Agent 根据自身审美直接生成独立 HTML 至 `$INVEST_TMP/hermes_reports/` 并命名为 `{公司}-{报告类型}-{期}.html`（含图时内嵌，Hermes 推送，桌面工作区置于会话工作区后展示）；配图见 `../invest-shared/charting.md`。
 3. **自检与 track.py**：改 skill 必跑 `python3 scripts/check_paths.py --all-docs`（MISS=0）及 `sherlock-audit/scripts/audit.py`（若提供）；收尾按 `../invest-shared/archiving.md` §五入账并核销 `track.py`。
 
 ## 四、平台适配

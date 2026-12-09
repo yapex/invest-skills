@@ -26,7 +26,7 @@
 - **数字规范**：全文单币种（非人民币标 `JPY`/`USD`/`HKD` 禁裸 `¥`）；统一「亿元」留 1 位小数，比率差写「百分点」；半年 ROE/周转可 `×2` 年化但加 `*` 注「简单年化，仅参考」；标明一手（文件+行号）/【二手·来源】/【行情·日期】；**时间表一律倒序**（最新期在首行/首列）。
 - **机械断言**：`python3 scripts/check_report.py <报告.md>` 校验条目 ≤120 字且以 ✅/❓/❌/➖ 开头、正文禁出现 `R0\d\d`/`【数据计算】`/`坑点`/`Layer`/`C[1-7]`/`adj`、首尾句、六档中文、单币种、表格倒序。
 - **元信息后置（硬规则）**：第一屏只放标题与第一节；市场/报告期/来源/单位/企业类型/口径限制/免责声明一律放文末 `## 数据口径`（禁标题下挂引用块/元信息表）。
-- **Markdown 唯一真源**：禁直接产 HTML（渲染见 `references/local-orchestration.md` §三）；配图见 `../invest-shared/charting.md`，示范见 `examples/cloud-report-sample.md`，验收跑 `lint_report.py` + `check_report.py`。
+- **Markdown 验收真源**：MD 为归档与门禁验收真源（如需交付 HTML，由 Agent 根据自身审美直接生成，不绑固定转换器/模板，见 `references/local-orchestration.md` §三）；配图见 `../invest-shared/charting.md`，示范见 `examples/cloud-report-sample.md`，验收跑 `lint_report.py` + `check_report.py`。
 
 ## 合规 Markdown 骨架
 

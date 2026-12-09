@@ -1,7 +1,7 @@
 # AGENTS.md — 项目知识
 
 > 给在这里干活与安装/运行本仓的 Agent 读。仓库全貌与人工上手见 `README.md`，这里放**安装执行顺序、轻量依赖护栏与会做错事的硬规则**。
-> 最后更新：2026-12-08
+> 最后更新：2026-12-09
 
 ## 一、这是什么
 
@@ -56,7 +56,7 @@ skills/
 python3 skills/invest-shared/scripts/check_env.py            # 全仓
 ```
 
-判据：只允许标准库 + 5 库；`try` 体内 import 且 handler 捕获 `ImportError` → 记 OPTIONAL（只报 INFO）；`try` 体内但没有捕获 `ImportError` → 判「假降级」违规。`skills/<name>/` 下带 `pyproject.toml` 的联网 skill（如 `skills/data-pipeline/`）默认跳过（可加 `--include-local` 强制扫描）；其余 4 个核心 skill 与 `tools/` 100% 严格扫描不变。
+判据：只允许标准库 + 5 库；`try` 体内 import 且 handler 捕获 `ImportError` → 记 OPTIONAL（只报 INFO）；`try` 体内但没有捕获 `ImportError` → 判「假降级」违规。`skills/<name>/` 下带 `pyproject.toml` 的联网 skill（如 `skills/data-pipeline/`）默认跳过（可加 `--include-local` 强制扫描）；其余 4 个核心 skill 100% 严格扫描不变。
 
 静态抓「声明了什么」，抓不到「运行时才 import 的分支」。
 
@@ -118,7 +118,7 @@ uv run --isolated --no-project --python 3.10 \
 ## 七、验收基线
 
 ```bash
-# 静态环境检查（4 个核心 skill + tools/ 0 违规）
+# 静态环境检查（4 个核心 skill 0 违规）
 python3 skills/invest-shared/scripts/check_env.py
 # 示例包：三个业务 skill 各自 0 ERROR / 0 WARN / 0 缺口
 # 路径指针：check_paths.py --all-docs 四个 skill（含 data-pipeline）均 MISS=0
@@ -143,7 +143,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 
 | 项 | 状态 |
 |---|---|
-| Markdown → HTML 渲染剥离 | 已完成（2026-12-05）：`build_report_html.py` 已从 `earnings-teardown` 迁出至独立交付工具 `tools/build_report_html.py`，业务 skill 只交 Markdown + 图表清单，且零外部仓库硬编码 |
+| Markdown → HTML 渲染剥离与自主生成 | 已调整（2026-12-09）：已移除 `tools/build_report_html.py` 及 `3r-framework` / `risk-scan` 归档 HTML 模板（原 2026-12-05 自 `earnings-teardown` 迁出）；业务 skill 仍以 Markdown + 可选 PNG 图表为计算、验收与归档真源，如需交付 HTML 呈现则不绑固定转换器或模板，由 Agent 根据自身审美自由生成 |
 | `invest-db` 半剥离 | 拆解只产「候选提取物」（原文片段 + 行号 + 用途），入库归独立流程 |
 | 单期包期数门槛 | 只拿一期季报组包会因期数不足判 ERROR，需逐条登记 `issues`；属契约设计 |
 | 3R 沙箱兼容 | 已完成（静态 `check_env.py` 56 文件 0 违规 + Python 3.10 纯标准库动态冒烟 `test_sandbox_compat.py` 全过） |

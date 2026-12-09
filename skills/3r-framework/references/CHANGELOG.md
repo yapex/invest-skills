@@ -1,5 +1,6 @@
 # 3r-framework 更新日志
 
+- **v3.0.2** (2026-12-09)：移除归档 HTML 模板 `templates/archive/one-pager-template.html` 及文档中对固定 Markdown→HTML 转换脚本的绑定；保留 Markdown + `charts.json`/PNG 为计算、验收与归档真源，如需 HTML 呈现由 Agent 根据自身审美自由生成。
 - **v3.0.1** (2026-12-09)：代码审查加固（P1/P2 全修）：① `pricing_power.py` 补齐 A 股 2020 前 `adv_receipts` + `contract_liab` 无缝合并口径（同步 CN/主需求单）、跨 `deferred_revenue` 断点保护、毛利率持平但毛销差大跌（≤-2pp）恶化预警、负号费用/成本口径告警及全窗高增无危机压测提示 ② `report_assertions.py` 封堵 `Q1` 跨节顶包绕过（定级须位于提价权独立语义块）、收窄 `Q3` 仅匹配「证伪」避免前文「能力圈边界」劫持并强制 `H1–H5` 逐条分行、收紧 `T3` 非表格行须含定量财务数字 ③ 修正 `examples/cloud-report-sample.md` 措辞并补齐 8 项回归单测。
 - **v3.0.0** (2026-12-09)：**v3.0 十项核心重构与提价权闭环**：① 三市场需求单升格毛利/成本、销售(或美股 SG&A)、应收、合同负债为 `degraded` 必填，新增 `scripts/pricing_power.py` 并接入 `run_3r_check.py`（5→6 计算器）② 重构 `SKILL.md` 为 `M0 + B1–B6 + P1–P2 + V1` 十项极简骨架（242→100 余行），合并重复项，降级错认词族机械 grep ③ 行业/场景变体抽离为 `adapters/` 6 个触发式插件（G3 降级为重资产/烟蒂触发插件，主线聚焦 DCF + Reverse DCF + PE 分位），合并 `layout-spec.md` 入 `report-narrative.md`，7 份历史文档归档至 `references/archive/` ④ `report_assertions.py` 移除机械 `T1`、将 `T2` 降为 `WARN`、新增 `Q1`（提价权定级+实证）/ `Q2`（People 定量资本配置）/ `Q3`（H1–H5 量化证伪）三条实质阻断门。
 - **v2.14.2** (2026-12-08)：`templates/charts/render_charts.py` 补充跨平台中文字体回退（`Noto Sans CJK SC` / `WenQuanYi Zen Hei` / `Source Han Sans SC` / `Microsoft YaHei` / `DejaVu Sans`），消除 Linux/Docker 容器与 Windows 离线出图中文乱码（macOS 字体优先级不变）。

@@ -19,7 +19,6 @@ invest-skills/
 ├── README.md  LICENSE(MIT)
 ├── Dockerfile  .dockerignore  docker-compose.yml  .env.example  invest-docker  docker/entrypoint.sh  ← Docker 打包脚本与编排（按需构建，不强制本机常驻镜像）
 ├── .github/workflows/         ci.yml（全量测试门禁）、docker.yml（Docker 构建冒烟与按需发布）
-├── tools/                     build_report_html.py（交付层可选工具：出图 → md2html → base64 内嵌）
 └── skills/                    五个目录默认保持兄弟关系（基础层位置可用 INVEST_SHARED_HOME 覆盖）
     ├── invest-shared/         基础层（纯标准库）
     │   ├── SKILL.md           是什么、怎么用、边界、运行环境硬约束
@@ -238,7 +237,7 @@ uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_
 ## 已知局限
 
 - 分部收入表、产销量、公告标题全表、电话会 transcript 这类**非标量数据不进数据包**，按各 skill `data-requirements.md`「非标量随包材料」另附，校验器不管它们。
-- 作者本机工作流的适配第三方不需要：`invest-shared/` 里 `paths.py`、`platform.toml`、`archiving.md`、`charting.md`、`triage-*.md`、`scripts/triage_check.py` 等；各业务 skill 的 `references/local-orchestration.md`（Hermes / WorkBuddy 派发、vault 归档、HTML 渲染）；`tools/build_report_html.py`（交付层可选工具，依赖外部 `md2html` 脚本，只交 Markdown 可跳过）。
+- 作者本机工作流的适配第三方不需要：`invest-shared/` 里 `paths.py`、`platform.toml`、`archiving.md`、`charting.md`、`triage-*.md`、`scripts/triage_check.py` 等；各业务 skill 的 `references/local-orchestration.md`（本机派发、vault 归档与自主 HTML 呈现约定）。各业务 skill 仍以 Markdown（+ 可选 PNG 图表）作为计算、门禁验收与归档真源；如需交付 HTML 呈现，不再绑定固定转换器或 HTML 模板，改由 Agent 根据自身审美自由生成。
 - 3R 的出图是可选离线能力：没有 matplotlib 的环境跳过，只交 Markdown。
 
 ## License

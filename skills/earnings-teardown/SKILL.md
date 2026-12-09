@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 1.18.0
+version: 1.18.1
 license: MIT
 description: >
   财报拆解/季报拆解：按问题驱动结构逐项拆解上市公司财报（12 类证据全覆盖）（季报/中报/年报/盈利预告），
@@ -10,7 +10,7 @@ description: >
   （初步概览类需求如「弄懂公司」「一页纸」归 3r-framework 技能（原 one-pager），本技能只做已发布财报的逐项拆解。）
 ---
 
-# 财报拆解（earnings-teardown）v1.18.0
+# 财报拆解（earnings-teardown）v1.18.1
 
 > **路径**：相对本目录（`scripts/…`、`references/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
 
@@ -93,7 +93,7 @@ description: >
 
 ## 十三、版本记录
 
-当前版本见 frontmatter `version`（v1.18.0），三处必须一致；版本史见 git log。
+当前版本见 frontmatter `version`（v1.18.1），三处必须一致；版本史见 git log。
 
 ---
 
