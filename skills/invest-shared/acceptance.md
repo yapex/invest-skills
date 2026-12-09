@@ -16,11 +16,11 @@
 - [ ] **诚实标注缺口 ≠ 完成**：必答项写「数据缺口」一律打回补做。
 - [ ] 判卷均附**原文/数字多证据**，单证据定案打回。
 - [ ] 计算复算抽查 + 原文行号核对。
-- [ ] **H7 行数门**：`### 8.3 判断—证伪对照表` 数据行数 M ≥ `## 结论` 编号判断数 N（由 `accept_report.py` H7 机械拦截）。
+- [ ] **H7 证伪闭环门**：`### 5.1`（或历史 `### 8.3`）判断—证伪对照表数据行数 M ≥ `## 结论` 编号判断数 N，且含可观测量化阈值与验证时点（由 `lint_report.py --mode local` / `accept_report.py` H7 拦截）。
 
 ## §二点五 L1 溯源 checklist
 
-L0（`accept_report.py`）通过后，放行前必过 **`./triage-checklist.md`**：
+L0（`lint_report.py --mode local` / `accept_report.py`）通过后，放行前必过 **`./triage-checklist.md`**：
 - 抽样走完「报告行号 → 原文行号 → 复算式」，转抄层必须追到源文件行号；可机械部分跑 `python3 scripts/triage_check.py --report <报告.md> --txt-dir <原文目录>`。
 - **升级阈值**（先修后复核，仍不过再升）：硬伤 ≥1 或疑点 ≥2 → 升 L2 猫头鹰盲审；季报 0 硬伤且疑点 ≤1 → L1 通过（注明未盲审）；中报/年报 L1 通过后仍进 L2。已知样本见 `<hermes-home>/state/invest-failures.md`。
 

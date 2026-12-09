@@ -4,10 +4,10 @@
 
 ## 一、查库闸门（开工前必过）
 
-> **vault 对 invest 流程只写不读**（旧报告不再回读，实体页不再读取防阻塞）；历史核销走 `track.py`，补充披露走 `invest-db`，方法论走 `profiles/`。
+> **vault 对 invest 流程只写不读**（旧报告不再回读，实体页不再读取防阻塞）；历史核销走 `track.py`，补充披露与公司口径走 `invest-db` / 知识库实体页。
 
 1. **台账核销**：跑 `track.py list --company <公司> --status open`，逐条核销上次承诺与证伪条件写进报告；无记录跳过。
-2. **读公司画像**：查 `skills/earnings-teardown/profiles/{公司}.md` 获取口径陷阱、拆分框架与跟踪参数。
+2. **查公司口径陷阱**：优先查 `invest-db`（或知识库实体页）获取口径陷阱、拆分框架与跟踪参数（原 `skills/earnings-teardown/references/archive/profiles/` 为历史归档样例，含过往活数据，禁作当期前提）。
 3. **编排事实数据包**：三件套模式走 §二。
 
 ## 二、事实数据包（历史成果复用）
