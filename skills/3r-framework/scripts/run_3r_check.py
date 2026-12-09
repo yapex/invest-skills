@@ -2,7 +2,7 @@
 """3r-framework 统一预检 + 核心序列计算器汇总入口（纯标准库，Python 3.10 兼容）。
 
 用法（路径相对本 skill 目录）:
-    python3 scripts/run_3r_check.py <bundle.json>                 # 先按市场预检，通过后按序跑 5 个核心纯包计算器
+    python3 scripts/run_3r_check.py <bundle.json>                 # 先按市场预检，通过后按序跑 6 个核心纯包计算器
     python3 scripts/run_3r_check.py <bundle.json> --check-only    # 只做预检，不跑下游计算器
     python3 scripts/run_3r_check.py <bundle.json> --skip-validate # 显式跳过预检，允许带缺口降级继续跑
 
@@ -29,9 +29,10 @@ from _common import SUPPORTED_MARKETS  # noqa: E402
 VALIDATE_MARKET = SCRIPT_DIR / "validate_market.py"
 _MISSING_RE = re.compile(r"\[ERROR\] 缺 ([A-Za-z0-9_]+)")
 
-# 纯读 bundle.json、无需额外随包文件即可运行的 5 个核心序列计算器
+# 纯读 bundle.json、无需额外随包文件即可运行的 6 个核心序列计算器
 CORE_CALCULATORS = (
     ("consistency.py", "1.3 十年一致性 / 3.4 盈利增长"),
+    ("pricing_power.py", "B3 提价权 10 年量化检验"),
     ("gold_content.py", "树干③ 含金量自算（3.1–3.5）"),
     ("shareholder_return.py", "股东回报导向与摊薄史"),
     ("roiic.py", "3.6 增量资本回报记分卡"),
@@ -101,7 +102,7 @@ def preflight(bundle_path: Path, max_names: int = 10) -> tuple[bool, str]:
 
 
 def run_core_calculators(bundle_path: Path) -> int:
-    """按序运行 5 个核心纯包计算器并原样分段输出。"""
+    """按序运行 6 个核心纯包计算器并原样分段输出。"""
     failed = []
     total = len(CORE_CALCULATORS)
     for idx, (filename, label) in enumerate(CORE_CALCULATORS, 1):

@@ -21,15 +21,20 @@
     {"field": "cash_and_equivalents", "min_periods": 10},
     {"field": "interest_bearing_debt", "min_periods": 10},
     {"field": "total_shares", "min_periods": 1, "need_yoy_base": false},
-    {"field": "close", "min_periods": 1, "need_yoy_base": false}
+    {"field": "close", "min_periods": 1, "need_yoy_base": false},
+    {"any_of": ["gross_profit", "operating_cost"], "min_periods": 10, "severity": "degraded"},
+    {"field": "sell_expense", "min_periods": 10, "markets": ["cn", "hk"], "severity": "degraded"},
+    {"field": "sga_expense", "min_periods": 10, "markets": ["us"], "severity": "degraded"},
+    {"field": "accounts_receivable", "min_periods": 10, "severity": "degraded"},
+    {"any_of": ["contract_liab", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
-    "investing_cash_flow", "net_profit", "minority_interest_income", "gross_profit", "operating_cost",
-    "sell_expense", "admin_expense", "rd_expense", "depreciation_amortization", "basic_eps", "diluted_eps",
+    "investing_cash_flow", "net_profit", "minority_interest_income",
+    "admin_expense", "rd_expense", "depreciation_amortization", "basic_eps", "diluted_eps",
     "total_liabilities", "minority_interest_equity", "current_assets", "current_liabilities",
     "short_term_debt", "long_term_debt", "bond_payable", "non_current_liabilities_due_1y",
     "fixed_assets", "construction_in_progress", "intangible_assets", "goodwill", "long_term_investment",
-    "inventory", "accounts_receivable", "contract_liab", "deferred_revenue", "accounts_payable",
+    "inventory", "accounts_payable",
     "other_current_assets", "share_capital", "capital_reserve", "retained_earnings", "taxes_paid", "interest_paid",
     "market_cap", "circ_market_cap", "circ_shares", "dividend_per_share"
   ],
@@ -58,7 +63,9 @@
 | `capital_expenditure` | 3.2/FCF `gold_content.py` | 原文现金付款 > L2；**港股 = 购置物业设备 + 购置无形资产两行合计**（坑点 35；**计提口径禁入包**） | 缺→降级用 `investing_cash_flow` 代理或抽原文；**禁写 0 冒充缺失** |
 | `dividends_paid` / `buyback_paid` | 3.5 分配/五分账/People #1-#2 | 原文 CFF 实付 > L2（A 股含付息在 `note` 标注；港股实付看次年中报） | 全缺→待回源；仅缺一项按 0 并标注；真零回报写 `0.0` |
 | `financing_cash_flow` | 摊薄红旗 `shareholder_return.py` | 原文 > L2 | 缺→People #3/#8 改引原文 |
-| 可选利润/CF 项 | `gross_profit` `operating_cost` `sell/admin/rd_expense` `depreciation_amortization` `investing_cash_flow` `net_profit` `minority_interest_income` `basic_eps` | 原文 > L2（`rd_expense` A 股 2018 后单列，港股取附注近似标「約為」） | 缺→对应判据改引原文或标无法判断 |
+| `gross_profit` / `operating_cost` (`degraded`) | B3 提价权 `pricing_power.py` | 原文 > L2（CN 常取 `operating_cost` 倒算毛利，HK/US 常直披 `gross_profit`） | 金融等无毛利业态登记 `issues` 豁免；未登记报 WARN 并降级 |
+| `sell_expense` (CN/HK) / `sga_expense` (US) (`degraded`) | B3 毛销差 `pricing_power.py` | 原文 > L2；**美股只填 `sga_expense`，禁与 `sell_expense` 混填** | 缺→毛销差降级跳过并标，未登记报 WARN |
+| 可选利润/CF 项 | `admin_expense` `rd_expense` `depreciation_amortization` `investing_cash_flow` `net_profit` `minority_interest_income` `basic_eps` | 原文 > L2（`rd_expense` A 股 2018 后单列，港股取附注近似标「約為」） | 缺→对应判据改引原文或标无法判断 |
 
 ### 资产负债表与行情序列（时点口径 + 市场序列）
 
@@ -68,7 +75,9 @@
 | `total_assets` / `total_liabilities` / 流动项 | 杠杆检查、G3 净现金、3.6 NWC | 原文 > L2 | 缺→不报对应比率，禁流动资产替总资产 |
 | `cash_and_equivalents` | G3 `--cash-net`、烟蒂门 | 原文「货币资金」行 > L2（结构化源常偏小） | 缺→人工核净现金；烟蒂门不判 |
 | `interest_bearing_debt` (`short/long_term_debt`) | G3 全资本与净现金 | 原文附注 > L2（港股优先 `long_term_debt`） | 缺→G3 全资本退出 |
-| 可选 BS 项 | `fixed_assets` `construction_in_progress` `intangible_assets` `goodwill` `inventory` `accounts_receivable` `contract_liab` `share_capital` 等 | 原文 > L2（无商誉写 `0.0`） | 缺→3.6 IC 列明缺项（不编数） |
+| `accounts_receivable` (`degraded`) | B3 渠道压货检验 `pricing_power.py` | 原文 > L2（含应收票据及应收账款口径须前后一致） | 缺→渠道赊销预警降级并标 |
+| `contract_liab` / `deferred_revenue` (`degraded`) | B3 预收款健康度 `pricing_power.py` | 原文 > L2（港美股用 `deferred_revenue` 并须声明 `basis`） | 无预收商业模式在 `issues` 登记豁免；未登记报 WARN |
+| 可选 BS 项 | `fixed_assets` `construction_in_progress` `intangible_assets` `goodwill` `inventory` `share_capital` 等 | 原文 > L2（无商誉写 `0.0`） | 缺→3.6 IC 列明缺项（不编数） |
 | `total_shares` | 市值、G3 每股、DCF、股东总账两端 | 原文股本附注 > L2 > L3；unit `shares`/`shares_mn`；**回购注销须逐期给**（坑点 36） | 缺→`basic_eps` 倒推；全缺则市值不算 |
 | `close` / `market_series.close` | 现价、`--mv-base`、年末/期初市值 | L2 > L3；`adjust` 必为 `none`（禁用前复权/记忆旧价） | 缺→刷新或入 `issues` 标 `[推算]` |
 | `market_series.pe_ttm` | PE 十年分位 `pe_percentile.py` `buyback_percentile.py` `build_pe_series.py` | L2 > L3；≥60 月度点；**逐点取该日已披露最新 TTM**（禁沿用 `as_of` TTM）；必标 `method` 与 `meta.disclosures`；跨币种按 `as_of` 汇率折算并在 `note` 写明 | 缺/有效点 `<80%`→分位只作参考，回购记分卡不判 |
@@ -102,8 +111,9 @@
 
 | 脚本 | 核心输入与特殊参数 | 产出 |
 |---|---|---|
-| `run_3r_check.py <bundle>` | 统一入口：先 `validate_market.py`（`--check-only` / `--skip-validate`） | 串联下方五计算器 |
+| `run_3r_check.py <bundle>` | 统一入口：先 `validate_market.py`（`--check-only` / `--skip-validate`） | 串联下方六计算器 |
 | `consistency.py` | `total_revenue`/`operating_revenue`, `parent_net_profit`, `--verify-dir` | CAGR / 下滑年 / 原文抽验 |
+| `pricing_power.py` | `gross_profit`/`operating_cost`, `sell_expense`/`sga_expense`, `accounts_receivable`, `contract_liab`/`deferred_revenue` | 毛利率稳态 / 毛销差 / 压货 / 成本传导 / 压力年抗跌 |
 | `gold_content.py` | 净利/OCF/CapEx(`investing_cash_flow`代理)/权益/分红回购/`total_shares`/`close`；`--shares` 传**股**，`--mv-base` 传 `年:亿` | 3.1–3.5 全指标与股东总账 |
 | `shareholder_return.py` | `financing_cash_flow`, `parent_net_profit` | 融资净流出占比与摊薄史 |
 | `roiic.py` | `deduct_profit`/`parent_net_profit`, NWC+长期资产；`--mkt1` `--np-file` `--xbrl-file` | 3.6 记分卡 v2 与存量 ROIC |

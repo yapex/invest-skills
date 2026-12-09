@@ -528,7 +528,14 @@ def test_sample_bundle_passes_requirements():
     b = _sample()
     assert b["issues"] == []
     req = _requirements()
-    assert {i["field"] for i in req["required"]} <= set(b["fields"])                      # 必需字段齐全
+    market = b["meta"]["market"]
+    for i in req["required"]:
+        if i.get("markets") and market not in i["markets"]:
+            continue
+        if "any_of" in i:
+            assert any(f in b["fields"] for f in i["any_of"]), i
+        else:
+            assert i["field"] in b["fields"], i                                               # 必需字段齐全
     known = set(json.loads((SHARED / "standard-fields.json").read_text(encoding="utf-8"))["fields"])
     assert set(b["fields"]) <= known and set(req["optional"]) <= known                       # 只用标准名（比率不进表）
     for item in req["market_series"]:

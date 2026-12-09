@@ -78,7 +78,7 @@ def test_run_3r_check_valid_bundle_check_only():
 
 
 def test_run_3r_check_valid_bundle_full_pipeline():
-    """合规示例包默认模式：预检 + 5 个核心计算器全部 exit 0 且分段输出齐全。"""
+    """合规示例包默认模式：预检 + 6 个核心计算器全部 exit 0 且分段输出齐全。"""
     proc = subprocess.run(
         [sys.executable, str(RUN_3R_CHECK), str(SAMPLE_BUNDLE)],
         capture_output=True,
@@ -87,13 +87,14 @@ def test_run_3r_check_valid_bundle_full_pipeline():
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
     for name in (
         "consistency.py",
+        "pricing_power.py",
         "gold_content.py",
         "shareholder_return.py",
         "roiic.py",
         "pe_percentile.py",
     ):
         assert name in proc.stdout, f"缺少 {name} 分段输出"
-    assert "5/5 个核心计算器全部完成" in proc.stdout
+    assert "6/6 个核心计算器全部完成" in proc.stdout
 
 
 def test_run_3r_check_missing_required_exits_2_with_diff_hint(tmp_path):

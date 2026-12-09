@@ -24,6 +24,7 @@ scripts/market_specs.py
 scripts/validate_market.py
 scripts/run_3r_check.py
 scripts/consistency.py
+scripts/pricing_power.py
 scripts/gold_content.py
 scripts/shareholder_return.py
 scripts/roiic.py

@@ -46,6 +46,8 @@ def _clone_sample(tmp_path, name="bundle.json", market="cn", currency="CNY",
         doc["meta"].pop("fiscal_year_end", None)
     for f in drop_fields:
         doc["fields"].pop(f, None)
+    if market == "us" and "sell_expense" in doc["fields"] and "sga_expense" not in doc["fields"]:
+        doc["fields"]["sga_expense"] = doc["fields"].pop("sell_expense")
     # 同步所有字段与 market_series 的 unit/currency，保证跨市场校验零币种冲突
     for f in doc["fields"].values():
         u = f.get("unit", "")
@@ -81,13 +83,29 @@ def test_market_specs_completeness_and_requirements_files():
         req = vb.load_requirements(req_path)
         assert req.get("required") and req.get("market_series")
         fields = [item.get("field") for item in req["required"] if "field" in item]
+        any_of_groups = [item["any_of"] for item in req["required"] if "any_of" in item]
+        sev_map = {
+            (item.get("field") or "|".join(item["any_of"])): item.get("severity")
+            for item in req["required"]
+        }
+        assert ["gross_profit", "operating_cost"] in any_of_groups
+        assert ["contract_liab", "deferred_revenue"] in any_of_groups
+        assert "accounts_receivable" in fields
+        assert sev_map["gross_profit|operating_cost"] == "degraded"
+        assert sev_map["contract_liab|deferred_revenue"] == "degraded"
+        assert sev_map["accounts_receivable"] == "degraded"
         if m == "cn":
             assert "total_revenue" in fields and "deduct_profit" in fields
+            assert "sell_expense" in fields and sev_map["sell_expense"] == "degraded"
             assert spec["require_fiscal_year_end"] is False
         else:
             assert "deduct_profit" not in fields
-            any_of_groups = [item["any_of"] for item in req["required"] if "any_of" in item]
             assert ["total_revenue", "operating_revenue"] in any_of_groups
+            if m == "hk":
+                assert "sell_expense" in fields and sev_map["sell_expense"] == "degraded"
+            else:
+                assert "sga_expense" in fields and sev_map["sga_expense"] == "degraded"
+                assert "sell_expense" not in fields
             assert spec["require_fiscal_year_end"] is (m == "us")
 
 
@@ -227,6 +245,11 @@ def test_scripts_market_specs_and_currency_suffix_on_us_bundle(tmp_path):
     r_bb = _run(SCRIPTS / "buyback_percentile.py", us_bundle, "--buyback-file", flows)
     assert r_bb.returncode == 0, r_bb.stdout + r_bb.stderr
     assert "合计回购 2.0 亿 USD" in r_bb.stdout and "金额(亿 USD)" in r_bb.stdout
+
+    # pricing_power.py：US 使用合并 sga_expense 口径并带「亿 USD」表头
+    r_pp = _run(SCRIPTS / "pricing_power.py", us_bundle)
+    assert r_pp.returncode == 0, r_pp.stdout + r_pp.stderr
+    assert "营收(亿 USD)" in r_pp.stdout and "SG&A率" in r_pp.stdout and "毛-SG&A差" in r_pp.stdout
 
 
 # ─────────────────────────── 三市场实跑暴露缺陷回归单测 ───────────────────────────

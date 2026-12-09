@@ -21,15 +21,19 @@
     {"field": "cash_and_equivalents", "min_periods": 10},
     {"field": "interest_bearing_debt", "min_periods": 10},
     {"field": "total_shares", "min_periods": 1, "need_yoy_base": false},
-    {"field": "close", "min_periods": 1, "need_yoy_base": false}
+    {"field": "close", "min_periods": 1, "need_yoy_base": false},
+    {"any_of": ["gross_profit", "operating_cost"], "min_periods": 10, "severity": "degraded"},
+    {"field": "sga_expense", "min_periods": 10, "severity": "degraded"},
+    {"field": "accounts_receivable", "min_periods": 10, "severity": "degraded"},
+    {"any_of": ["contract_liab", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
-    "investing_cash_flow", "net_profit", "minority_interest_income", "gross_profit", "operating_cost",
-    "sga_expense", "sell_expense", "admin_expense", "rd_expense", "depreciation_amortization", "basic_eps", "diluted_eps",
+    "investing_cash_flow", "net_profit", "minority_interest_income",
+    "sell_expense", "admin_expense", "rd_expense", "depreciation_amortization", "basic_eps", "diluted_eps",
     "total_liabilities", "minority_interest_equity", "current_assets", "current_liabilities",
     "short_term_debt", "long_term_debt", "bond_payable", "non_current_liabilities_due_1y",
     "fixed_assets", "construction_in_progress", "intangible_assets", "goodwill", "long_term_investment",
-    "inventory", "accounts_receivable", "contract_liab", "deferred_revenue", "accounts_payable",
+    "inventory", "accounts_payable",
     "other_current_assets", "share_capital", "capital_reserve", "retained_earnings", "taxes_paid", "interest_paid",
     "market_cap", "circ_market_cap", "circ_shares", "dividend_per_share"
   ],
@@ -46,3 +50,4 @@
 2. **收入与利润科目**：美股利润表列 Total revenues / Net sales（优先 `total_revenue`，兼容旧包 `operating_revenue`），不含 A 股专属 `deduct_profit`。
 3. **深历史与股本修正**：美股十年序列走 SEC XBRL companyfacts（只取 10-K、duration 350–380 天）；拆股股本须按 `filed` 日期逐条修正（`data-requirements.md` §四 第 5/13 条）。
 4. **G3 估值口径**：全资本采用 `parent_equity` + `interest_bearing_debt`（缺则互换兜底），报表与行情同为 USD，允许自动从包内 `operating_profit` FY 序列算 E₀（也支持 `--e0-pre` 覆盖），无需 `--fx-to-cny`；默认主档 WACC 9%（网格 `0.08, 0.09, 0.10`，可由 `--wacc` 覆盖）。
+5. **提价权检验字段（`severity: "degraded"`）**：美股利润表只列合并 `sga_expense`（禁与 `sell_expense` 混填），搭配 `gross_profit`/`operating_cost`、`accounts_receivable`、`contract_liab`/`deferred_revenue` 供 `pricing_power.py` 检验；金融业或无相关科目时在 `issues` 登记即可豁免。
