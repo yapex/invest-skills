@@ -685,6 +685,258 @@ def _print_bundle(bundle, show_financing=False):
               f"预收={fmt(r['contract_liab'])}({dl}) 毛利率={gm} | 环比 {chg}")
 
 
+# ---------------------------------------------------------------- 质量穿透（比率桥 / 归属 / 资产端）
+
+_BRIDGE_ITEMS = (
+    ("gross_margin", "毛利率"),
+    ("tax_surcharge_rate", "税附率"),
+    ("opex_rate", "费用率"),
+    ("rd_rate", "研发费用率"),
+    ("int_exp_rate", "利息费用率"),
+    ("core_profit_margin", "核心利润率"),
+    ("parent_net_margin", "归母净利率"),
+)
+
+
+def calc_margin_bridge(bundle, period=None):
+    """毛利率→净利率比率桥（目标期 vs 上年同期，全缺失项为 None 不按 0 计）。"""
+    meta = (bundle or {}).get("meta") or {}
+    market = market_specs.normalize_market(meta.get("market"))
+    cur = period or meta.get("data_through")
+    cur_canon = (canonical_period(cur) or cur) if cur else None
+    prev = prev_year(cur_canon) if cur_canon else None
+    prev_canon = (canonical_period(prev) or prev) if prev else None
+    cur_keys = _same_order_keys(cur_canon) if cur_canon else []
+    prev_keys = _same_order_keys(prev_canon) if prev_canon else []
+
+    rev_cur, rev_field = revenue_for_ratios(bundle, cur_keys) if cur_keys else (None, None)
+    if prev_keys and rev_field:
+        rev_prev = _first_known_cell(bundle, (rev_field,), prev_keys)[0]
+    elif prev_keys:
+        rev_prev, _ = revenue_for_ratios(bundle, prev_keys)
+    else:
+        rev_prev = None
+
+    def _rates_for(keys, rev_val):
+        if not keys or rev_val is None or rev_val == 0:
+            return {k: None for k, _ in _BRIDGE_ITEMS}, None
+        cost = _first_known_cell(bundle, ("operating_cost",), keys)[0]
+        tax = _first_known_cell(bundle, ("tax_surcharge",), keys)[0]
+        sell = _first_known_cell(bundle, ("sell_expense",), keys)[0]
+        admin = _first_known_cell(bundle, ("admin_expense",), keys)[0]
+        sga = _first_known_cell(bundle, ("sga_expense",), keys)[0]
+        rd = _first_known_cell(bundle, ("rd_expense",), keys)[0]
+        int_exp = _first_known_cell(bundle, ("interest_expense",), keys)[0]
+        parent_np = _first_known_cell(bundle, ("parent_net_profit",), keys)[0]
+
+        opex_rate = None
+        opex_basis = None
+        if sga is not None:
+            opex_rate = _pct(sga, rev_val)
+            opex_basis = "sga"
+        elif sell is not None and admin is not None:
+            opex_rate = _pct(sell + admin, rev_val)
+            opex_basis = "sell+admin"
+
+        core_info = calc_core_profit(
+            {
+                "rev": rev_val,
+                "cost": cost,
+                "tax_surcharge": tax,
+                "sell_exp": sell,
+                "admin_exp": admin,
+                "sga": sga,
+                "rd": rd,
+                "int_exp": int_exp,
+            },
+            market,
+        )
+        core_margin = _pct(core_info["value"], rev_val) if core_info["value"] is not None else None
+        rates = {
+            "gross_margin": calc_gross_margin(rev_val, cost),
+            "tax_surcharge_rate": None if market == "us" else _pct(tax, rev_val),
+            "opex_rate": opex_rate,
+            "rd_rate": _pct(rd, rev_val),
+            "int_exp_rate": None if market == "us" else _pct(int_exp, rev_val),
+            "core_profit_margin": core_margin,
+            "parent_net_margin": _pct(parent_np, rev_val),
+        }
+        return rates, opex_basis
+
+    cur_rates, cur_opex_basis = _rates_for(cur_keys, rev_cur)
+    prev_rates, prev_opex_basis = _rates_for(prev_keys, rev_prev)
+    items = []
+    for key, label in _BRIDGE_ITEMS:
+        exempt = market == "us" and key in ("tax_surcharge_rate", "int_exp_rate")
+        c_val = cur_rates.get(key)
+        p_val = prev_rates.get(key)
+        if key == "opex_rate" and cur_opex_basis and prev_opex_basis and cur_opex_basis != prev_opex_basis:
+            delta_pp = None
+        elif c_val is not None and p_val is not None:
+            delta_pp = c_val - p_val
+        else:
+            delta_pp = None
+        items.append({
+            "key": key,
+            "label": label,
+            "curr": c_val,
+            "prev": p_val,
+            "delta_pp": delta_pp,
+            "exempt": exempt,
+        })
+    return {
+        "period": cur_canon,
+        "prev_period": prev_canon,
+        "market": market,
+        "rev_field": rev_field,
+        "opex_basis": cur_opex_basis,
+        "items": items,
+    }
+
+
+def calc_attribution_check(bundle, period=None):
+    """归属切割三行核对（归母 + 少数 vs 净利）及少数损益/权益占比背离预警。"""
+    meta = (bundle or {}).get("meta") or {}
+    cur = period or meta.get("data_through")
+    cur_canon = (canonical_period(cur) or cur) if cur else None
+    keys = _same_order_keys(cur_canon) if cur_canon else []
+
+    net = _first_known_cell(bundle, ("net_profit",), keys)[0] if keys else None
+    parent = _first_known_cell(bundle, ("parent_net_profit",), keys)[0] if keys else None
+    mi_inc = _first_known_cell(bundle, ("minority_interest_income",), keys)[0] if keys else None
+    tot_eq = _first_known_cell(bundle, ("total_equity",), keys)[0] if keys else None
+    mi_eq = _first_known_cell(bundle, ("minority_interest_equity",), keys)[0] if keys else None
+
+    sum_diff_pct = (
+        _pct((parent + mi_inc) - net, abs(net))
+        if net is not None and net != 0 and parent is not None and mi_inc is not None
+        else None
+    )
+    mi_income_ratio = (
+        _pct(mi_inc, net)
+        if net is not None and net > 0 and mi_inc is not None
+        else None
+    )
+    mi_equity_ratio = (
+        _pct(mi_eq, tot_eq)
+        if tot_eq is not None and tot_eq > 0 and mi_eq is not None
+        else None
+    )
+    ratio_gap_pp = (
+        mi_income_ratio - mi_equity_ratio
+        if mi_income_ratio is not None and mi_equity_ratio is not None
+        else None
+    )
+    warning = (
+        "少数损益占比与少数权益占比背离超10pct，提示核查明股实债/体外藏亏嫌疑（可联动 risk-scan R065）"
+        if ratio_gap_pp is not None and abs(ratio_gap_pp) > 10.0
+        else None
+    )
+    return {
+        "period": cur_canon,
+        "net_profit": net,
+        "parent_net_profit": parent,
+        "minority_interest_income": mi_inc,
+        "total_equity": tot_eq,
+        "minority_interest_equity": mi_eq,
+        "sum_diff_pct": sum_diff_pct,
+        "mi_income_ratio": mi_income_ratio,
+        "mi_equity_ratio": mi_equity_ratio,
+        "ratio_gap_pp": ratio_gap_pp,
+        "warning": warning,
+    }
+
+
+def calc_capex_asset_check(bundle, n=3):
+    """资产端固定资产/在建工程近 n 期绝对值（亿元）、环比变化与疑似转固信号。"""
+    E = 1e8
+    rows, prev = [], None
+    for period in _periods(bundle, ("fixed_assets", "construction_in_progress")):
+        fa_raw = _value(bundle, "fixed_assets", period)
+        cip_raw = _value(bundle, "construction_in_progress", period)
+        chg, chg_na = {}, {}
+        for field, cur_v in (("fixed_assets", fa_raw), ("construction_in_progress", cip_raw)):
+            prev_v = prev["_raw"][field] if prev is not None else None
+            if cur_v is None:
+                reason = "本期无值"
+            elif prev is None:
+                reason = "无上期"
+            elif prev_v is None:
+                reason = "上期无值"
+            elif prev_v == 0:
+                reason = "分母为0"
+            else:
+                reason = None
+            chg[field] = _pct(cur_v - prev_v, prev_v) if reason is None else None
+            chg_na[field] = reason
+        fa_chg = chg["fixed_assets"]
+        cip_chg = chg["construction_in_progress"]
+        transfer_signal = (
+            cip_chg is not None and fa_chg is not None and cip_chg < 0 and fa_chg > 0
+        )
+        row = {
+            "period": canonical_period(period) or period,
+            "fixed_assets": round(fa_raw / E, 4) if fa_raw is not None else None,
+            "construction_in_progress": round(cip_raw / E, 4) if cip_raw is not None else None,
+            "chg": chg,
+            "chg_na": chg_na,
+            "transfer_signal": transfer_signal,
+            "signal_note": "在建工程环比下降且固定资产环比上升，疑似转固信号，前瞻折旧成本压力" if transfer_signal else None,
+            "_raw": {"fixed_assets": fa_raw, "construction_in_progress": cip_raw},
+        }
+        rows.append(row)
+        prev = row
+    out = rows[-n:] if n else rows
+    return [{k: v for k, v in r.items() if k != "_raw"} for r in out]
+
+
+def _print_quality_checks(bundle, period):
+    """打印质量穿透段（比率桥 / 归属切割 / 资产端转固监测）。"""
+    print("\n== 质量穿透（比率桥 / 归属 / 资产端） ==")
+    bridge = calc_margin_bridge(bundle, period)
+    p_cur = bridge.get("period") or "（未指定）"
+    p_prev = bridge.get("prev_period") or "N/A"
+    print(f"-- 毛利率→净利率比率桥（{p_cur} vs {p_prev}） --")
+    items = bridge.get("items") or []
+    if all(it["curr"] is None for it in items):
+        print(f"  {NA_MISS}")
+    else:
+        for it in items:
+            if it["exempt"]:
+                print(f"  {it['label']}: N/A（该市场无此科目，不报缺）")
+                continue
+            cur_s = f"{it['curr']:.2f}%" if it["curr"] is not None else "N/A"
+            prev_s = f"{it['prev']:.2f}%" if it["prev"] is not None else "N/A"
+            delta_s = f"（{it['delta_pp']:+.2f}pp）" if it["delta_pp"] is not None else ""
+            print(f"  {it['label']}: 本期 {cur_s} vs 上年同期 {prev_s}{delta_s}")
+
+    attr = calc_attribution_check(bundle, period)
+    print(f"-- 归属切割核验（{attr.get('period') or p_cur}） --")
+    if all(attr.get(k) is None for k in ("sum_diff_pct", "mi_income_ratio", "mi_equity_ratio")):
+        print(f"  {NA_MISS}")
+    else:
+        diff_s = f"{attr['sum_diff_pct']:+.4f}%" if attr["sum_diff_pct"] is not None else "N/A"
+        mi_inc_s = f"{attr['mi_income_ratio']:.2f}%" if attr["mi_income_ratio"] is not None else "N/A"
+        mi_eq_s = f"{attr['mi_equity_ratio']:.2f}%" if attr["mi_equity_ratio"] is not None else "N/A"
+        gap_s = f"{attr['ratio_gap_pp']:+.2f}pp" if attr["ratio_gap_pp"] is not None else "N/A"
+        print(f"  归属切割差={diff_s}  少数损益占比={mi_inc_s}  少数权益占比={mi_eq_s}  占比差={gap_s}")
+        if attr.get("warning"):
+            print(f"  提示：{attr['warning']}")
+
+    assets = calc_capex_asset_check(bundle, n=3)
+    print("-- 资产端转固监测（近 3 期） --")
+    if not assets:
+        print(f"  {NA_MISS}")
+    else:
+        fmt = lambda v: f"{v:,.2f}" if v is not None else "N/A"
+        for r in assets:
+            fa_chg = _chg_val(r["chg"]["fixed_assets"], r["chg_na"]["fixed_assets"])
+            cip_chg = _chg_val(r["chg"]["construction_in_progress"], r["chg_na"]["construction_in_progress"])
+            sig = f"  [转固信号：{r['signal_note']}]" if r["transfer_signal"] else ""
+            print(f"  {r['period']}: 固定资产={fmt(r['fixed_assets'])}亿(环比 {fa_chg}) "
+                  f"在建工程={fmt(r['construction_in_progress'])}亿(环比 {cip_chg}){sig}")
+
+
 # ---------------------------------------------------------------- 原文直提（raw_inputs，契约 references/raw_inputs.md）
 # 双轨输入：bundle.json（结构化包，字段块）与 raw_inputs.json（原文直提，periods）。
 # 两条路**共用同一套公式函数**：raw 只在入口被换算成内存里的等价 bundle（raw_to_bundle），
@@ -1458,6 +1710,7 @@ def main():
 
     if bundle:
         _print_bundle(bundle, show_financing=a.show_financing)
+        _print_quality_checks(bundle, identity_period)
 
     if identities and not a.no_strict:
         print_identities(identities, identity_period)

@@ -3214,3 +3214,185 @@ def test_skill_version_three_places_match():
     assert f"# 财报拆解（earnings-teardown）v{ver}" in text
     assert f"frontmatter `version`（v{ver}）" in text
 
+
+# ================================================================ 质量穿透（比率桥 / 归属 / 资产端）
+
+def test_calc_margin_bridge_cn_complete_and_yoy_delta():
+    mod = load("calc_verify")
+    b = _bundle(
+        income={
+            "2025Q3": {
+                "operating_revenue": 100.0e8, "operating_cost": 40.0e8,
+                "tax_surcharge": 2.0e8, "sell_expense": 10.0e8, "admin_expense": 5.0e8,
+                "rd_expense": 3.0e8, "interest_expense": 1.0e8, "parent_net_profit": 30.0e8,
+            },
+            "2026Q3": {
+                "operating_revenue": 120.0e8, "operating_cost": 45.0e8,
+                "tax_surcharge": 3.0e8, "sell_expense": 15.0e8, "admin_expense": 6.0e8,
+                "rd_expense": 6.0e8, "interest_expense": 1.2e8, "parent_net_profit": 36.0e8,
+            },
+        }
+    )
+    res = mod.calc_margin_bridge(b, "2026Q3")
+    assert res["period"] == "FY2026Q3"
+    assert res["prev_period"] == "FY2025Q3"
+    assert res["market"] == "cn"
+    assert res["rev_field"] == "operating_revenue"
+    by_key = {item["key"]: item for item in res["items"]}
+    assert by_key["gross_margin"]["curr"] == pytest.approx(62.5)
+    assert by_key["gross_margin"]["prev"] == pytest.approx(60.0)
+    assert by_key["gross_margin"]["delta_pp"] == pytest.approx(2.5)
+    assert by_key["tax_surcharge_rate"]["curr"] == pytest.approx(2.5)
+    assert by_key["opex_rate"]["curr"] == pytest.approx(17.5)
+    assert by_key["opex_rate"]["prev"] == pytest.approx(15.0)
+    assert by_key["opex_rate"]["delta_pp"] == pytest.approx(2.5)
+    assert by_key["rd_rate"]["curr"] == pytest.approx(5.0)
+    assert by_key["int_exp_rate"]["curr"] == pytest.approx(1.0)
+    # 2026Q3 核心利润 = 120 - 45 - 3 - 15 - 6 - 6 - 1.2 = 43.8 -> 43.8/120 = 36.5%
+    assert by_key["core_profit_margin"]["curr"] == pytest.approx(36.5)
+    assert by_key["parent_net_margin"]["curr"] == pytest.approx(30.0)
+
+
+def test_calc_margin_bridge_us_exempts_tax_and_interest_and_uses_sga():
+    mod = load("calc_verify")
+    b = _bundle(
+        income={
+            "2025Q3": {"total_revenue": 200.0e8, "operating_cost": 100.0e8, "sga_expense": 20.0e8,
+                       "rd_expense": 10.0e8, "parent_net_profit": 50.0e8},
+            "2026Q3": {"total_revenue": 250.0e8, "operating_cost": 120.0e8, "sga_expense": 25.0e8,
+                       "rd_expense": 15.0e8, "parent_net_profit": 70.0e8},
+        }
+    )
+    b["meta"]["market"] = "us"
+    res = mod.calc_margin_bridge(b, "2026Q3")
+    by_key = {item["key"]: item for item in res["items"]}
+    assert res["opex_basis"] == "sga"
+    assert by_key["tax_surcharge_rate"]["exempt"] is True
+    assert by_key["tax_surcharge_rate"]["curr"] is None
+    assert by_key["int_exp_rate"]["exempt"] is True
+    assert by_key["int_exp_rate"]["curr"] is None
+    assert by_key["opex_rate"]["curr"] == pytest.approx(10.0)
+    assert by_key["rd_rate"]["curr"] == pytest.approx(6.0)
+    assert by_key["core_profit_margin"]["curr"] == pytest.approx((250 - 120 - 25 - 15) / 250 * 100)
+
+
+def test_calc_margin_bridge_missing_fields_stay_none_never_zero():
+    mod = load("calc_verify")
+    b = _bundle(income={"2026Q3": {"operating_revenue": 100.0e8, "operating_cost": 60.0e8}})
+    res = mod.calc_margin_bridge(b, "2026Q3")
+    by_key = {item["key"]: item for item in res["items"]}
+    assert by_key["gross_margin"]["curr"] == pytest.approx(40.0)
+    for k in ("tax_surcharge_rate", "opex_rate", "rd_rate", "int_exp_rate", "core_profit_margin", "parent_net_margin"):
+        assert by_key[k]["curr"] is None
+        assert by_key[k]["delta_pp"] is None
+
+
+def test_calc_attribution_check_normal_and_divergence_warning():
+    mod = load("calc_verify")
+    b_ok = _bundle(
+        income={"2026Q3": {"net_profit": 100.0e8, "parent_net_profit": 92.0e8, "minority_interest_income": 8.0e8}},
+        balance={"2026Q3": {"total_equity": 500.0e8, "minority_interest_equity": 40.0e8}},
+    )
+    r_ok = mod.calc_attribution_check(b_ok, "2026Q3")
+    assert r_ok["sum_diff_pct"] == pytest.approx(0.0)
+    assert r_ok["mi_income_ratio"] == pytest.approx(8.0)
+    assert r_ok["mi_equity_ratio"] == pytest.approx(8.0)
+    assert r_ok["ratio_gap_pp"] == pytest.approx(0.0)
+    assert r_ok["warning"] is None
+
+    b_warn = _bundle(
+        income={"2026Q3": {"net_profit": 100.0e8, "parent_net_profit": 75.0e8, "minority_interest_income": 25.0e8}},
+        balance={"2026Q3": {"total_equity": 500.0e8, "minority_interest_equity": 50.0e8}},
+    )
+    r_warn = mod.calc_attribution_check(b_warn, "2026Q3")
+    assert r_warn["mi_income_ratio"] == pytest.approx(25.0)
+    assert r_warn["mi_equity_ratio"] == pytest.approx(10.0)
+    assert r_warn["ratio_gap_pp"] == pytest.approx(15.0)
+    assert r_warn["warning"] and "10pct" in r_warn["warning"]
+
+
+def test_calc_attribution_check_handles_negative_and_missing_safely():
+    mod = load("calc_verify")
+    b = _bundle(
+        income={"2026Q3": {"net_profit": -50.0e8, "parent_net_profit": -40.0e8, "minority_interest_income": -10.0e8}},
+        balance={"2026Q3": {"total_equity": 0.0, "minority_interest_equity": 0.0}},
+    )
+    res = mod.calc_attribution_check(b, "2026Q3")
+    assert res["sum_diff_pct"] == pytest.approx(0.0)
+    assert res["mi_income_ratio"] is None
+    assert res["mi_equity_ratio"] is None
+    assert res["ratio_gap_pp"] is None
+    assert res["warning"] is None
+
+
+def test_calc_capex_asset_check_transfer_signal_and_non_trigger():
+    mod = load("calc_verify")
+    b = _bundle(
+        balance={
+            "2026Q1": {"fixed_assets": 100.0e8, "construction_in_progress": 50.0e8},
+            "2026H1": {"fixed_assets": 110.0e8, "construction_in_progress": 60.0e8},   # 同增，不触发
+            "2026Q3": {"fixed_assets": 132.0e8, "construction_in_progress": 45.0e8},   # 在建降25%，固定升20% → 触发
+        }
+    )
+    rows = mod.calc_capex_asset_check(b, n=3)
+    assert [r["period"] for r in rows] == ["FY2026Q1", "FY2026H1", "FY2026Q3"]
+    assert rows[0]["chg_na"]["fixed_assets"] == "无上期"
+    assert rows[1]["transfer_signal"] is False
+    assert rows[2]["fixed_assets"] == pytest.approx(132.0)
+    assert rows[2]["construction_in_progress"] == pytest.approx(45.0)
+    assert rows[2]["chg"]["fixed_assets"] == pytest.approx(20.0)
+    assert rows[2]["chg"]["construction_in_progress"] == pytest.approx(-25.0)
+    assert rows[2]["transfer_signal"] is True
+    assert rows[2]["signal_note"] and "转固" in rows[2]["signal_note"]
+
+
+def test_calc_verify_sample_bundle_prints_quality_penetration_section(tmp_path):
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "calc_verify.py"), str(SAMPLE_BUNDLE), "--period", "2026Q3"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "== 质量穿透（比率桥 / 归属 / 资产端） ==" in proc.stdout
+    assert "-- 毛利率→净利率比率桥" in proc.stdout
+    assert "-- 归属切割核验" in proc.stdout
+    assert "-- 资产端转固监测" in proc.stdout
+    assert proc.stdout.index("== 序列速览") < proc.stdout.index("== 质量穿透（比率桥 / 归属 / 资产端） ==") < proc.stdout.index("== 会计恒等式（硬闸） ==")
+
+
+def test_calc_margin_bridge_guards_cross_period_denominator_mismatch():
+    """CN 本期用 operating_revenue、上年同期缺 operating_revenue 仅给 total_revenue → 不跨口径算同比变化。"""
+    mod = load("calc_verify")
+    b = _bundle(
+        income={
+            "2025Q3": {"total_revenue": 105.0e8, "operating_cost": 40.0e8},
+            "2026Q3": {"operating_revenue": 120.0e8, "operating_cost": 48.0e8},
+        }
+    )
+    res = mod.calc_margin_bridge(b, "2026Q3")
+    gm = next(i for i in res["items"] if i["key"] == "gross_margin")
+    assert gm["curr"] == pytest.approx(60.0)
+    assert gm["prev"] is None
+    assert gm["delta_pp"] is None
+
+
+def test_calc_capex_asset_check_missing_and_zero_qoq():
+    """资产端五级缺失成因（本期无值/上期无值/分母为0）+ n=3 截断保留前置期对比。"""
+    mod = load("calc_verify")
+    b = _bundle(
+        balance={
+            "2025FY": {"fixed_assets": 80.0e8, "construction_in_progress": 0.0},
+            "2026Q1": {"fixed_assets": 100.0e8, "construction_in_progress": 20.0e8},
+            "2026H1": {"fixed_assets": 110.0e8},
+            "2026Q3": {"fixed_assets": 121.0e8, "construction_in_progress": 10.0e8},
+        }
+    )
+    rows = mod.calc_capex_asset_check(b, n=3)
+    assert [r["period"] for r in rows] == ["FY2026Q1", "FY2026H1", "FY2026Q3"]
+    assert rows[0]["chg"]["fixed_assets"] == pytest.approx(25.0)       # 100 vs 80（来自截断前的 2025FY）
+    assert rows[0]["chg_na"]["construction_in_progress"] == "分母为0"
+    assert rows[1]["chg_na"]["construction_in_progress"] == "本期无值"
+    assert rows[2]["chg_na"]["construction_in_progress"] == "上期无值"
+    assert rows[2]["transfer_signal"] is False
+
+
+
