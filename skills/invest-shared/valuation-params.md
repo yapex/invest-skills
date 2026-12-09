@@ -1,6 +1,6 @@
 # invest 域估值参数共享规范（invest-shared/valuation-params.md）
 
-> **唯一权威版**。买卖区间参数（DCF/折扣/卖出三线/席勒/P1–P4）以此为准；修改须同步核对消费者（`skills/3r-framework/SKILL.md`、`external-valuation-crosscheck.md`、`a-share-case-fenzhong.md` 等）。
+> **唯一权威版**。买卖区间参数（DCF/折扣/卖出三线/席勒/P1–P4）以此为准；修改须同步核对消费者（`skills/3r-framework/SKILL.md`、`adapters/heavy-asset-g3.md`、`references/archive/external-valuation-crosscheck.md`、`references/archive/a-share-case-fenzhong.md` 等）。
 > 关键数字出报告前须回财报原文（L1）抽验，结构化源缺科目即回原文补。
 
 ## 一、买入区间生成（锚点派 DCF）
@@ -17,7 +17,7 @@
   - **下沿** = `min(悲观内在价值 × 0.85, 中性内在价值 × (1 − 35%)) / 股本`
   - **悲观无折价（失败定价线）** = `悲观内在价值 / 股本`（单列一行，与下沿分开）
   - 汇率换算标 `[推算]` 并注明时点汇率。
-- **DCF + G3 默认双跑**：按**谁低以谁为准**压低区间上沿；**盲区例外**（轻资产提价/缩表返还型）若 `G3 每股 < 中性每股价 × 80%`，维持 DCF 区间，正文仅一行注「G3 极端防守底座 = X（轻资产提价盲区，仅参考）」。
+- **主线 DCF + Reverse DCF（G3 按插件触发）**：常规轻资产/品牌/平台标的走三情景 DCF + Reverse DCF（`implied_growth_revalue.py` 反推现价隐含 10 年 `g`）；重资产/周期/公用事业/烟蒂触发 `skills/3r-framework/adapters/heavy-asset-g3.md` 双跑 G3，按**谁低以谁为准**压低区间上沿（轻资产若加跑且 `G3 < 中性 DCF × 80%`，维持 DCF 区间仅注一句底座参考）。
 - **输出格式**：「理想买入区间 [X, Y]」+ 推导摘要（基数/折现率/折扣率来源）。
 
 ## 二、卖出三线（先触发先执行；不给 BUY/SELL 结论）
@@ -36,9 +36,9 @@
 - **P3 温度计**：10 年 PE/PB 分位（>70% 收紧折扣，>90% 禁买）；参考公司回购价位。
 - **P4 逆向开关**：仅树干①②未伤根基且因非长期风险受暂罚时启用；防蟑螂理论。
 
-## 四、外部方法交叉验证（P5，可选）
+## 四、外部方法交叉验证与历史归档（可选）
 
-- 聂夫双模型对照见 `skills/3r-framework/references/external-valuation-crosscheck.md`；周期股席勒法见 `a-share-case-fenzhong.md` §五。区间重叠增信，偏离大查增速/终值假设。
+- 现价隐含 10 年增长率反推已升入 3R v3.0 主线（`implied_growth_revalue.py`）；聂夫双模型与周期股席勒法历史归档见 `skills/3r-framework/references/archive/external-valuation-crosscheck.md` 与 `skills/3r-framework/references/archive/a-share-case-fenzhong.md` §三。区间重叠增信，偏离大查增速/终值假设。
 
 ## 五、净现金口径（持续经营 vs 清算）
 
@@ -54,5 +54,5 @@
 
 ## 六、正文极简与附录留痕
 
-- **正文 Right Price ≤ 半屏 / 全文 10%**：仅含 ①定价表（买入区间+三情景每股+卖出三线）②一句话温度计 ③G3 底座一行。
-- **完整过程入文末「附录：估值计算与复核留痕」**：粘 `dcf_scenario.py --markdown` / `g3_valuation.py` 原文输出（含 `r ±1pp`、G3 明细、3Y IRR 与卖点反解、命令行），正文数字必在附录可溯。
+- **正文 Right Price ≤ 半屏 / 全文 10%**：仅含 ①定价表（买入区间+三情景每股+卖出三线）②一句话温度计与现价隐含 `g`（触发 G3 时附底座一行）。
+- **完整过程入文末「附录：估值计算与复核留痕」**：粘 `dcf_scenario.py --markdown` / `implied_growth_revalue.py`（及重资产触发时的 `g3_valuation.py`）原文输出（含 `r ±1pp`、3Y IRR 与卖点反解、命令行），正文数字必在附录可溯。

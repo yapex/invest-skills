@@ -49,11 +49,8 @@ def _load_market_specs():
     return mod
 
 
-import re
 _PC = _load_market_specs().load_shared_module("path_checker.py", "invest_shared_path_checker")
-PATH_RE = re.compile(
-    _PC.DEFAULT_PATH_RE.pattern.replace("references|", "references|adapters|")
-)
+PATH_RE = _PC.DEFAULT_PATH_RE
 ALLOWED_MISSING = []
 
 

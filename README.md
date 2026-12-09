@@ -7,10 +7,10 @@
 | [`skills/invest-shared`](skills/invest-shared/SKILL.md) | **基础层**：标准字段字典、数据包契约与校验器（含 `market_series` 日 / 周 / 月序列段）、判断准则、估值口径。纯 Python 标准库 | 通用（Python 3.10+，轻量依赖） | —（定义契约） | 定义契约 |
 | [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解**：对已发布的季报 / 中报 / 年报做结论前置、问题驱动的逐项拆解（12 类证据全覆盖、自算核验、管理层解释须引原文） | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
 | [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷**：66 条信号规则（Layer 0 硬伤一票否决 / Layer 1 加权评分 / Layer 2 穿透验证），输出风险等级 + 证据引用 + 判断—证伪对照表 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
-| [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R 穿透与估值**：right business / people / price 十年序列判卷，输出带买入区间 + 卖出三线的报告（只给区间不给 BUY/SELL）；**含 G3 三分式估值模块**（`scripts/g3_valuation.py`、`references/g3-valuation.md`）与**可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 17 / 39 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
+| [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R v3.0 穿透与估值**：M0 + B1–B6（含 `pricing_power.py` B3 提价权检验）+ P1–P2 + V1（DCF + Reverse DCF）十年序列判卷，输出买入区间 + 卖出三线 + H1–H5 证伪表；行业/场景插件在 `adapters/`（含按需触发的 G3 `scripts/g3_valuation.py`）+ **可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 22 / 33 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
 | [`skills/data-pipeline`](skills/data-pipeline/SKILL.md) | **联网数据生产者（V2 Filings-First）**：L1 财报核心（CNINFO/HKEX 全三大表解析 + SEC XBRL L1 + 港股原币归位防 HKD 污染 + L1/L2 对账告警）→ L1.5 电话会索引 → L2 行情与兜底，支持 `--symbols` 并发构建与延迟基准，按契约产出 `bundle.json` + `manifest.json`，零 `acorn` 依赖 | **联网环境**（自带 `pyproject.toml` 由 `uv` 独立管理） | —（上游生产者） | 生产 `close`（不复权增量拼接）与 `pe_ttm` |
 
-以上数字均实测：标准字段表 [`standard-fields.json`](skills/invest-shared/standard-fields.json) **82 个**（利润表 29 / 资产负债表 38 / 现金流量表 9 / 行情与股本 6，全是原始科目，比率不进表）；需求单数字取自各 skill `data-requirements.md` 的 ```json 块，其中 `risk-scan` 与 `3r-framework` 各有 2 个 A 股专属必需项（`markets: ["cn"]`），港美股不强制。
+以上数字均实测：标准字段表 [`standard-fields.json`](skills/invest-shared/standard-fields.json) **82 个**（利润表 29 / 资产负债表 38 / 现金流量表 9 / 行情与股本 6，全是原始科目，比率不进表）；需求单数字取自各 skill `data-requirements.md` 的 ```json 块，其中 `risk-scan` 含 2 个 A 股专属必需项（`markets: ["cn"]`），`3r-framework` 含 4 个市场过滤必需项（A 股专属 `total_revenue`/`deduct_profit`，CN/HK `sell_expense`，US `sga_expense`；5 项提价权组均为 `severity: "degraded"`）。
 
 **核心设计：业务 skill 不碰数据源。** 每个 `data-requirements.md` 只声明要哪些标准字段、最少几期、要不要同比基期、要不要 `market_series` 行情序列；谁准备数据、从哪准备，与它无关。任何 Agent 只要能按 [`data-bundle.md`](skills/invest-shared/data-bundle.md) 准备出一个数据包（JSON，字段名用标准名，`0.0` = 确认为零、`null` = 取不到并在 `issues` 登记），就能跑三个业务 skill。
 
@@ -44,13 +44,14 @@ invest-skills/
     │   ├── scripts/           validate_market.py、lint_report.py、check_report.py、check_paths.py
     │   ├── references/        rules-methodology.md、output-format.md、segments/、local-orchestration.md …；examples/
     │   └── tests/             143 单测（pytest）
-    ├── 3r-framework/          3R 穿透与估值（含 G3）
-    │   ├── SKILL.md  data-requirements.md（17 必需 / 39 可选 + market_series.close / pe_ttm；分市场见 markets/）
-    │   ├── scripts/           固化计算器直接吃 bundle.json：run_3r_check.py、gold_content / pe_percentile / buyback_percentile /
-    │   │                      roiic / market_position / consistency / dcf_scenario / g3_valuation / validate_market / lint_report / check_paths …
+    ├── 3r-framework/          3R v3.0 穿透与估值（十项核心骨架 + 提价权量化 + adapters/ 插件）
+    │   ├── SKILL.md  data-requirements.md（22 必需含 5 项 degraded / 33 可选 + market_series.close / pe_ttm；分市场见 markets/）
+    │   ├── adapters/          6 个按需触发插件（heavy-asset-g3 / bidding-2g2b / regulated-utility / cigar-butt / quick-screen / triage-refresh）
+    │   ├── scripts/           固化计算器直接吃 bundle.json：run_3r_check.py（6 核心）、pricing_power / gold_content / pe_percentile / buyback_percentile /
+    │   │                      roiic / market_position / consistency / dcf_scenario / implied_growth_revalue / g3_valuation / validate_market / lint_report / check_paths …
     │   ├── templates/charts/  render_charts.py、build_pe_series.py：可选离线出图（matplotlib + numpy）
-    │   ├── references/        g3-valuation.md、pitfalls-full.md、local-orchestration.md …；cases/ examples/
-    │   └── tests/             161 单测（pytest）
+    │   ├── references/        pricing-power-crisis-test.md、report-narrative.md、pitfalls-full.md、local-orchestration.md、archive/ …；cases/ examples/
+    │   └── tests/             174 单测（pytest）
     └── data-pipeline/         联网数据生产者（V2 Filings-First；自带 pyproject.toml 由 uv 独立管理，零 acorn 依赖）
         ├── SKILL.md  pyproject.toml  uv.lock
         ├── scripts/           data_pipeline.py（9 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
@@ -182,7 +183,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 4. **运行固化计算器（直接吃 `bundle.json`）**：
    - 财报拆解：`python3 skills/earnings-teardown/scripts/calc_verify.py <bundle.json> [--period YYYYQn]`
    - 财报排雷：`python3 skills/risk-scan/calculators/run_bundle.py <bundle.json>`
-   - 3R + G3：`python3 skills/3r-framework/scripts/run_3r_check.py <bundle.json>`（及按需调用 `gold_content.py` / `g3_valuation.py` / `dcf_scenario.py` 等）
+   - 3R v3.0：`python3 skills/3r-framework/scripts/run_3r_check.py <bundle.json>`（串联 6 个核心计算器含 `pricing_power.py`，及按需 `dcf_scenario.py` / `implied_growth_revalue.py` / `g3_valuation.py`）
 5. **成文、验收与交付**：按业务 skill `SKILL.md` 骨架写出 Markdown 报告，并在交付前过机械 lint：
    ```bash
    # earnings-teardown（完整验收跑 accept_report.py；无转写目录/无配图时跑 lint_report.py 并按需加 --skip-fieldwork）
@@ -198,7 +199,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 ## 快速上手 / 验收命令
 
 ```bash
-# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 930 单测；验完可用 docker rmi invest-skills:local 清理镜像）
+# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 943 单测；验完可用 docker rmi invest-skills:local 清理镜像）
 ./invest-docker test
 
 # 1) 校验示例包：拿各自的需求单校验各自的示例包，三个都应 "0 ERROR, 0 WARN, 0 缺口"（exit 0）
@@ -221,12 +222,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 250 + 143 + 161 = 779）
+# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 250 + 143 + 174 = 792）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 930 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 943 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

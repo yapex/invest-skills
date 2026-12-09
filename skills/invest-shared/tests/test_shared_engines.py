@@ -21,7 +21,7 @@ def test_path_checker_collect_paths_captures_all_groups_and_skips_placeholders()
     text = (
         "参见 ../invest-shared/data-bundle.md、../../invest-shared/standard-fields.json、"
         "data-requirements.md、../data-requirements.md、markets/cn/requirements.md、"
-        "references/rules.md、templates/report.md、scripts/run.py、calculators/calc.py、"
+        "references/rules.md、adapters/heavy-asset-g3.md、templates/report.md、scripts/run.py、calculators/calc.py、"
         "examples/sample.json、tests/test_a.py、cases/a.md、profiles/p.md、"
         "误写 shared/attribution-protocol.md、占位 scripts/<x>.py 和 templates/{y}.md"
     )
@@ -30,6 +30,7 @@ def test_path_checker_collect_paths_captures_all_groups_and_skips_placeholders()
         "../../invest-shared/standard-fields.json",
         "../data-requirements.md",
         "../invest-shared/data-bundle.md",
+        "adapters/heavy-asset-g3.md",
         "calculators/calc.py",
         "cases/a.md",
         "data-requirements.md",

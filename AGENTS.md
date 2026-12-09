@@ -12,7 +12,7 @@ skills/
 ├── invest-shared/       字段字典、数据包契约、校验器、判断准则（基础层，纯标准库，必须与其余 skill 同级安装）
 ├── earnings-teardown/   财报拆解（纯标准库）
 ├── risk-scan/           财报排雷（标准库 + pandas/numpy）
-├── 3r-framework/        3R 分析含 G3 估值（标准库 + 可选 matplotlib）
+├── 3r-framework/        3R v3.0 十项核心 + B3 提价权检验 + adapters/ 触发插件（标准库 + 可选 matplotlib）
 └── data-pipeline/       联网数据生产者（V2 Filings-First：L1 财报核心 → L1.5 电话会 → L2 兜底与行情；独立 pyproject.toml + uv 管理第三方依赖，零 acorn 依赖）
 ```
 
@@ -130,7 +130,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 225 / earnings-teardown 250 / risk-scan 143 / 3r-framework 161**（4 个核心 skill 合计 **779 passed**）+ **data-pipeline 151 passed**（全仓合计 **930 passed**）。
+当前基线：**invest-shared 225 / earnings-teardown 250 / risk-scan 143 / 3r-framework 174**（4 个核心 skill 合计 **792 passed**）+ **data-pipeline 151 passed**（全仓合计 **943 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
@@ -154,6 +154,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 语义拔插全程粘合（`invest-shared` 中性契约 + `data-pipeline --reuse`） | 已完成（2026-12-05）：三业务 skill 零改动、`invest-shared` 零生产者耦合；`data-bundle.md` §0 补齐中性发现与复用两步快检契约（单测守门）；`data-pipeline` `build` 支持 `--reuse`（`manifest.built_date` + `meta.as_of` 双轨新鲜度 + 期次 + 目标需求单四重快检）与 `--refresh`，`SKILL.md` 对齐下游唤醒词与交接协议；全仓合计 **861 passed**（沙箱 4 skill 735 + `data-pipeline` 126） |
 | 放弃 Gemini 云端运行目标 | 已调整（2026-12-07）：实测确认 Gemini 沙箱无法执行脚本，项目不再以 Gemini + Google Drive 为运行目标，统一聚焦本机/服务器/容器等具备 Python 脚本执行能力的通用 Agent 环境；保留轻量依赖白名单、Python 3.10 兼容与零本机路径硬编码作为可移植护栏；历史 `cloud-manifest.txt` / `--mode cloud` / 样例测试暂保留以维持 919 基线，后续按需另开代码清理 |
 | Docker 打包脚本与零配置运行方案 | 已完成并验证（2026-12-08）：新增 `Dockerfile`（双隔离 venv + Node 22 + 预装 `westock-data-skillhub@1.0.5` + `fonts-wqy-zenhei`）、`.dockerignore`、`docker/entrypoint.sh`（自动改写 loopback `LOCAL_PROXY`）、`docker-compose.yml`、`.env.example`、`./invest-docker`、`.github/workflows/docker.yml`、`test_docker_packaging.py` 与 `render_charts.py` 跨平台中文字体回退（`3r-framework` v2.14.2）；实测镜像构建（1.07GB）与容器内 `924 passed` / 双 venv 隔离 / CJK 出图全过（合入 `main` 后全量 **930 passed**）；仓库仅保留打包脚本，本地验证镜像已清理不常驻 |
+| `3r-framework` v3.0 重构与提价权闭环 | 已完成并验证（2026-12-09）：三市场需求单将毛利/成本、`sell_expense`（CN/HK）/ `sga_expense`（US）、应收、合同负债/递延收入升为 `degraded`；新增 `scripts/pricing_power.py` 接入 `run_3r_check.py`（6 核心计算器）；`SKILL.md` 重构为 `M0 + B1–B6 + P1–P2 + V1` 十项骨架（80 行），G3 / 招投标 / 公用事业 / 烟蒂 / 快筛 / 分诊抽离至 `adapters/`，历史文档归档 `references/archive/`；`report_assertions.py` 移除机械 `T1`、`T2` 降为 `WARN`、新增 `Q1–Q3` 实质门；`invest-shared` `path_checker.py` 原生支持 `adapters/`（v1.2.1）；全仓合计 **943 passed**（沙箱 4 skill `792` + `data-pipeline` `151`） |
 
 ## 十、常见坑
 

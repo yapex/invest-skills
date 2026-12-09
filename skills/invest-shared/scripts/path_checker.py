@@ -14,7 +14,7 @@ DEFAULT_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])"
     r"(?:"
     r"(?:\.\./)+[a-z0-9-]+/[\w./-]+\.(?:py|md|sh|json|toml|html)"
-    r"|(?:references|templates|scripts|calculators|examples|tests|cases|profiles|shared)/[\w./-]+\.(?:py|md|sh|json|toml|html)"
+    r"|(?:references|adapters|templates|scripts|calculators|examples|tests|cases|profiles|shared)/[\w./-]+\.(?:py|md|sh|json|toml|html)"
     r"|markets/[\w./-]+\.md"
     r"|(?:\.\./)*data-requirements\.md"
     r")"
