@@ -83,5 +83,5 @@
 ## 二、缺失处置总则
 
 1. 本期 `blocking` 缺 → 暂停回补；历史期缺 → 降级标注并写明原因，禁将 `null` 当 0 或估算。
-2. 同一指标多口径（毛/净 capex、GAAP/调整等）先查原文分清再标标签；坑点 0–30 详规分见 `references/rules-attribution.md` 与 `references/local-ops.md`。
+2. 同一指标多口径（毛/净 capex、GAAP/调整等）先查原文分清再标标签；通用坑点见 `references/rules-methodology.md`，本机操作见 `references/local-orchestration.md`。
 

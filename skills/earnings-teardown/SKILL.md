@@ -1,100 +1,74 @@
 ---
 name: earnings-teardown
-version: 1.18.0
+version: 2.0.0
 license: MIT
 description: >
-  财报拆解/季报拆解：按问题驱动结构逐项拆解上市公司财报（12 类证据全覆盖）（季报/中报/年报/盈利预告），
-  读数据包（../invest-shared/data-bundle.md：L2 结构化序列 + L1 财报原文补位）、自算核验（FCF/毛利率/股数勾稽/分部加总）、
-  管理层解释须引财报/电话会原文。触发词：财报拆解、季报拆解、年报拆解、中报拆解、
-  earnings teardown、拆解财报、XX财报怎么看、财报发布后帮我拆一下。
-  （初步概览类需求如「弄懂公司」「一页纸」归 3r-framework 技能（原 one-pager），本技能只做已发布财报的逐项拆解。）
+  财报拆解/季报拆解：对已发布定期报告（季报/中报/年报/盈利预告）作结论前置、问题驱动的逐项拆解，
+  坚持单季+累计双看、扣非底色、自算核验（五恒等式硬闸+比率桥/归属/转固穿透）、电话会 L1.5 原文对账与实质门验收。
+  触发词：财报拆解、季报拆解、年报拆解、中报拆解、earnings teardown、拆解财报、XX财报怎么看、财报发布后帮我拆一下。
+  （初步概览/护城河与买入区间归 3r-framework；纯财务排雷归 risk-scan；单查电话会归 earnings-call-transcript。）
 ---
 
-# 财报拆解（earnings-teardown）v1.18.0
+# 财报拆解（earnings-teardown）v2.0.0
 
-> **路径**：相对本目录（`scripts/…`、`references/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
+> **路径约定**：相对本目录（`scripts/…`、`references/…`、`adapters/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
+> **核心原则**：① **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默、2×2 分栏）；② **单季 + 累计双看、扣非底色**（禁拿累计掩盖单季拐点）；③ **程序与表达分离**（先跑脚本算齐与五恒等式校验，再写结论前置 7 节报告）；④ **主干极简、特例插件化**（常规拆解走主线，行业/交互变体按需加载 `adapters/<插件>.md`）。
 
-## 文件地图
+## 文档地图
 
-| 用途 | 文件 | 触发时机 |
+| 分类 | 文件 | 触发时机 |
 |---|---|---|
-| 粗看与担忧扫描、归因规则、证据块、坑点 1–30 | `references/rules-attribution.md` | 每次必读 |
-| 问题归并、Q0/Q1/Q2 筛选、主客观、季度七条、六维评分 | `references/rules-judgement.md` | 每次必读 |
-| 24 条核验与手算口径 §0–§14、盈利/现金流证据块 | `references/rules-numeric.md` | 每次必读（Python 优先走 `scripts/calc_verify.py`） |
-| 电话会 L1.5、数字对账、态度读数、引用规范 | `references/rules-call.md` | 每次必读（缺稿按 §7.7 声明） |
-| 14 节报告骨架、11 条语言铁律、格式与单位 | `references/rules-language.md` | 每次必读（对齐 `templates/report-template.md`） |
-| 数据包、批量排期、配图、转写留档、归档与更深编排 | `references/local-ops.md`、`references/local-orchestration.md` | 本机完整编排必读；按最小可移植子集（`cloud-manifest.txt`）独立部署时跳过 |
-| 三市场需求单与路由校验 | `scripts/validate_market.py`、`markets/{cn,hk,us}/requirements.md`、`scripts/market_specs.py` | 入口 A 必跑（入口 B 由 `calc_verify.py` 闸门接管） |
-| 无数据包原文直提 `raw_inputs.json` | `references/raw_inputs.md` | 仅无 `bundle.json` 时读 |
-| 判例、增量核验、美股大科技陷阱 | `references/cases-1031.md`、`references/cases-1126.md`、`references/incremental-check.md`、`references/us-megacap-quarterly.md` | 按需加载 |
-
-## 〇、侦探原则（高于一切细则）
-
-> **开工前必须并行加载 `../invest-shared/analysis-principles/SKILL.md`**（继承证据先行、不预设嫌疑人、可观察证伪、事实推断分层）。
-
-1. **异常即线索**：背离、转折、反向数字逐条登记排查，无权跳过。
-2. **完整勘查**：核验清单与 12 类证据块逐项执行，不因数字好坏增减。
-3. **程序与表达分离**：分析时证据先行；成文时结论前置。判例存 `references/cases-1031.md`，正文不复述旧数字。
-
-## 一、定位与核心原则
-
-对**已发布**定期财报作结论前置、问题驱动拆解，客观中立（不含买卖建议/目标价；「弄懂公司/一页纸」转 `3r-framework`，单查电话会转 `earnings-call-transcript`）：
-- **一手双源**：财报原文（L1）+ 管理层电话会（公司发布=L1；第三方转写+财报对账≤1%=L1.5，见 `references/rules-call.md`）。
-- **≥3 期同期横比 + 自算核验**：至少本期 vs 前 2 期同期；毛利/FCF/股数勾稽/分部加总/YoY 全部自算，管理层解释必附出处并交叉核查，未答之问单列。
-- **美股大科技陷阱**：见 `references/us-megacap-quarterly.md`。
-
-## 三、执行流程
-
-> **两阶段（「先开大口子，再收紧」）**：粗看追求广度可先用二手源；经老板确认精查清单后，精查与正文全部须回一手。
-> **运行环境分支**：完整本机工作流加载 `references/local-ops.md` + `references/local-orchestration.md`；按最小可移植子集（`cloud-manifest.txt`）独立部署时，跳过这两份本机编排文件。
-
-```text
-0. 范围确认（下述 §0：公司/期间/报告类型/币种，财年错位先定）
- ↓
-0.3 备料 + 粗看内部池（rules-attribution.md）
- ↓
-0.35 市场担忧扫描外部池（rules-attribution.md）
- ↓
-0.4–0.45 归并 + Q0/Q1/Q2 筛精查清单（rules-judgement.md） → 老板确认精查清单（分界线）
- ↓
-0.5 公司画像（profiles/{公司}.md：方法论回写画像，活数据留知识库；本机查库闸门见 local-orchestration.md）
- ↓
-1. 读包/直提 + 电话会核验（validate_market.py exit 0；rules-call.md）
- ↓
-2. 自算核验（calc_verify.py + rules-numeric.md；临时脚本落盘）
- ↓
-3. 成文（rules-language.md + rules-judgement.md + 12 类证据覆盖）
- ↓
-3.5 配图（可选，文字稿后逐节判需；local-ops.md §1.6 / local-orchestration.md §三）
- ↓
-4–6. 复核（rules-call.md §7.7–7.8）→ 验收 → 交付与收尾核销（local-ops.md / local-orchestration.md）
-```
-
-### 0. 范围确认
-
-- **四要素**：公司 / 期间 / 报告类型 / 币种单位（非人民币禁裸 `¥`；非 12 月/52–53 周财年先定截止日，隐含 Q4 或累计制季报先按 `references/rules-numeric.md` §7 统一单季口径）。
-- 🔴 **CHECKPOINT**：窗口期确认最新已发布期次（不确定 🛑 STOP）；缺关键数回源补，写「数据暂缺」须过三层判定（换表述 → 换源 → 确认真无）。
-- 🔴 **CHECKPOINT 双入口闸门**（本机规则见 `../invest-shared/gate-and-context.md` §二点五；分析阶段禁取数）：
-  - **入口 A（默认，有生产者或现成包）**：按 `../invest-shared/data-bundle.md` 备包，过 `python3 scripts/validate_market.py <工作目录>/bundle.json`（exit 0）再跑 `python3 scripts/calc_verify.py <工作目录>/bundle.json`。
-  - **入口 B（无包纯原文场景）**：按 `references/raw_inputs.md` 直提 `raw_inputs.json` 过 `python3 scripts/calc_verify.py raw_inputs.json`（三市场 blocking 闸门 + 五恒等式）；无 Python 环境时按 `references/rules-numeric.md` 逐节输出手算台账。
-
-## 五、报告骨架（结论前置 + 问题驱动 + 12 类证据）
-
-1. **`## 结论`**（置顶，先于疑问节）：一句话定性 + 六维评分表 + ≥3 条带数关键判断 + `本季最大的未答之问`。
-2. **问题清单导览**：按异常数字列真正疑问及作答节号。
-3. **正文质量维度**（`## 二、`–`## 七、`）：每节开头一句质量判断后接证据，按论点写标题，融入 12 类证据（营收/盈利/现金流与资本配置/股东回报/里程碑/战略/估值/同业/判断/时点/资料/免责）；禁纯问答体。
-4. **固定收口**（对齐 `templates/report-template.md`）：`## 八、判断与证伪条件`（含 `### 8.3 判断—证伪对照表` 行数 ≥ 结论判断数，不重复评分表）→ `## 九、接下来要盯的 N 件事` → `## 十、沉默登记` → `## 十一、本次回答了哪些重要问题` → `## 十二、没答完的问题与建议` → `## 十三、资料链接与自算留痕` → `## 十四、免责声明`。
-
-## 验收清单（交付前过，禁靠印象）
-
-- **本机**：`python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`（H1–H8 + F1–F3 exit 0）。
-- **独立/轻量模式**：`python3 scripts/lint_report.py --md <报告.md>`（H8 恒 SKIP，F2 无图 SKIP；F3 须有随最小清单附带的 `scripts/calc_verify.py` 完整命令与算式，**或**无 Python 手算台账 `rules-numeric.md §N` / `*.bc`，空话或引用未包含在最小清单内的脚本 FAIL）。
-- **包与路径**：`validate_market.py`（或 `calc_verify.py raw_inputs.json`）exit 0；`python3 scripts/check_paths.py --all-docs` MISS=0。
-
-## 十三、版本记录
-
-当前版本见 frontmatter `version`（v1.18.0），三处必须一致；版本史见 git log。
+| 需求单与三市场规格 | `data-requirements.md`、`markets/{cn,hk,us}/requirements.md`、`scripts/market_specs.py`、`scripts/validate_market.py` | Step 1 契约预检必跑 |
+| 方法论与口径规则 | `references/rules-methodology.md`、`references/rules-numeric.md`、`references/report-narrative.md` | 每次必读（3 份核心） |
+| 报告模板与示例 | `templates/report-template.md`、`examples/sample-bundle.json`、`examples/cloud-report-sample.md` | 成文与校验对照 |
+| 应急直提与本机编排 | `references/raw_inputs.md`（无包原文直提）、`references/local-orchestration.md`（本机查库/批量/渲染/归档） | 按需加载 |
+| 归档与版本记录 | `references/archive/cases-1031.md`、`references/archive/cases-1126.md`、`references/archive/profiles/README.md`、`references/CHANGELOG.md` | 历史留档（禁作当期前提） |
 
 ---
 
-> **运行环境**：依赖 Python 3.10+ 标准库与 `../invest-shared/`；本机平台适配见 `references/local-orchestration.md` §七。
+## 执行流程（6 步）
+
+> **运行环境分支**：完整本机编排加载 `references/local-orchestration.md`；按最小可移植子集（`cloud-manifest.txt`）独立部署时跳过。
+
+1. **Step 1 范围确认与双入口闸门**（分析阶段禁现场拉数；缺关键数暂停回补，写「暂缺」须过三层检索确认）：
+   - 先定四要素：公司 / 期间 / 报告类型 / 币种单位（非人民币禁裸 `¥`；非 12 月/52–53 周财年显式标截止日与日历区间）；
+   - **入口 A（默认）**：按 `../invest-shared/data-bundle.md` 备包，过 `python3 scripts/validate_market.py <工作目录>/bundle.json`（exit 0）；
+   - **入口 B（无包应急）**：按 `references/raw_inputs.md` 直提 `raw_inputs.json` 喂 `scripts/calc_verify.py`（三市场 blocking 硬闸 + 五恒等式）。
+2. **Step 2 固化计算与五恒等式硬闸**（禁止心算或手抄替代）：
+   ```bash
+   python3 scripts/calc_verify.py <工作目录>/bundle.json [--period YYYYQn]
+   ```
+   统一完成毛利率、FCF（现金/计提双口径隔离）、核心利润与获现率、股数勾稽、单季累计差倒算、近 3 期资产端环比、**质量穿透（毛利率→净利率比率桥 / 归属切割背离预警 / 固定资产与在建工程转固监测）**及五条会计恒等式硬闸（任一 FAIL 即 `exit 1` 不出报告）。
+3. **Step 3 基本盘前置与 Q0/Q1/Q2 筛题**：按 `references/rules-methodology.md` §一先锚 3–5 根基本盘柱子与 5 年斜率，再以 `Q0 十年检验 → Q1 稳定性 / Q2 护城河` 筛出进主场的真问题（单季噪音不占主场）；重仓深度单拆或剧烈争议期按需加载 `adapters/deep-interactive.md`。
+4. **Step 4 原文通读与电话会 L1.5 核验**：用 `scripts/filing_extract.py` 按结构通读财报变动原因、分部、融资段与临时公告时间线；电话会按 `references/rules-methodology.md` §三做数字 ≤1% 对账，区分已披露事实与前瞻指引，缺稿显式声明。
+5. **Step 5 有主次成文**：按 `templates/report-template.md` 7 节精简骨架与 `references/report-narrative.md` 铁律成文（**生意 > 账 > 价**，不设重复填空章节与隐藏注释块），按业务特征加载下表 `adapters/*.md`。
+6. **Step 6 实质门验收与收尾**：
+   ```bash
+   python3 scripts/lint_report.py --md <报告.md> --mode local
+   python3 scripts/check_paths.py --all-docs
+   ```
+   过全部硬门与 `Q1–Q3` 实质门（需生成 `ACCEPT-<TICKER>.md` 与侧车 JSON 或严格校验 H8 转写头部时，本机可运行 `scripts/accept_report.py --md <报告.md> --out <批次>/ACCEPT-<TICKER>.md`）。本机归档与台账核销见 `references/local-orchestration.md`。
+
+---
+
+## 行业与场景触发插件（`adapters/`）
+
+| 触发场景 | 加载插件 | 核心覆写内容 |
+|---|---|---|
+| 美股大科技 / 非日历财年 / AI 基建 | `adapters/us-megacap.md` | 财年标注、OI&E 公允价值污染剔除、重组重述、融资四问与需求覆盖代理三率 |
+| 含财务子公司 / 吸收存款集团 | `adapters/financial-subsidiary.md` | A 股严格用 `operating_revenue`、现金流金融滤镜（改看销售收现比）与四科目联动 |
+| 强周期股 / 白酒与经销渠道 | `adapters/cyclical-and-liquor.md` | 席勒 10 年均值估值、隐性让价三报警器、渠道搬家倒算与消费税率节奏判别 |
+| 重仓深度交互 / 舆情分歧扫描 | `adapters/deep-interactive.md` | 两阶段确认精查分界线、外部担忧 A/B/C 三分扫描、管理层五维态度读数 |
+| 归档 ≤30 天同覆盖期快速跟踪 | `adapters/incremental-check.md` | 不重写基线，五类必查读数 + 维持/待验/已破三态判定 |
+| 连锁零售 / 梯媒点位 / 同业运营对标 | `adapters/retail-chain-media.md` | 单点产出/店效与客户行业迁移、同业单季可比、禁用刊例价与高市占自比 |
+
+---
+
+## 验收清单与版本记录
+
+- **报告阻断门**（`lint_report.py` / `accept_report.py`）：`H1` 结论置顶 · `H3` 带数关键判断 ≥3 · `H4` 未答之问 · `H5` 禁重复评分表与自我修正过程语 · `H7` 证伪表行数齐备且含可观测量化阈值与验证时点 · `H8` 电话会转写留档 · `Q1` 双尺度（单季+累计/同比）定量实证 · `Q2` 一手原文/电话会出处 · `Q3` 沉默与未答闭环 · `F3` 自算留痕（`F2` 仅显式传 `--charts` 缺失时阻断）。
+- **版本记录**：当前版本见 frontmatter `version`（v2.0.0），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
+
+---
+
+> **运行环境**：Python 3.10+ 纯标准库与 `../invest-shared/`；本机工作流适配见 `references/local-orchestration.md`。
