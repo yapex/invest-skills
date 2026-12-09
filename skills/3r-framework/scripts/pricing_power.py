@@ -84,6 +84,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     ops = fy(bundle, "operating_profit")
     ars = fy(bundle, "accounts_receivable")
     cls_ = fy(bundle, "contract_liab")
+    advs = fy(bundle, "adv_receipts")
     drs = fy(bundle, "deferred_revenue")
 
     if market == "us":
@@ -111,6 +112,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
 
     years = sorted(revs)
     raw_rows: list[dict[str, Any]] = []
+    sign_warnings: list[str] = []
     for y in years:
         rev = revs[y]
         gp_src = None
@@ -126,15 +128,41 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             gp = None
             cogs = None
 
+        if cogs is not None and cogs < 0:
+            sign_warnings.append(
+                f"⚠️ 口径警告：{y} 年营业成本为负值（{cogs / YI:.2f}{unit}），请核对数据源符号方向"
+            )
+
         exp_val = exps.get(y)
         op_val = ops.get(y)
         ar_val = ars.get(y)
-        prepay_val = cls_[y] if y in cls_ else drs.get(y)
-        prepay_src = "contract_liab" if y in cls_ else ("deferred_revenue" if y in drs else None)
+        if y in cls_ or y in advs:
+            prepay_val = (cls_.get(y) or 0.0) + (advs.get(y) or 0.0)
+            prepay_src = (
+                "contract_liab+adv_receipts"
+                if (y in cls_ and y in advs)
+                else ("contract_liab" if y in cls_ else "adv_receipts")
+            )
+            prepay_family = "cas_prepay"
+        elif y in drs:
+            prepay_val = drs[y]
+            prepay_src = "deferred_revenue"
+            prepay_family = "deferred_revenue"
+        else:
+            prepay_val = None
+            prepay_src = None
+            prepay_family = None
 
         gm = _pct_or_none(gp, rev)
-        exp_ratio = _pct_or_none(exp_val, rev)
-        spread = (gm - exp_ratio) if (gm is not None and exp_ratio is not None) else None
+        if exp_val is not None and exp_val < 0:
+            sign_warnings.append(
+                f"⚠️ 口径警告：{y} 年 {exp_field} 为负值（{exp_val / YI:.2f}{unit}），已跳过该年{spread_label}避免虚增，请核对符号方向"
+            )
+            exp_ratio = None
+            spread = None
+        else:
+            exp_ratio = _pct_or_none(exp_val, rev)
+            spread = (gm - exp_ratio) if (gm is not None and exp_ratio is not None) else None
         opm = _pct_or_none(op_val, rev)
         ar_ratio = _pct_or_none(ar_val, rev)
         prepay_ratio = _pct_or_none(prepay_val, rev)
@@ -152,6 +180,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
                 "ar_val": ar_val,
                 "prepay_val": prepay_val,
                 "prepay_source": prepay_src,
+                "prepay_family": prepay_family,
                 "gm": gm,
                 "exp_ratio": exp_ratio,
                 "spread": spread,
@@ -162,6 +191,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         )
 
     by_year = {r["year"]: r for r in raw_rows}
+    prepay_breaks: list[int] = []
     for r in raw_rows:
         prev = by_year.get(r["year"] - 1)
         r["rev_yoy"] = _yoy_pct(r["rev"], prev["rev"]) if prev else None
@@ -172,7 +202,16 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             else None
         )
         r["ar_yoy"] = _yoy_pct(r["ar_val"], prev["ar_val"]) if prev else None
-        r["prepay_yoy"] = _yoy_pct(r["prepay_val"], prev["prepay_val"]) if prev else None
+        if (
+            prev is not None
+            and r["prepay_family"] is not None
+            and prev["prepay_family"] is not None
+            and r["prepay_family"] != prev["prepay_family"]
+        ):
+            r["prepay_yoy"] = None
+            prepay_breaks.append(r["year"])
+        else:
+            r["prepay_yoy"] = _yoy_pct(r["prepay_val"], prev["prepay_val"]) if prev else None
 
     gm_rows = [r for r in raw_rows if r["gm"] is not None]
     if not gm_rows:
@@ -196,7 +235,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             "l1_checklist": list(L1_CHECKLIST),
         }
 
-    alerts: list[str] = []
+    alerts: list[str] = list(sign_warnings)
 
     # ① 毛利率稳态
     gm_vals = [r["gm"] for r in gm_rows]
@@ -241,6 +280,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         offset_flag = delta_gm >= 1.5 and (
             delta_sp <= 0.0 or (delta_opm is not None and delta_opm <= -1.0)
         )
+        spread_deterioration = (not offset_flag) and (delta_sp <= -2.0)
         expense_check.update(
             {
                 "window_years": win,
@@ -254,6 +294,7 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
                 "delta_spread": delta_sp,
                 "delta_opm": delta_opm,
                 "offset_warning": offset_flag,
+                "spread_deterioration": spread_deterioration,
             }
         )
         if offset_flag:
@@ -264,16 +305,22 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             if delta_opm is not None:
                 msg += f"、营业利润率 {delta_opm:+.1f}pp"
             alerts.append(msg)
+        elif spread_deterioration:
+            alerts.append(
+                f"⚠️ 毛销差恶化预警：后{win}年{spread_label}较前{win}年 {delta_sp:+.1f}pp（费用扩张侵蚀毛利留存）"
+            )
     elif spread_rows:
         expense_check.update(
             {
                 "sample_too_short": True,
                 "latest_spread": spread_rows[-1]["spread"],
                 "offset_warning": False,
+                "spread_deterioration": False,
             }
         )
     else:
         expense_check["offset_warning"] = False
+        expense_check["spread_deterioration"] = False
 
     # ③ 渠道压货与回款健康度（伪提价 #3）
     ar_alerts: list[dict[str, Any]] = []
@@ -358,6 +405,8 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
                 }
             )
 
+    stress_no_real_downturn = bool(stress_results) and all(sr["rev_yoy"] >= 10.0 for sr in stress_results)
+
     yearly_out = [
         {
             "year": r["year"],
@@ -400,12 +449,15 @@ def analyze_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             "expense_check": expense_check,
             "ar_alerts": ar_alerts,
             "prepay_alerts": prepay_alerts,
+            "prepay_breaks": prepay_breaks,
+            "sign_warnings": sign_warnings,
             "scissors_positive_years": len(pos_scissors),
             "scissors_total_years": len(scissors_rows),
             "stress_base_gm_pct": round(base_gm, 2) if base_gm is not None else None,
             "stress_base_spread_pct": round(base_spread, 2) if base_spread is not None else None,
             "stress_years": stress_results,
             "stress_warning": stress_warning,
+            "stress_no_real_downturn": stress_no_real_downturn,
         },
         "yearly": yearly_out,
         "alerts": alerts,
@@ -428,6 +480,8 @@ def format_report(res: dict[str, Any]) -> str:
         return "\n".join(lines)
 
     s = res["summary"]
+    for w in s.get("sign_warnings") or ():
+        lines.append(f"  {w}")
     lines.append(
         f"\nyear | 营收({res['unit']}) | 毛利率 | {res['exp_label']} | {res['spread_label']} | "
         "营业利润率 | 应收/收 | 预收/收 | 营收YoY | 成本YoY | 剪刀差"
@@ -468,10 +522,18 @@ def format_report(res: dict[str, Any]) -> str:
         )
         if ec["offset_warning"]:
             lines.append("  ⚠️ 费用对冲预警（伪提价 #4）：毛利率提升被销售/SG&A 费用或营业利润率下滑吞噬")
+        elif ec.get("spread_deterioration"):
+            lines.append(
+                f"  ⚠️ 毛销差恶化预警：{res['spread_label']}下降 {ec['delta_spread']:+.1f}pp（费用扩张侵蚀毛利留存）"
+            )
         else:
             lines.append(f"  ✅ {res['spread_label']}同步守住/改善（无费用对冲伪提价信号）")
 
     lines.append("\n--- ③ 渠道压货与回款健康度（反伪提价 #3） ---")
+    if s.get("prepay_breaks"):
+        lines.append(
+            f"  [口径断点] 预收字段在 {s['prepay_breaks']} 年跨源切换（contract_liab/adv_receipts ↔ deferred_revenue），交界年同比已跳过"
+        )
     if not s["ar_alerts"] and not s["prepay_alerts"]:
         lines.append("  ✅ 无明显渠道压货信号（应收未大幅跑赢营收，合同负债/递延收入未骤降）")
     else:
@@ -510,6 +572,8 @@ def format_report(res: dict[str, Any]) -> str:
                 f"    {sr['year']} (营收YoY {sr['rev_yoy']:+.1f}%): 毛利率 {sr['gm']:.1f}% "
                 f"(回撤 {sr['gm_drawdown_pp']:+.1f}pp{sp_txt}) → {tag}"
             )
+        if s.get("stress_no_real_downturn"):
+            lines.append("  [提示] 全窗营收增速均 ≥10%，以上仅为相对降速年，尚未经历真实行业衰退压测，须补查 L1 周期记录。")
     else:
         lines.append("  压力年测试: 同比样本不足 2 年，跳过")
 

@@ -83,9 +83,11 @@ V1_LOCAL_SCRIPT_RE = re.compile(
 
 # ---- Q1：提价权实质门 ----
 Q1_TOPIC_RE = re.compile(r"提价权|定价权")
+Q1_HEADING_RE = re.compile(r"提价权|定价权|(?<![A-Za-z0-9])B3(?![0-9])")
 Q1_VERDICT_RE = re.compile(r"(?:[ABC]\s*级|✅✅|行业豁免|管制核价|不适用)")
 Q1_EVIDENCE_KW_RE = re.compile(r"毛利率|毛销差|SG&A|ASP|吨价|客单价|单价|净息差|费率")
 Q1_NUM_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:%|pp|个百分点|元|港元|美元|CNY|HKD|USD|倍|次)")
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 # ---- Q2：Right People 资本配置实绩门 ----
 Q2_TITLE_RE = re.compile(r"Right\s*People", re.I)
@@ -93,7 +95,7 @@ Q2_CAP_ALLOC_RE = re.compile(r"分红|派息|回购|留存|CapEx|资本开支|SB
 Q2_MIN_NUMBERS = 2
 
 # ---- Q3：证伪闭环门 ----
-Q3_SECTION_RE = re.compile(r"证伪|边界")
+Q3_SECTION_RE = re.compile(r"证伪")
 Q3_ID_RE = re.compile(r"(?<![A-Za-z0-9])H[1-5](?![0-9])")
 Q3_THRESHOLD_RE = re.compile(
     r"(?:[<≤>≥]|低于|高于|下破|跌破|大于|小于|超过|下滑超?|下降超?|回撤超?)\s*\d+(?:\.\d+)?"
@@ -211,7 +213,7 @@ def check_t3(lines, add):
                 _consider(table_years)
                 table_years = set()
                 in_table = False
-            if stripped:
+            if stripped and _extract_line_fin_numbers(stripped):
                 _consider(set(YEAR_TOKEN_RE.findall(stripped)))
     if in_table:
         _consider(table_years)
@@ -348,17 +350,63 @@ def check_v1(lines, add, mode="cloud"):
     raise ValueError(f"unsupported mode: {mode!r} (expected 'cloud' or 'local')")
 
 
+def _extract_pricing_blocks(body_lines):
+    """提取正文中与提价权/定价权/B3 直接相关的独立语义块（小节、独立列表项、独立表格行或自然段）。"""
+    blocks = []
+
+    # 1) 标题命中提价权/定价权/B3 的完整小节
+    for i, line in enumerate(body_lines):
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        level = len(m.group(1))
+        if Q1_HEADING_RE.search(m.group(2)):
+            j = i + 1
+            while j < len(body_lines):
+                nm = HEADING_RE.match(body_lines[j])
+                if nm and len(nm.group(1)) <= level:
+                    break
+                j += 1
+            blocks.append("\n".join(body_lines[i:j]))
+
+    # 2) 按空行 / 标题 / 表格行 / 列表项切分正文块，仅保留命中提价权/定价权的块
+    current = []
+
+    def _flush():
+        if current:
+            text = "\n".join(current)
+            if Q1_TOPIC_RE.search(text):
+                blocks.append(text)
+            current.clear()
+
+    for line in body_lines:
+        stripped = line.strip()
+        if not stripped:
+            _flush()
+        elif HEADING_RE.match(line) or stripped.startswith("|"):
+            _flush()
+            if Q1_TOPIC_RE.search(line):
+                blocks.append(line)
+        elif LIST_ITEM_RE.match(line):
+            _flush()
+            current.append(line)
+        else:
+            current.append(line)
+    _flush()
+    return blocks
+
+
 def check_q1(lines, md_text, add):
-    """Q1：提价权实质门（须在正文内含提价/定价权定级 + 毛利率/毛销差/ASP 等定量实证，排除证伪动作与附录）。"""
+    """Q1：提价权实质门（须在提价权语义块内含显式定级 + 正文含毛利率/毛销差/ASP 等定量实证）。"""
     excluded = _excluded_line_indices(lines, Q3_SECTION_RE, V1_TITLE_RE)
     body_lines = [line for idx, line in enumerate(lines) if idx not in excluded]
-    body_text = "\n".join(body_lines)
+    pricing_blocks = _extract_pricing_blocks(body_lines)
 
     missing = []
-    if not Q1_TOPIC_RE.search(body_text):
+    if not pricing_blocks:
         missing.append("提价权/定价权论述")
-    if not Q1_VERDICT_RE.search(body_text):
-        missing.append("显式定级（A/B/C 级、✅✅ 或 行业豁免/管制核价/不适用）")
+    elif not any(Q1_VERDICT_RE.search(blk) for blk in pricing_blocks):
+        missing.append("提价权语境内的显式定级（A/B/C 级、✅✅ 或 行业豁免/管制核价/不适用）")
 
     has_quant = any(
         Q1_EVIDENCE_KW_RE.search(line) and Q1_NUM_RE.search(line)
@@ -398,7 +446,7 @@ def check_q2(lines, add):
 
 
 def check_q3(lines, md_text, add):
-    """Q3：证伪闭环门（文末证伪节须含 ≥3 条 H1–H5 条款，且条款行带 ≥2 处量化阈值与 ≥1 处验证时点）。"""
+    """Q3：证伪闭环门（文末证伪节须分 ≥3 行列出 ≥3 条 H1–H5 条款，且带 ≥2 处量化阈值与 ≥1 处验证时点）。"""
     si, sj = _find_section(lines, Q3_SECTION_RE)
     if si != -1:
         scope_lines = [line for line in lines[si:sj] if Q3_ID_RE.search(line)]
@@ -413,6 +461,8 @@ def check_q3(lines, md_text, add):
     missing = []
     if len(ids) < 3:
         missing.append(f"H1–H5 条款不足 3 条（当前仅 {', '.join(ids) or '无'}）")
+    elif len(scope_lines) < 3:
+        missing.append(f"H1–H5 条款须逐条分行/分列（当前仅 {len(scope_lines)} 行）")
     if len(thresholds) < 2:
         missing.append(f"量化阈值不足 2 处（当前 {len(thresholds)} 处）")
     if not has_time:

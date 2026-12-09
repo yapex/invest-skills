@@ -168,3 +168,87 @@ def test_financial_bundle_degrades_gracefully_without_gm(tmp_path):
     data = json.loads(proc_json.stdout)
     assert data["degraded"] is True
     assert data["yearly"] == []
+
+
+def test_flat_gm_with_surging_sell_expense_triggers_spread_deterioration():
+    """P1 回归：毛利率持平但销售费用率暴涨致毛销差大跌，绝不得报「毛销差同步守住」。"""
+    doc = _clone_bundle()
+    rev_vals = doc["fields"]["operating_revenue"]["values"]
+    cost_vals = doc["fields"]["operating_cost"]["values"]
+    sell_vals = doc["fields"]["sell_expense"]["values"]
+    for y in rev_vals:
+        if y.startswith("FY") and len(y) == 6:
+            rev = rev_vals[y]["value"]
+            cost_vals[y]["value"] = round(rev * 0.58, 4)  # 全窗毛利率恒定 42.0%
+    for y in ("FY2023", "FY2024", "FY2025"):
+        rev = rev_vals[y]["value"]
+        sell_vals[y]["value"] = round(rev * 0.15, 4)  # 销售费用率飙升至 15%，毛销差暴跌
+
+    res = pp.analyze_bundle(doc)
+    assert res["summary"]["expense_check"]["offset_warning"] is False
+    assert res["summary"]["expense_check"]["spread_deterioration"] is True
+    assert any("毛销差恶化预警" in a for a in res["alerts"])
+    txt = pp.format_report(res)
+    assert "毛销差恶化预警" in txt
+    assert "毛销差同步守住/改善" not in txt
+
+
+def test_cn_adv_receipts_merges_seamlessly_across_cas_2020_transition():
+    """P1 回归：A 股 2016–2019 用 adv_receipts、2020 起用 contract_liab，无缝连续统计且不触发假断点。"""
+    doc = _clone_bundle()
+    cl_vals = doc["fields"]["contract_liab"]["values"]
+    adv_vals = {}
+    for y in ("FY2016", "FY2017", "FY2018", "FY2019"):
+        adv_vals[y] = cl_vals.pop(y)
+    doc["fields"]["adv_receipts"] = {"unit": "CNY_mn", "cumulative": False, "values": adv_vals}
+
+    res = pp.analyze_bundle(doc)
+    assert res["summary"]["prepay_breaks"] == []
+    assert all(row["prepay_ratio_pct"] is not None for row in res["yearly"])
+
+
+def test_negative_expense_triggers_sign_warning_and_never_inflates_spread():
+    """P2 回归：负号销售费用必须告警并跳过该年毛销差，不得算出毛销差 > 毛利率。"""
+    doc = _clone_bundle()
+    doc["fields"]["sell_expense"]["values"]["FY2025"]["value"] = -1404.4
+    res = pp.analyze_bundle(doc)
+    row_2025 = next(r for r in res["yearly"] if r["year"] == 2025)
+    assert row_2025["spread_pct"] is None
+    assert any("口径警告：2025 年 sell_expense 为负值" in w for w in res["summary"]["sign_warnings"])
+    assert "口径警告：2025 年 sell_expense 为负值" in pp.format_report(res)
+
+
+def test_prepay_cross_source_switch_marks_break_and_skips_boundary_yoy():
+    """P2 回归：deferred_revenue ↔ contract_liab 跨源切换交界年不误报蓄水池暴跌。"""
+    doc = _clone_bundle()
+    cl_vals = doc["fields"]["contract_liab"]["values"]
+    dr_vals = {}
+    for y in ("FY2016", "FY2017", "FY2018", "FY2019"):
+        dr_vals[y] = cl_vals.pop(y)
+        # 故意放大切换前口径差异，验证交界年 2020 被识别为断点而非假压货缩水
+        dr_vals[y]["value"] = round(dr_vals[y]["value"] * 3.0, 4)
+    doc["fields"]["deferred_revenue"] = {
+        "unit": "CNY_mn", "cumulative": False, "basis": "current", "values": dr_vals
+    }
+
+    res = pp.analyze_bundle(doc)
+    assert 2020 in res["summary"]["prepay_breaks"]
+    assert not any(a["year"] == 2020 for a in res["summary"]["prepay_alerts"])
+    assert "口径断点" in pp.format_report(res)
+
+
+def test_high_growth_bundle_flags_no_real_downturn_in_stress_section():
+    """P2 回归：全窗营收增速均 ≥10% 时，压力年测试提示尚未经历真实危机压测。"""
+    doc = _clone_bundle()
+    rev_vals = doc["fields"]["operating_revenue"]["values"]
+    cost_vals = doc["fields"]["operating_cost"]["values"]
+    base = 5000.0
+    for idx, y in enumerate(range(2016, 2026)):
+        key = f"FY{y}"
+        val = round(base * (1.15 ** idx), 4)
+        rev_vals[key]["value"] = val
+        cost_vals[key]["value"] = round(val * 0.58, 4)
+
+    res = pp.analyze_bundle(doc)
+    assert res["summary"]["stress_no_real_downturn"] is True
+    assert "尚未经历真实行业衰退压测" in pp.format_report(res)

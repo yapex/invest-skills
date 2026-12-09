@@ -89,16 +89,18 @@ def test_market_specs_completeness_and_requirements_files():
             for item in req["required"]
         }
         assert ["gross_profit", "operating_cost"] in any_of_groups
-        assert ["contract_liab", "deferred_revenue"] in any_of_groups
         assert "accounts_receivable" in fields
         assert sev_map["gross_profit|operating_cost"] == "degraded"
-        assert sev_map["contract_liab|deferred_revenue"] == "degraded"
         assert sev_map["accounts_receivable"] == "degraded"
         if m == "cn":
+            assert ["contract_liab", "adv_receipts", "deferred_revenue"] in any_of_groups
+            assert sev_map["contract_liab|adv_receipts|deferred_revenue"] == "degraded"
             assert "total_revenue" in fields and "deduct_profit" in fields
             assert "sell_expense" in fields and sev_map["sell_expense"] == "degraded"
             assert spec["require_fiscal_year_end"] is False
         else:
+            assert ["contract_liab", "deferred_revenue"] in any_of_groups
+            assert sev_map["contract_liab|deferred_revenue"] == "degraded"
             assert "deduct_profit" not in fields
             assert ["total_revenue", "operating_revenue"] in any_of_groups
             if m == "hk":

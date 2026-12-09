@@ -27,7 +27,7 @@
     {"any_of": ["gross_profit", "operating_cost"], "min_periods": 10, "severity": "degraded"},
     {"field": "sell_expense", "min_periods": 10, "severity": "degraded"},
     {"field": "accounts_receivable", "min_periods": 10, "severity": "degraded"},
-    {"any_of": ["contract_liab", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
+    {"any_of": ["contract_liab", "adv_receipts", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
     "investing_cash_flow", "net_profit", "minority_interest_income",
@@ -52,4 +52,4 @@
 2. **扣非归母 `deduct_profit`**：A 股专属必选科目，供 `roiic.py` 3.6 记分卡分子扣非优先与 DCF 正常化基数使用。
 3. **CapEx 与分红回原文补位**：A 股结构化层常无 `capital_expenditure` / `dividends_paid`，须回年报现金流量表原文取（`annual_cf_extract.py` 可抽）；`dividends_paid` 在 A 股含偿付利息，须在 `note` 写明。
 4. **G3 估值口径**：A 股全资本采用 `parent_equity` + `interest_bearing_debt`（缺则互换兜底），原生 CNY 序列自动算 E₀ 与 ROC，主档 WACC 9%（默认网格 `0.08, 0.09, 0.10`）。
-5. **提价权检验字段（`severity: "degraded"`）**：`gross_profit`/`operating_cost`、`sell_expense`、`accounts_receivable`、`contract_liab`/`deferred_revenue` 供 `pricing_power.py` 评估毛利率稳态、毛销差、渠道压货与成本传导。金融业或无相关科目的特殊行业在 `issues` 登记原因即可豁免，不阻断主流程。
+5. **提价权检验字段（`severity: "degraded"`）**：`gross_profit`/`operating_cost`、`sell_expense`、`accounts_receivable`、`contract_liab`/`adv_receipts`/`deferred_revenue`（2020 新收入准则前为 `adv_receipts`，脚本自动合并）供 `pricing_power.py` 评估毛利率稳态、毛销差、渠道压货与成本传导。金融业或无相关科目的特殊行业在 `issues` 登记原因即可豁免，不阻断主流程。

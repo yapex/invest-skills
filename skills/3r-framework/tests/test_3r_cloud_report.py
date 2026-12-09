@@ -296,3 +296,53 @@ def test_q3_falsification_requires_3_clauses_thresholds_and_time_anchor():
     res3 = _by_code(R3.check(no_time, mode="cloud"))
     assert res3["Q3"][0] == "FAIL", res3["Q3"]
     assert "验证时点" in res3["Q3"][1]
+
+
+def test_q1_blocks_bypass_from_unrelated_sections_grade_or_not_applicable():
+    """P1 回归：无关章节出现「不适用」或「ROIIC A 级」不得替提价权定级顶包。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    no_grade = text.replace("B 级（结构升级型）", "待评估").replace("B 级", "待评估")
+
+    bypass_na = no_grade.replace("（✅）。", "（特殊业态不适用）。", 1)
+    assert _by_code(R3.check(bypass_na, mode="cloud"))["Q1"][0] == "FAIL"
+
+    bypass_roiic = no_grade.replace("全窗增量 ROIIC 24.6%", "全窗增量 ROIIC 24.6%（判档 A 级）")
+    assert _by_code(R3.check(bypass_roiic, mode="cloud"))["Q1"][0] == "FAIL"
+
+
+def test_q3_not_hijacked_by_earlier_boundary_heading_and_rejects_single_line_pack():
+    """P1 回归：前文出现「能力圈边界」标题不劫持 Q3；文末单行堆 H1/H2/H3 须 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+
+    # 1) 前文增加「能力圈边界」章节，文末证伪表仍应正常通过 Q3
+    with_earlier_boundary = text.replace(
+        "## 1. Right Business",
+        "## 0. 能力圈边界\n\n不在能力圈外。\n\n## 1. Right Business",
+    )
+    assert _by_code(R3.check(with_earlier_boundary, mode="cloud"))["Q3"][0] == "PASS"
+
+    # 2) 文末仅用单行敷衍提及 H1、H2、H3，应 FAIL
+    head, rest = text.split("## 4. 边界与证伪表", 1)
+    _, appendix = rest.split("## 附录：估值计算与复核留痕", 1)
+    single_line = (
+        head
+        + "## 4. 边界与证伪表\n\n参见 H1、H2、H3：毛利率低于 32%、净现比低于 0.70，2026 年报复核。\n\n## 附录：估值计算与复核留痕"
+        + appendix
+    )
+    res = _by_code(R3.check(single_line, mode="cloud"))
+    assert res["Q3"][0] == "FAIL", res["Q3"]
+    assert "分行" in res["Q3"][1]
+
+
+def test_t3_rejects_non_quantitative_narrative_years_without_financial_numbers():
+    """P2 回归：纯文字年份（无财务数字）不得冒充 5 年定量序列通过 T3。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    filtered = text
+    for yr, tag in (("2021", "Y6"), ("2020", "Y5"), ("2019", "Y4"), ("2018", "Y3"), ("2017", "Y2"), ("2016", "Y1")):
+        filtered = re.sub(rf"\b{yr}\b", tag, filtered)
+    prose_bypass = filtered.replace(
+        "## 2. Right People",
+        "公司于 2016、2017、2018、2019、2020 连续五年参展行业峰会。\n\n## 2. Right People",
+    )
+    res = _by_code(R3.check(prose_bypass, mode="cloud"))
+    assert res["T3"][0] == "FAIL", res["T3"]

@@ -26,7 +26,7 @@
     {"field": "sell_expense", "min_periods": 10, "markets": ["cn", "hk"], "severity": "degraded"},
     {"field": "sga_expense", "min_periods": 10, "markets": ["us"], "severity": "degraded"},
     {"field": "accounts_receivable", "min_periods": 10, "severity": "degraded"},
-    {"any_of": ["contract_liab", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
+    {"any_of": ["contract_liab", "adv_receipts", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
     "investing_cash_flow", "net_profit", "minority_interest_income",
@@ -76,7 +76,7 @@
 | `cash_and_equivalents` | G3 `--cash-net`、烟蒂门 | 原文「货币资金」行 > L2（结构化源常偏小） | 缺→人工核净现金；烟蒂门不判 |
 | `interest_bearing_debt` (`short/long_term_debt`) | G3 全资本与净现金 | 原文附注 > L2（港股优先 `long_term_debt`） | 缺→G3 全资本退出 |
 | `accounts_receivable` (`degraded`) | B3 渠道压货检验 `pricing_power.py` | 原文 > L2（含应收票据及应收账款口径须前后一致） | 缺→渠道赊销预警降级并标 |
-| `contract_liab` / `deferred_revenue` (`degraded`) | B3 预收款健康度 `pricing_power.py` | 原文 > L2（港美股用 `deferred_revenue` 并须声明 `basis`） | 无预收商业模式在 `issues` 登记豁免；未登记报 WARN |
+| `contract_liab` / `adv_receipts` / `deferred_revenue` (`degraded`) | B3 预收款健康度 `pricing_power.py` | 原文 > L2（A 股 2020 前为 `adv_receipts`、2020 起为 `contract_liab`，脚本自动合并；港美股用 `deferred_revenue` 须声明 `basis`） | 无预收商业模式在 `issues` 登记豁免；未登记报 WARN |
 | 可选 BS 项 | `fixed_assets` `construction_in_progress` `intangible_assets` `goodwill` `inventory` `share_capital` 等 | 原文 > L2（无商誉写 `0.0`） | 缺→3.6 IC 列明缺项（不编数） |
 | `total_shares` | 市值、G3 每股、DCF、股东总账两端 | 原文股本附注 > L2 > L3；unit `shares`/`shares_mn`；**回购注销须逐期给**（坑点 36） | 缺→`basic_eps` 倒推；全缺则市值不算 |
 | `close` / `market_series.close` | 现价、`--mv-base`、年末/期初市值 | L2 > L3；`adjust` 必为 `none`（禁用前复权/记忆旧价） | 缺→刷新或入 `issues` 标 `[推算]` |
