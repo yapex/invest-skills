@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""拆解报告 lint（跨环境执行器，委托 invest-shared/scripts/report_lint.py）。
+"""拆解报告 lint（统一报告实质门执行器，委托 invest-shared/scripts/report_lint.py）。
 
 用法：
-    python3 lint_report.py --md 报告.md [--charts CHARTS-XX.md] [--skip-fieldwork] [--json]
+    python3 lint_report.py --md 报告.md [--mode cloud|local] [--charts CHARTS-XX.md] \
+        [--skip-fieldwork] [--transcripts-dir DIR] [--skip-h8] [--json]
 """
+import argparse
 import importlib.util
 import sys
 from pathlib import Path
@@ -30,15 +32,61 @@ check = _ASSERTIONS.check
 
 
 def main(argv=None):
-    return _RL.run_lint_cli(
-        check,
-        "拆解报告 lint（跨环境执行器，与 accept_report 同源断言）",
-        with_mode=False,
-        with_charts=True,
-        md_help="待 lint 的报告 md",
-        json_help="输出 JSON 结果数组（编号/状态/说明）",
-        argv=argv,
+    ap = argparse.ArgumentParser(description="拆解报告 lint（支持 --mode cloud|local 与 Q1–Q3 实质门）")
+    ap.add_argument("--md", required=True, help="待 lint 的报告 md")
+    ap.add_argument(
+        "--mode",
+        choices=("cloud", "local"),
+        default="cloud",
+        help="验收模式：cloud（默认，H8 恒 SKIP、F3 走双正证据制）或 local（校验 H8 转写留档且 F3 要求 .py）",
     )
+    ap.add_argument("--charts", help="配图评审清单路径（仅显式指定且缺失时 FAIL F2）")
+    ap.add_argument("--skip-fieldwork", action="store_true", help="F2-F3 一律 SKIP")
+    ap.add_argument("--transcripts-dir", default=None, help="电话会转写根目录（仅 --mode local 生效）")
+    ap.add_argument("--skip-h8", action="store_true", help="人工跳过 H8 转写留档检查（--mode local 生效）")
+    ap.add_argument("--json", action="store_true", help="输出 JSON 结果数组（编号/状态/说明）")
+    args = ap.parse_args(argv)
+
+    md = Path(args.md).expanduser().resolve()
+    md_text = md.read_text(encoding="utf-8")
+
+    if args.charts:
+        c = Path(args.charts).expanduser()
+        charts_exists = c.is_file() and c.stat().st_size > 0
+        charts_optional = False
+    else:
+        charts_exists = any(
+            f.is_file() and f.stat().st_size > 0
+            for f in md.parent.glob("CHARTS-*.md")
+        )
+        charts_optional = True
+
+    if args.mode == "local":
+        results = check(
+            md_text,
+            charts_exists,
+            skip_fieldwork=args.skip_fieldwork,
+            md_path=md,
+            transcripts_dir=args.transcripts_dir,
+            skip_h8=args.skip_h8,
+            h8_mode="local",
+            charts_optional=charts_optional,
+        )
+    else:
+        results = check(
+            md_text,
+            charts_exists,
+            skip_fieldwork=args.skip_fieldwork,
+            md_path=None,
+            transcripts_dir=None,
+            skip_h8=False,
+            h8_mode="skip",
+            charts_optional=charts_optional,
+        )
+
+    text, code = _RL.format_lint_results(results, as_json=args.json)
+    print(text)
+    return code
 
 
 if __name__ == "__main__":

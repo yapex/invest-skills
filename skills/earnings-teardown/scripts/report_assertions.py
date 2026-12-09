@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""报告断言共用层：H1–H8 + F1–F3 的唯一一份判据实现。
+"""报告断言共用层：H1/H3/H4/H5/H7/H8 + Q1–Q3 实质门 + F2/F3 的唯一一份判据实现。
 
-`accept_report.py`（本机执行器，含转写留档与 ACCEPT 落盘）与
-`lint_report.py`（跨环境执行器，不依赖本机路径）都调本模块的 `check()`，
-不许各写一套。判据文字逐字迁移自 2026-12-02 的 accept_report.py，未新增未改写。
+`lint_report.py`（统一入口，支持 `--mode cloud|local`）与
+`accept_report.py`（本机执行器，含 ACCEPT 落盘与侧车 JSON）共用本模块的 `check()`。
 
 对外契约：
-    check(md_text, charts_exists, skip_fieldwork=False, md_path=None,
-          transcripts_dir=None, skip_h8=False, h8_mode="local")
-        -> [(编号, "PASS"|"FAIL"|"SKIP", 说明), ...]        # 编号在前
-    h8_mode="skip"：跨环境执行器没有本机转写目录，H8 恒 SKIP（不探任何路径）。
-
-内部 helper（_section / _call_periods 等）保留原名与签名，accept_report 继续对外
-re-export，历史测试不受影响。
+    check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None,
+          transcripts_dir=None, skip_h8=False, h8_mode="local", charts_optional=True)
+        -> [(编号, "PASS"|"FAIL"|"SKIP", 说明), ...]
 """
 import importlib.util
 import re
@@ -47,29 +42,70 @@ from _transcript_util import (  # noqa: E402
     split_main_aux,
 )
 
-FORBIDDEN_RE = re.compile(r"此前|改判|修正为|原判断|上期认为|升级为|变更为")
-EXEMPT_MARKS = ("✓兑现", "✗未兑现", "上期判据核销")  # 判据核销表历史台账行豁免
-FIELDWORK_SECTIONS = ("报告期事件时间线", "反证搜索", "盲区三分清单", "配图评审清单")
-SEP_ROW_RE = _RL.SEP_ROW_RE  # markdown 表格的 |---| 分隔行
-HEADING2_RE = re.compile(r"^#{2,4}\s")  # 二级及以下标题（文档大标题 '# ' 不算节）
-FALSIFY_KEYS = ("### 8.3", "证伪对照表")  # 判断—证伪对照表节的两个定位方式
+# ---- H5：精准拦截自我修正过程语（不误杀「此前公司指引」「协议变更为」「系统升级为」）----
+FORBIDDEN_RE = re.compile(r"改判|修正为|原判断|上期认为|此前判断|此前认为|此前定性|原定性|此前结论")
+EXEMPT_MARKS = ("✓兑现", "✗未兑现", "上期判据核销")
+FALSIFY_SECTION_H2_RE = re.compile(r"^##\s+.*(?:判断与证伪|证伪条件)")
+SEP_ROW_RE = _RL.SEP_ROW_RE
+HEADING_RE = _RL.HEADING_RE
+HEADING2_RE = re.compile(r"^#{2,4}\s")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 
-# ---- F3 双正证据制（跨环境 / 云端沙箱与无 Python 兜底）----
-# 定位「## ... 资料链接 / 手算台账 / 自算留痕」节（兼容 14 节版 ## 十三、与旧 11 节版 ## 十、）。
-# 云端正证据（任一）：
-#   ① 可复核手算台账：`rules-*.md` 引用 / `.bc` 记录 / 「手算台账」字样 → PASS；
-#   ② 已随 cloud-manifest.txt 上云的 `calc_verify.py` 可执行命令（含 .json 输入或指标参数）+ 算式（`A op B = C`，已先剔除 YYYY-MM-DD 日期防误判）→ PASS；
-# 拦截（FAIL）：
-#   - 缺节或空节；
-#   - 引用未上云脚本（accept_report.py / 自定义 *.py 等）；
-#   - 只写 `calc_verify.py` 名称（无可执行命令或无算式）；
-#   - 「本稿无脚本参与」「以人工计算为准」等空话。
+# ---- H3：结论节编号判断带数正则 ----
+H3_NUM_RE = re.compile(
+    r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?\s*"
+    r"(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天|笔|家|个)"
+    r"|(?:收现比|净现比|PE|PB|ROE|ROIC)\s*[:：]?\s*\d+(?:\.\d+)?"
+)
+
+# ---- H7：证伪对照表量化阈值 + 验证时点 ----
+FALSIFY_KEYS = ("### 5.1", "### 8.3", "证伪对照表")
+FALSIFY_FALLBACK_RE = re.compile(r"^#{2,4}\s+.*证伪(?:对照表|条件)")
+H7_THRESHOLD_RE = re.compile(
+    r"(?:[<≤>≥]|低于|高于|下破|跌破|大于|小于|超过|下滑超?|下降超?|回撤超?|连续\s*\d+\s*季)\s*[+\-−]?\d+(?:\.\d+)?"
+    r"|[+\-−]?\d+(?:\.\d+)?\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天|家|个|季|月)"
+)
+H7_TIME_RE = re.compile(
+    r"(?:20\d{2}|FY\s*\d{2,4})(?:H[12]|Q[1-4])?"
+    r"|年报|季报|半年报|中报|年度|季度|(?<![0-9A-Za-z])Q[1-4](?![0-9])|(?<![0-9A-Za-z])H[12](?![0-9])|下期|下次|连续\s*\d+\s*季"
+)
+
+# ---- Q1：双尺度定量实质门 ----
+FIN_NUM_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])"
+    r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?"
+    r"\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|PE|PB|PS|EV)"
+    r"(?![A-Za-z0-9])"
+)
+FIN_TABLE_NUM_RE = re.compile(r"^[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?$")
+YEAR_ONLY_RE = re.compile(r"^(?:199\d|20[0-3]\d)$")
+SINGLE_QUARTER_KW_RE = re.compile(r"单季|单季度|本季|(?<![0-9A-Za-z])Q[1-4](?![0-9])")
+CUM_YOY_KW_RE = re.compile(r"累计|前三季|上半年|全年|同比|YoY|较上年|较年初")
+QUALITY_DIM_RES = (
+    ("毛利率", re.compile(r"毛利率")),
+    ("核心利润/盈利", re.compile(r"核心利润|扣非|经营利润|净利率")),
+    ("经营现金流/收现", re.compile(r"经营现金流|OCF|收现比|净现比")),
+    ("自由现金流/CapEx", re.compile(r"自由现金流|FCF|资本开支|CapEx")),
+)
+DISCLAIMER_HEADING_RE = re.compile(r"^##\s+.*免责声明")
+
+# ---- Q2：一手溯源实质门 ----
+LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L\d+(?![A-Za-z0-9])|第\s*\d+\s*行")
+FILING_CARRIER_RE = re.compile(r"(?<![下明来])(?:年报|中报|半年报|季报|三季报|一季报|业绩公告|10-Q|10-K|20-F|公告)")
+FILING_SECTION_RE = re.compile(
+    r"利润表|资产负债表|现金流量表|附注|分部|MD&A|经营数据|销售情况|主要会计数据|业绩摘要|管理层讨论|报表|章节|收益表|現金流量表|資產負債表"
+)
+
+# ---- Q3：沉默与未解闭环门 ----
+SILENCE_HEADING_RE = re.compile(r"沉默登记|未答之问|没答完")
+
+# ---- F3 双正证据制（cloud 模式）与 .py 留痕（local 模式）----
 SOURCES_HEADING_RE = re.compile(r"^##\s+.*(?:资料链接|手算台账|自算留痕)")
 CLOUD_ALLOWED_SCRIPTS = frozenset({"calc_verify.py"})
 F3_LEDGER_RES = (
-    re.compile(r"rules-[A-Za-z0-9_\-]*\.md"),      # 指向 rules 文件（rules-numeric.md 等）
-    re.compile(r"[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"),  # bc 记录（calc_B.bc）
-    re.compile(r"手算台账"),                        # 明确台账字样
+    re.compile(r"rules-[A-Za-z0-9_\-]*\.md"),
+    re.compile(r"[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"),
+    re.compile(r"手算台账"),
 )
 F3_PYSCRIPT_RE = _RL.PYSCRIPT_RE
 F3_CALC_CMD_RE = re.compile(
@@ -82,9 +118,13 @@ F3_FORMULA_RE = re.compile(
 )
 
 # ---- H8 转写留档 ----
-DEFAULT_TRANSCRIPTS_DIRNAME = "transcripts"  # 未传 --transcripts-dir 时取 <报告同目录>/transcripts
+DEFAULT_TRANSCRIPTS_DIRNAME = "transcripts"
 CALL_RE = re.compile(r"\[call\s+([^\]]+)\]")
 BARE_Q_RE = re.compile(r"(?<![A-Za-z0-9])[Qq]([1-4])(?![0-9])")
+
+
+def _strip_html_comments(md_text):
+    return HTML_COMMENT_RE.sub("", md_text)
 
 
 def _section(lines, startswith):
@@ -99,7 +139,7 @@ def _section(lines, startswith):
 
 
 def _sources_section(lines):
-    """定位「资料链接 / 手算台账 / 自算留痕」节（兼容十/十三节号），找不到返回 ("", -1, -1)。"""
+    """定位「资料链接 / 手算台账 / 自算留痕」节（兼容 ## 六、/ ## 十、/ ## 十三、）。"""
     for i, line in enumerate(lines):
         if SOURCES_HEADING_RE.match(line):
             j = i + 1
@@ -109,19 +149,46 @@ def _sources_section(lines):
     return "", -1, -1
 
 
-def _falsify_section(lines):
-    """定位判断—证伪对照表节：'### 8.3' 标题，或含「证伪对照表」的标题行。
+def _heading_section_range(lines, start_idx):
+    m = HEADING_RE.match(lines[start_idx])
+    level = len(m.group(1)) if m else 2
+    j = start_idx + 1
+    while j < len(lines):
+        nm = HEADING_RE.match(lines[j])
+        if nm and len(nm.group(1)) <= level:
+            break
+        j += 1
+    return start_idx + 1, j
 
-    节范围到下一个 '## ' / '### ' 标题（或文末），返回该节行（不含标题本身）。
-    找不到返回 ([], -1, -1)。
-    """
+
+def _falsify_section(lines):
+    """定位判断—证伪对照表节：'### 5.1' / '### 8.3' 或含「证伪对照表」的标题行。"""
     for i, line in enumerate(lines):
-        if line.startswith(FALSIFY_KEYS[0]) or (HEADING2_RE.match(line) and FALSIFY_KEYS[1] in line):
-            j = i + 1
-            while j < len(lines) and not (lines[j].startswith("## ") or lines[j].startswith("### ")):
-                j += 1
-            return lines[i + 1:j], i, j
+        if line.startswith(FALSIFY_KEYS[0]) or line.startswith(FALSIFY_KEYS[1]) or (
+            HEADING2_RE.match(line) and FALSIFY_KEYS[2] in line
+        ):
+            a, b = _heading_section_range(lines, i)
+            return lines[a:b], i, b
     return [], -1, -1
+
+
+def _table_data_lines(sec_lines):
+    """提取表格数据行（跳过表头与 |---| 分隔行）。"""
+    out = []
+    i, n = 0, len(sec_lines)
+    while i < n:
+        line = sec_lines[i]
+        if line.lstrip().startswith("|"):
+            nxt = sec_lines[i + 1] if i + 1 < n else ""
+            if SEP_ROW_RE.match(nxt):
+                i += 2
+                continue
+            if SEP_ROW_RE.match(line):
+                i += 1
+                continue
+            out.append(line)
+        i += 1
+    return out
 
 
 _table_data_rows = _RL.count_table_data_rows
@@ -137,11 +204,7 @@ def _transcript_header_missing(path):
 
 
 def _report_period(md_text, md_path):
-    """报告期间：文件名优先，其次标题/frontmatter 前 12 行。
-
-    返回 (完整期间 | None, 裸 Qn | None)；完整期间支持 YYYYQn / YYYYHn / YYYYFY，
-    裸 Qn 保留旧行为，由调用方用报告年份补齐。
-    """
+    """报告期间：文件名优先，其次标题/frontmatter 前 12 行。"""
     sources = ([Path(md_path).name] if md_path else []) + md_text.splitlines()[:12]
     for s in sources:
         periods = find_periods(s)
@@ -155,14 +218,7 @@ def _report_period(md_text, md_path):
 
 
 def _call_periods(md_text, report_period):
-    """数 `[call ...]` 标记（同一行多个也逐个计入），取标记内期间。
-
-    期间支持 YYYYQn / YYYYHn / YYYYFY；裸 Qn 用报告年份补齐。
-    **标记内没有期间时回落到报告期**（契约 §7.7② 二选一：`[call mm:ss]` 或 `[call 节名]`）：
-    本机转写没有 mm:ss 时间戳，报告只能写 `[call Q&A 第三问]` / `[call L155]`；
-    这些引用指向的就是本场电话会，期间取报告期，否则「规范要求带 mm:ss」与「H8 要求带期间」互斥，
-    两种写法必有一种被判死。回落的次数由 `_call_marks_without_period` 单列进 ACCEPT 说明。
-    """
+    """数 `[call ...]` 标记（同一行多个也逐个计入），取标记内期间；无期间回落报告期。"""
     periods, n = set(), 0
     for line in md_text.splitlines():
         for m in CALL_RE.finditer(line):
@@ -175,18 +231,17 @@ def _call_periods(md_text, report_period):
             bare = [f"{report_period[:4]}Q{q}" for q in BARE_Q_RE.findall(seg)] if report_period else []
             periods.update(bare)
             if not bare and report_period:
-                periods.add(report_period)  # 节名 / 行号式标记：期间取报告期
+                periods.add(report_period)
     return n, periods
 
 
 def _call_marks_without_period(md_text):
-    """标记内未带期间的个数（H8 说明里注明「期间取报告期」用）。"""
+    """标记内未带期间的个数。"""
     return sum(1 for line in md_text.splitlines() for m in CALL_RE.finditer(line)
                if not find_periods(m.group(1)) and not BARE_Q_RE.findall(m.group(1)))
 
 
 def _nested_transcripts_dir(d):
-    """ir-materials 嵌套布局：公司目录自身没有转写文件、而它的 transcripts/ 子目录有时，返回子目录。"""
     sub = d / DEFAULT_TRANSCRIPTS_DIRNAME
     if sub.is_dir() and any(sub.glob("*_transcript*.md")) and not any(d.glob("*_transcript*.md")):
         return sub
@@ -194,11 +249,6 @@ def _nested_transcripts_dir(d):
 
 
 def _company_dir(md_text, root):
-    """定位公司转写目录：优先 transcripts/<dir>/ 路径引用，其次目录名在正文出现最多的那个。
-
-    扁平 `<root>/<company>/*.md` 与 ir-materials 嵌套 `<root>/<company>/transcripts/*.md` 同等对待
-    （与 check_transcripts.py 的 company_dirs 同一口径：公司目录没有转写文件时回落它的 transcripts/）。
-    """
     dirs = [p for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
     m = re.search(r"transcripts/+(?P<name>[^/\s`'\"()]+)/", md_text)
     if m:
@@ -215,12 +265,7 @@ def _company_dir(md_text, root):
 
 
 def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, h8_mode="local"):
-    """H8：报告引用电话会（`[call `）时同期转写须存在且头部四项齐全。
-
-    返回 (状态, 说明, 涉及期间集合)。skip_h8 → SKIP「(manual override)」；无 `[call ` 标记 → SKIP。
-    转写根目录：transcripts_dir 显式给定 > <报告同目录>/transcripts；两级查找（扁平优先，回退公司子目录）。
-    h8_mode="skip"（lint 跨环境执行器）→ 不探任何本机路径，直接 SKIP。
-    """
+    """H8：报告引用电话会（`[call `）时同期转写须存在且头部四项齐全。"""
     if skip_h8:
         return "SKIP", "(manual override) 已通过 --skip-h8 跳过 H8 转写留档检查", set()
     if h8_mode == "skip":
@@ -244,9 +289,9 @@ def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, 
                         f"（默认取报告同目录 {DEFAULT_TRANSCRIPTS_DIRNAME}/，可用 --transcripts-dir 指定）"
                         f"{fallback_note}"), periods
     if any(root.glob("*_transcript*.md")):
-        cdir = root  # 两级查找 ①：扁平布局 <transcripts_dir>/{期间}_transcript.md 优先
+        cdir = root
     else:
-        cdir = _company_dir(md_text, root)  # 两级查找 ②：回退多公司子目录布局
+        cdir = _company_dir(md_text, root)
     if cdir is None:
         return "FAIL", (f"{n_marks} 处 [call 标记，但正文无法唯一确定公司转写目录"
                         f"（{root} 下未引用或引用多家）；涉及期间 {'、'.join(sorted(periods)) or '未解析出'}"
@@ -266,19 +311,16 @@ def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, 
     problems, ok = [], []
     for p in sorted(periods):
         files = by_period.get(p, [])
-        mains, auxes = split_main_aux(files)  # 主稿 = `{期间}_transcript.md` / `..._transcript_L1.md`（后者优先）
+        mains, auxes = split_main_aux(files)
         if not files:
-            # FAIL 型 1：该期一份文件都没有（连辅助源也无）
             problems.append(f"{p} 主稿文件不存在（该期无任何转写文件）")
             continue
         if not mains:
-            # FAIL 型 2：只有辅助源，缺主稿（辅助源头部齐全也不算过）
             problems.append(f"{p} 缺主稿（仅有辅助源：{'、'.join(f.name for f in auxes)}）")
             continue
         main = mains[0]
         missing = _transcript_header_missing(main)
         if missing:
-            # FAIL 型 3：主稿在，但自身头字段不全
             problems.append(f"{p} 主稿 {main.name} 头字段不全（缺 {'、'.join(missing)}）")
         else:
             ok.append(main.name)
@@ -292,42 +334,33 @@ def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, 
 
 
 # ---------------------------------------------------------------- 逐条断言
-# 每个 check_hN / check_fN 的判据与文案逐字照搬原 accept_report.check_report 内联块，
-# 只把内层 add(status, code, desc) 换成调用方传入的 add，便于两个执行器共用。
 
 def check_h1(lines, add):
-    # ---- 硬断言：H1 结论前置 ----
+    """H1：结论前置（`## 结论` 存在且是文档首个 `## ` 节，兼容新 7 节与旧 14 节）。"""
     concl_idx = next((i for i, l in enumerate(lines) if l.startswith("## 结论")), -1)
-    doubt_idx = next((i for i, l in enumerate(lines) if "个疑问" in l), -1)
+    first_h2 = next((i for i, l in enumerate(lines) if l.startswith("## ")), -1)
     if concl_idx == -1:
         add("FAIL", "H1", "缺少「## 结论」节")
-    elif doubt_idx == -1:
-        add("FAIL", "H1", "全文未见「个疑问」疑问清单")
-    elif concl_idx >= doubt_idx:
-        add("FAIL", "H1", f"结论节在第 {concl_idx + 1} 行，未前置于第 {doubt_idx + 1} 行的疑问清单")
+    elif concl_idx != first_h2:
+        add("FAIL", "H1", f"结论节在第 {concl_idx + 1} 行，未置于首个二级节（第 {first_h2 + 1} 行）之前")
     else:
-        add("PASS", "H1", f"结论节（第 {concl_idx + 1} 行）前置于疑问清单（第 {doubt_idx + 1} 行）")
-
-
-def check_h2(sec_lines, add):
-    # ---- 硬断言：H2 结论节六维评分表 ----
-    table_rows = _table_data_rows(sec_lines)
-    if table_rows >= 6:
-        add("PASS", "H2", f"结论节表格行 {table_rows} 行（≥6，六维评分表齐）")
-    else:
-        add("FAIL", "H2", f"结论节表格行仅 {table_rows} 行（<6，六维评分表缺失或不全）")
+        add("PASS", "H1", f"结论节置于全篇首位（第 {concl_idx + 1} 行）")
 
 
 def check_h3(judged, add):
-    # ---- 硬断言：H3 结论节编号判断 ≥3 ----
-    if len(judged) >= 3:
-        add("PASS", "H3", f"结论节编号判断 {len(judged)} 条（≥3）")
-    else:
+    """H3：结论节编号判断 ≥3 条，且至少 2 条含定量数字支撑。"""
+    if len(judged) < 3:
         add("FAIL", "H3", f"结论节编号判断仅 {len(judged)} 条（<3）")
+        return
+    quant = sum(1 for l in judged if H3_NUM_RE.search(re.sub(r"^\s*\d+\.\s*", "", l)))
+    if quant < 2:
+        add("FAIL", "H3", f"结论节编号判断 {len(judged)} 条，但仅 {quant} 条含定量数字（须 ≥2 条带数支撑）")
+    else:
+        add("PASS", "H3", f"结论节编号判断 {len(judged)} 条（其中 {quant} 条含定量支撑）")
 
 
 def check_h4(concl, add):
-    # ---- 硬断言：H4 结论节含「未答之问」----
+    """H4：结论节含「未答之问」。"""
     if "未答之问" in concl:
         add("PASS", "H4", "结论节含「未答之问」")
     else:
@@ -335,46 +368,59 @@ def check_h4(concl, add):
 
 
 def check_h5(lines, add):
-    # ---- 硬断言：H5 第八节不得重复评分表/总判 ----
-    sec8, _, _ = _section(lines, "## 八、")
-    if not sec8:
-        add("FAIL", "H5", "缺少「## 八、」判断与证伪条件节")
-    else:
-        bad = [s for s in ("| 维度 | 评分 |", "| 评分 |", "一句话总判") if s in sec8]
-        if bad:
-            add("FAIL", "H5", "第八节重复出现：" + "、".join(bad))
-        else:
-            add("PASS", "H5", "第八节无评分表/一句话总判残留")
+    """H5：去重与叙事纯洁门（证伪节禁重复评分表；全文禁自我修正过程语，判据核销行豁免）。"""
+    for i, line in enumerate(lines):
+        if FALSIFY_SECTION_H2_RE.match(line):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            sec_text = "\n".join(lines[i:j])
+            bad = [s for s in ("| 维度 | 评分 |", "| 评分 |", "一句话总判") if s in sec_text]
+            if bad:
+                add("FAIL", "H5", "证伪节重复出现：" + "、".join(bad))
+                return
 
-
-def check_h6(lines, add):
-    # ---- 硬断言：H6 禁词（判据核销台账行豁免）----
     hits = [(i + 1, l.strip()) for i, l in enumerate(lines)
             if not any(m in l for m in EXEMPT_MARKS) and FORBIDDEN_RE.search(l)]
     if hits:
         ln, txt = hits[0]
-        add("FAIL", "H6", f"禁词命中 {len(hits)} 处，首处第 {ln} 行：{txt[:80]}")
+        add("FAIL", "H5", f"自我修正过程语命中 {len(hits)} 处，首处第 {ln} 行：{txt[:80]}")
     else:
-        add("PASS", "H6", "禁词全文零命中")
+        add("PASS", "H5", "无重复评分表且无自我修正过程语")
 
 
 def check_h7(lines, judged, add):
-    # ---- 硬断言：H7 证伪表数据行数 ≥ 结论节编号判断数 ----
+    """H7：证伪闭环实质门（证伪表数据行 ≥ 判断数 + ≥min(N,2) 条量化阈值 + 验证时点）。"""
     falsify, fi, _ = _falsify_section(lines)
     if fi == -1:
-        add("FAIL", "H7", "缺少判断—证伪对照表（未找到「### 8.3」或含「证伪对照表」的节）")
-    elif not judged:
+        add("FAIL", "H7", "缺少判断—证伪对照表（未找到「### 5.1」「### 8.3」或含「证伪对照表」的节）")
+        return
+    if not judged:
         add("FAIL", "H7", "结论节无编号判断，无法核证伪")
+        return
+
+    data_rows = _table_data_lines(falsify)
+    m = len(data_rows)
+    if m < len(judged):
+        add("FAIL", "H7", f"证伪表仅 {m} 行 < 判断 {len(judged)} 条")
+        return
+
+    req_quant = min(len(judged), 2)
+    quant_rows = sum(1 for row in data_rows if H7_THRESHOLD_RE.search(row))
+    has_time = bool(H7_TIME_RE.search("\n".join(falsify)))
+    missing = []
+    if quant_rows < req_quant:
+        missing.append(f"含可观测量化阈值的行仅 {quant_rows} 行（须 ≥{req_quant} 行）")
+    if not has_time:
+        missing.append("缺少明确验证时点（年报/季报/Q1-Q4/年份等）")
+    if missing:
+        add("FAIL", "H7", "证伪表实质证据不足：" + "；".join(missing))
     else:
-        m = _table_data_rows(falsify)
-        if m >= len(judged):
-            add("PASS", "H7", f"证伪表 {m} 行 ≥ 判断 {len(judged)} 条")
-        else:
-            add("FAIL", "H7", f"证伪表仅 {m} 行 < 判断 {len(judged)} 条")
+        add("PASS", "H7", f"证伪表 {m} 行 ≥ 判断 {len(judged)} 条（含 {quant_rows} 条量化阈值与验证时点）")
 
 
 def check_h8(md_text, md_path, transcripts_dir, skip_h8, add, h8_mode="local"):
-    # ---- 硬断言：H8 转写留档（含 [call 标记则同期转写必须存在且头部齐全；--skip-h8 → SKIP manual override）----
+    """H8：电话会转写留档门。"""
     h8_status, h8_desc, h8_periods = _check_transcript_archive(
         md_text, md_path, transcripts_dir, skip_h8=skip_h8, h8_mode=h8_mode)
     add(h8_status, "H8", h8_desc)
@@ -383,69 +429,234 @@ def check_h8(md_text, md_path, transcripts_dir, skip_h8, add, h8_mode="local"):
               file=sys.stderr)
 
 
-def check_f1(lines, add):
-    # ---- 新稿检查：F1 四个勘查记录小节 ----
-    heads = {l.strip() for l in lines if l.startswith("###")}
-    missing = [s for s in FIELDWORK_SECTIONS if f"### 勘查记录·{s}" not in heads]
+def _body_lines_for_q1(lines):
+    """排除资料链接与免责声明节及注释块后的正文行。"""
+    excluded = set()
+    for pat in (SOURCES_HEADING_RE, DISCLAIMER_HEADING_RE):
+        for i, line in enumerate(lines):
+            if pat.match(line):
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("## "):
+                    j += 1
+                excluded.update(range(i, j))
+    return [line for idx, line in enumerate(lines) if idx not in excluded]
+
+
+def _cell_has_fin_num(cell, is_col_after_first=False):
+    if FIN_NUM_UNIT_RE.search(cell):
+        return True
+    stripped = cell.strip()
+    return is_col_after_first and bool(FIN_TABLE_NUM_RE.match(stripped)) and not bool(YEAR_ONLY_RE.match(stripped))
+
+
+def check_q1(lines, add):
+    """Q1：双尺度定量实质门（正文须含单季尺度定量 + 累计/同比尺度定量 + ≥2 组核心质量维度数值）。"""
+    body_lines = _body_lines_for_q1(lines)
+    has_sq = False
+    has_cum_yoy = False
+    hit_groups = set()
+    table_headers = []
+
+    for i, raw in enumerate(body_lines):
+        line = CALL_RE.sub("", raw)
+        stripped = line.strip()
+        if not stripped or SEP_ROW_RE.match(stripped) or HEADING_RE.match(stripped) or stripped.startswith(">"):
+            if not stripped:
+                table_headers = []
+            continue
+
+        if stripped.startswith("|"):
+            nxt = body_lines[i + 1].strip() if i + 1 < len(body_lines) else ""
+            if SEP_ROW_RE.match(nxt):
+                table_headers = [c.strip() for c in stripped.strip("|").split("|")]
+                continue
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            row_label = cells[0] if cells else ""
+            for idx, cell in enumerate(cells):
+                if not _cell_has_fin_num(cell, is_col_after_first=(idx > 0)):
+                    continue
+                hdr = table_headers[idx] if idx < len(table_headers) else ""
+                ctx = f"{row_label} {hdr} {cell}"
+                if SINGLE_QUARTER_KW_RE.search(ctx):
+                    has_sq = True
+                if CUM_YOY_KW_RE.search(ctx):
+                    has_cum_yoy = True
+                for gname, gre in QUALITY_DIM_RES:
+                    if gre.search(ctx):
+                        hit_groups.add(gname)
+            continue
+
+        table_headers = []
+        if FIN_NUM_UNIT_RE.search(line):
+            if SINGLE_QUARTER_KW_RE.search(line):
+                has_sq = True
+            if CUM_YOY_KW_RE.search(line):
+                has_cum_yoy = True
+            for gname, gre in QUALITY_DIM_RES:
+                if gre.search(line):
+                    hit_groups.add(gname)
+
+    missing = []
+    if not has_sq:
+        missing.append("单季尺度定量实证（单季/本季/Q1-Q4 + 数值）")
+    if not has_cum_yoy:
+        missing.append("累计/同比尺度定量实证（累计/前三季/上半年/全年/同比 + 数值）")
+    if len(hit_groups) < 2:
+        missing.append(f"核心质量维度定量不足（仅命中 {len(hit_groups)} 组，须 ≥2 组：毛利率/核心利润/经营现金流/自由现金流）")
     if missing:
-        add("FAIL", "F1", "缺少勘查记录小节：" + "、".join(missing))
+        add("FAIL", "Q1", "双尺度定量实证不足：" + "；".join(missing))
     else:
-        add("PASS", "F1", "四个「### 勘查记录·」小节齐全")
+        add("PASS", "Q1", f"双尺度（单季 + 累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
 
 
-def check_f2(charts_exists, add, charts_optional=False):
-    # ---- 新稿检查：F2 配图评审清单 ----
+def check_q2(lines, add):
+    """Q2：一手溯源实质门（正文与资料节至少命中 1 处财报行号 / 财报章节附注 / 电话会 [call ...] 锚点）。"""
+    excluded = set()
+    for i, line in enumerate(lines):
+        if re.match(r"^##\s+.*(?:判断与证伪|证伪条件|接下来要盯|沉默登记|没答完)", line):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            excluded.update(range(i, j))
+
+    hits = 0
+    for idx, line in enumerate(lines):
+        if idx in excluded or "最大的未答之问" in line:
+            continue
+        if LINE_ANCHOR_RE.search(line):
+            hits += 1
+        elif FILING_CARRIER_RE.search(line) and FILING_SECTION_RE.search(line):
+            hits += 1
+        elif CALL_RE.search(line):
+            hits += 1
+    if hits:
+        add("PASS", "Q2", f"一手原文/电话会出处锚点齐备（检出 {hits} 处）")
+    else:
+        add("FAIL", "Q2", "缺少一手溯源锚点（须附财报原文 L行号/第X行、具体报表章节/附注名，或 [call ...] 引用）")
+
+
+def _extract_silence_blocks(lines):
+    """提取所有沉默/未答跟踪段落（优先专用小节，不让 5.1 证伪表顶包空的 5.2）。"""
+    dedicated = []
+    for i, line in enumerate(lines):
+        if HEADING_RE.match(line) and SILENCE_HEADING_RE.search(line) and "证伪" not in line:
+            a, b = _heading_section_range(lines, i)
+            dedicated.append(lines[a:b])
+    if dedicated:
+        return dedicated
+
+    combined = []
+    for i, line in enumerate(lines):
+        if HEADING_RE.match(line) and SILENCE_HEADING_RE.search(line):
+            a, b = _heading_section_range(lines, i)
+            # 跳过内嵌的「证伪」子节
+            filtered = []
+            k = a
+            while k < b:
+                if HEADING_RE.match(lines[k]) and "证伪" in lines[k]:
+                    _, sub_b = _heading_section_range(lines, k)
+                    k = sub_b
+                    continue
+                filtered.append(lines[k])
+                k += 1
+            combined.append(filtered)
+    return combined
+
+
+def check_q3(lines, add):
+    """Q3：沉默与未解闭环门（须存在非空沉默/未答登记节，且不得只写空洞的「数据不足」）。"""
+    blocks = _extract_silence_blocks(lines)
+    if not blocks:
+        add("FAIL", "Q3", "缺少沉默登记或未答之问节（须含「沉默登记」「未答之问」或「没答完」节）")
+        return
+
+    content_lines = []
+    for blk in blocks:
+        i, n = 0, len(blk)
+        while i < n:
+            line = blk[i]
+            stripped = line.strip()
+            if not stripped or HEADING_RE.match(stripped) or stripped.startswith(">"):
+                i += 1
+                continue
+            if stripped.startswith("|"):
+                nxt = blk[i + 1].strip() if i + 1 < n else ""
+                if SEP_ROW_RE.match(nxt):
+                    i += 2
+                    continue
+                if SEP_ROW_RE.match(stripped):
+                    i += 1
+                    continue
+            content_lines.append(stripped)
+            i += 1
+
+    if not content_lines:
+        add("FAIL", "Q3", "沉默与未答之问节为空（仅有标题或表头），无实质登记（无异常须显式写「本期无」）")
+        return
+
+    for line in content_lines:
+        if line.startswith("|"):
+            cells = [c.strip(" 。；，,、—-") for c in line.strip("|").split("|")]
+            if any(c == "数据不足" for c in cells):
+                add("FAIL", "Q3", "沉默/未答之问不得仅写「数据不足」敷衍，须说明缺何信息与补查路径")
+                return
+        else:
+            cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s*", "", line).strip(" 。；，,、—-")
+            if cleaned in ("数据不足", "问题：数据不足", "问题: 数据不足"):
+                add("FAIL", "Q3", "沉默/未答之问不得仅写「数据不足」敷衍，须说明缺何信息与补查路径")
+                return
+
+    add("PASS", "Q3", f"沉默与未答闭环登记完整（{len(content_lines)} 条实质记录）")
+
+
+def check_f2(charts_exists, add, charts_optional=True):
+    """F2：按需配图门（未传 --charts 时不阻断；仅显式传 --charts 且缺失/为空时 FAIL）。"""
     if charts_exists:
         add("PASS", "F2", "配图评审清单存在且非空")
     elif charts_optional:
-        # 跨环境执行器（lint_report）：云端不上图，报告目录没有配图清单属正常 → SKIP，不判 FAIL
-        add("SKIP", "F2", "无配图清单（云端不上图）")
+        add("SKIP", "F2", "无配图清单（按需配图，未传 --charts 不阻断）")
     else:
-        add("FAIL", "F2", "配图评审清单缺失或为空（--charts 或 md 同目录 CHARTS-*.md）")
+        add("FAIL", "F2", "显式指定的配图评审清单缺失或为空（--charts）")
 
 
 def check_f3(lines, add, h8_mode="local"):
-    # ---- 新稿检查：资料链接/手算台账节自算留痕（跨环境走双正证据制，本机要求 .py）----
+    """F3：资料链接/自算留痕节（cloud 模式走双正证据制，local 模式要求 .py 留痕）。"""
     sec_src, i, j = _sources_section(lines)
     if h8_mode == "skip":
         body = "\n".join(lines[i + 1:j]) if i != -1 else ""
         if not body.strip():
-            add("FAIL", "F3", "F3 云端稿缺自算留痕/手算台账（无「资料链接/手算台账」节或该节为空）")
+            add("FAIL", "F3", "F3 缺自算留痕/手算台账（无「资料链接/手算台账/自算留痕」节或该节为空）")
             return
         if any(r.search(body) for r in F3_LEDGER_RES):
-            add("PASS", "F3", "云端稿含手算台账正证据（rules 引用 / bc 记录 / 手算台账）")
+            add("PASS", "F3", "含手算台账正证据（rules 引用 / bc 记录 / 手算台账）")
             return
         scripts = F3_PYSCRIPT_RE.findall(body)
         if scripts:
             bad_scripts = [s for s in scripts if s.rsplit("/", 1)[-1] not in CLOUD_ALLOWED_SCRIPTS]
             if bad_scripts:
                 name = bad_scripts[0].rsplit("/", 1)[-1]
-                add("FAIL", "F3", f"F3 云端稿不得引用未上云脚本：{name}（仅允许 calc_verify.py 实算留痕或手算台账）")
+                add("FAIL", "F3", f"F3 云端模式不得引用未上云脚本：{name}（仅允许 calc_verify.py 实算留痕或手算台账）")
                 return
             body_no_dates = F3_DATE_RE.sub("", body)
             if F3_CALC_CMD_RE.search(body) and F3_FORMULA_RE.search(body_no_dates):
-                add("PASS", "F3", "云端稿含 calc_verify.py 实算留痕（命令+可复核算式）")
+                add("PASS", "F3", "含 calc_verify.py 实算留痕（命令+可复核算式）")
                 return
-            add("FAIL", "F3", "F3 云端稿引用 calc_verify.py 但缺少可执行命令（含输入 JSON/参数）或可复核算式，不算正证据")
+            add("FAIL", "F3", "F3 引用 calc_verify.py 但缺少可执行命令（含输入 JSON/参数）或可复核算式，不算正证据")
             return
-        add("FAIL", "F3", "F3 云端稿缺自算留痕/手算台账（须有 rules-*.md / .bc / 「手算台账」或 calc_verify.py 命令+算式；"
+        add("FAIL", "F3", "F3 缺自算留痕/手算台账（须有 rules-*.md / .bc / 「手算台账」或 calc_verify.py 命令+算式；"
                           "「本稿无脚本参与」「以人工计算为准」这类话不算正证据）")
         return
-    if ".py" in sec_src:  # 含 .py 路径即涵盖 calc_verify.py 字样
+    if ".py" in sec_src:
         add("PASS", "F3", "资料链接节含 .py 自算留痕")
     else:
         add("FAIL", "F3", "资料链接节未见 .py 路径或 calc_verify.py 字样")
 
 
-def check(md_text, charts_exists, skip_fieldwork=False, md_path=None, transcripts_dir=None,
-          skip_h8=False, h8_mode="local", charts_optional=False):
-    """跑全部断言，返回 [(编号, 状态, 说明)]，状态 ∈ PASS/FAIL/SKIP。
-
-    md_path 只用于 H8 的期间默认值（文件名）与默认转写目录；h8_mode="skip" 时完全不用，
-    lint 执行器据此不依赖任何本机路径。
-    charts_optional=True：没有配图清单属该执行器的正常情形（云端不上图），F2 判 SKIP 而非 FAIL。
-    """
-    lines = md_text.splitlines()
+def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, transcripts_dir=None,
+          skip_h8=False, h8_mode="local", charts_optional=True):
+    """跑全部断言，返回 [(编号, 状态, 说明)]，状态 ∈ PASS/FAIL/SKIP。"""
+    clean_text = _strip_html_comments(md_text)
+    lines = clean_text.splitlines()
     results = []
 
     def add(status, code, desc):
@@ -456,20 +667,19 @@ def check(md_text, charts_exists, skip_fieldwork=False, md_path=None, transcript
     judged = [l for l in sec_lines if re.match(r"^\s*\d+\.\s", l)]
 
     check_h1(lines, add)
-    check_h2(sec_lines, add)
     check_h3(judged, add)
     check_h4(concl, add)
     check_h5(lines, add)
-    check_h6(lines, add)
     check_h7(lines, judged, add)
-    check_h8(md_text, md_path, transcripts_dir, skip_h8, add, h8_mode=h8_mode)
+    check_h8(clean_text, md_path, transcripts_dir, skip_h8, add, h8_mode=h8_mode)
+    check_q1(lines, add)
+    check_q2(lines, add)
+    check_q3(lines, add)
 
-    # ---- 新稿检查：--skip-fieldwork 时一律 SKIP ----
     if skip_fieldwork:
-        for code in ("F1", "F2", "F3"):
-            add("SKIP", code, "--skip-fieldwork 跳过新稿检查")
+        for code in ("F2", "F3"):
+            add("SKIP", code, "--skip-fieldwork 跳过配图与自算留痕检查")
     else:
-        check_f1(lines, add)
         check_f2(charts_exists, add, charts_optional=charts_optional)
         check_f3(lines, add, h8_mode=h8_mode)
 

@@ -59,7 +59,11 @@ def test_check_paths_all_docs_zero_missing():
         "markets/hk/requirements.md:",
         "markets/us/requirements.md:",
         "references/rules-numeric.md:",
+        "references/rules-methodology.md:",
+        "references/report-narrative.md:",
         "references/raw_inputs.md:",
+        "adapters/us-megacap.md:",
+        "adapters/deep-interactive.md:",
     ):
         assert expected in proc.stdout, f"--all-docs 输出缺少 {expected}"
 

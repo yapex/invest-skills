@@ -78,80 +78,115 @@ def write_frontmatter_transcript(dirpath, name, missing=()):
 def make_report(
     *,
     period="2026Q3",
-    table_rows=6,
     judgments=3,
+    quant_judgments=True,
     falsify_rows=3,
+    quant_falsify=True,
+    falsify_time=True,
     calls=(),
     company="00700",
     include_conclusion=True,
     conclusion_first=True,
     forbidden=None,
-    sec8_extra="",
-    fieldwork=True,
-    sec10_py=True,
-    sec10_ledger=True,
+    sec5_extra="",
+    single_quarter=True,
+    cum_yoy=True,
+    quality_dims=2,
+    primary_source=True,
+    silence_section=True,
+    silence_lazy=False,
+    sec6_py=True,
+    sec6_ledger=True,
+    fieldwork=False,
 ):
-    """拼一份最小可验收报告；各参数用于定点制造 FAIL。
+    """拼一份最小可验收 7 节报告；各参数用于定点制造 FAIL。
 
-    sec10_py：第十节带 `.py` 自算留痕（本机执行器 F3 只认这个）；sec10_ledger：第十节带手算台账
-    正证据（跨环境 lint 的 F3 只认这个）。两者都给 = 本机与云端同时可验收的真实稿形状。
+    sec6_py：第六节带 `.py` 自算留痕（local 模式 F3 认这个）；sec6_ledger：第六节带手算台账
+    正证据（cloud 模式 F3 认这个）。两者都给 = 本机与云端同时可验收的真实稿形状。
     """
     lines = [f"# 测试公司 {period} 财报拆解", ""]
 
-    concl = ["## 结论", "**判断：一般，收入增长 12%。**", ""]
-    concl += ["| 维度 | 评分 | 一句话依据 |", "|---|---|---|"]
-    for i in range(table_rows):
-        concl.append(f"| 维度{i + 1} | 一般 | 依据{i + 1} |")
-    concl.append("")
+    concl = [
+        "## 结论",
+        f"**判断：一般，{'收入同比 +12.0%' if cum_yoy else '规模平稳'}、{'单季毛利率 38.00%' if single_quarter else '毛利率稳定'}。**",
+        "",
+    ]
     for i in range(judgments):
-        concl.append(f"{i + 1}. **判断{i + 1}。** 支撑数字 {i + 1}。")
-    concl += ["", "本季最大的未答之问：去原文附注查", ""]
+        if quant_judgments:
+            concl.append(f"{i + 1}. **判断{i + 1}表现稳健。** 支撑指标 +{i + 1}.5%，占比 {30 + i}%。")
+        else:
+            concl.append(f"{i + 1}. **判断{i + 1}表现稳健。** 经营趋势延续且保持稳定。")
+    concl += ["", "本季最大的未答之问：成本拆项构成（需等明年年度披露核销）", ""]
 
-    doubt = ["## 一、这份季报的 3 个疑问", "1. 疑问甲", "2. 疑问乙", "3. 疑问丙", ""]
+    sec1 = ["## 一、基本盘与经营质量：核心业务稳健", "**判断：一般——基本盘稳定。**", ""]
+    if cum_yoy:
+        sec1 += ["前三季累计营业收入 100.00 亿（同比 +2.0%），营业成本 62.00 亿。"]
+    if single_quarter:
+        sec1 += ["单季营业收入 33.00 亿（环比 +1.5%），单季毛利率 36.36%。"]
+    if primary_source:
+        sec1 += ["见 2026 年三季报合并利润表及附注（L120）。"]
+    if company:
+        sec1 += [f"来源目录：transcripts/{company}/2026Q3_transcript.md"]
+    if calls:
+        sec1 += ["正文引用：" + " ".join(calls)]
+    if forbidden:
+        sec1 += [forbidden]
+    sec1 += [""]
+
+    sec2 = ["## 二、盈利与现金质量：盈利承压", "**判断：一般——关注成本变化。**", ""]
+    if quality_dims >= 1:
+        sec2 += ["毛利率 38.00%（同比 -0.8pp）。" if cum_yoy else "毛利率 38.00%。"]
+    if quality_dims >= 2:
+        sec2 += ["核心利润 21.50 亿（核心利润率 21.50%）。"]
+    if quality_dims >= 3:
+        sec2 += ["经营现金流 12.00 亿（收现比 1.05）。"]
+    if quality_dims >= 4:
+        sec2 += ["自由现金流 10.00 亿（资本开支 2.00 亿）。"]
+    sec2 += [""]
 
     if include_conclusion:
-        lines += (concl + doubt) if conclusion_first else (doubt + concl)
+        lines += (concl + sec1 + sec2) if conclusion_first else (sec1 + concl + sec2)
     else:
-        lines += doubt
+        lines += sec1 + sec2
 
-    if company:
-        lines += [f"来源目录：transcripts/{company}/2026Q3_transcript.md", ""]
-
-    if calls:
-        lines += ["正文引用：" + " ".join(calls), ""]
-
-    if forbidden:
-        lines += [forbidden, ""]
-
-    lines += ["## 八、判断与证伪条件", ""]
-    lines += ["### 8.3 判断—证伪对照表", "", "| 判断 | 证伪条件 | 观察点 |", "|---|---|---|"]
+    lines += ["## 五、证伪条件、沉默登记与下期跟踪", ""]
+    lines += ["### 5.1 判断—证伪对照表", "", "| 判断 | 量化作废条件 | 观察时点 |", "|---|---|---|"]
+    when = "2026 年报" if falsify_time else "后续跟踪"
     for i in range(falsify_rows):
-        lines.append(f"| 判断{i + 1} | 若指标反转 | 下期财报 |")
-    lines += ["", sec8_extra, ""] if sec8_extra else [""]
+        cond = f"毛利率连续两季低于 {35 - i}.0% 且销量跌破 -5.0%" if quant_falsify else "若指标反转"
+        lines.append(f"| 判断{i + 1} | {cond} | {when} |")
+    lines += ["", sec5_extra, ""] if sec5_extra else [""]
 
-    lines += ["## 九、接下来要盯的 3 件事", ""]
+    if silence_section:
+        lines += ["### 5.2 沉默登记与未答之问", ""]
+        if silence_lazy:
+            lines += ["| 问题 | 原因 | 建议 |", "|---|---|---|", "| 成本拆项 | 数据不足 | 等年报 |", ""]
+        else:
+            lines += ["- 问了没答：本期无（已检索公开公告与电话会渠道；2026 年报复核）。", ""]
+
     if fieldwork:
         for name in ("报告期事件时间线", "反证搜索", "盲区三分清单", "配图评审清单"):
             lines += [f"### 勘查记录·{name}", "- 记录", ""]
 
-    lines += ["## 十、资料链接", ""]
-    if sec10_py:
-        lines += ["- 自算：uv run python invest/earnings-teardown/scripts/calc_verify.py"]
-    if sec10_ledger:
-        lines += ["- 手算台账：`references/rules-numeric.md` §2/§3/§4/§7；bc 记录见 `calc_B.bc`"]
-    if sec10_py or sec10_ledger:
+    lines += ["## 六、资料链接与自算留痕", ""]
+    if sec6_py:
+        lines += ["- 自算：python3 scripts/calc_verify.py bundle.json --period 2026Q3"]
+    if sec6_ledger:
+        lines += ["- 手算台账：`references/rules-numeric.md` §2/§3/§4/§7（毛利率 = (100.00 - 62.00) / 100.00 = 38.00%）"]
+    if sec6_py or sec6_ledger:
         lines += [""]
     return "\n".join(lines)
 
 
 def run_check(md_text, tmp_path, charts=True, skip_fieldwork=False, md_name="测试_2026Q3_拆解.md",
-              skip_h8=False):
+              skip_h8=False, charts_optional=False):
     mod = load("accept_report")
     md = tmp_path / md_name
     md.write_text(md_text, encoding="utf-8")
     return mod.check_report(
         md_text, charts, skip_fieldwork=skip_fieldwork, md_path=md,
         transcripts_dir=str(tmp_path / "transcripts"), skip_h8=skip_h8,
+        charts_optional=charts_optional,
     )
 
 
@@ -163,7 +198,7 @@ def desc(results, code):
     return next(d for _, c, d in results if c == code)
 
 
-# ================================================================ accept_report
+# ================================================================ accept_report / report_assertions
 # ---- H1 结论前置 ----
 
 def test_h1_pass(tmp_path):
@@ -182,36 +217,51 @@ def test_h1_conclusion_not_first(tmp_path):
     assert status(results, "H1") == "FAIL"
 
 
-# ---- H2 六维评分表：只数数据行，表头与分隔行不算 ----
+# ---- Q1 双尺度定量实质门（替代原机械 H2 六维 6 行表） ----
 
-def test_h2_four_data_rows_with_header_and_sep_fails(tmp_path):
-    results = run_check(make_report(table_rows=4), tmp_path)
-    assert status(results, "H2") == "FAIL"
-    assert "4" in desc(results, "H2")
+def test_q1_requires_single_quarter_and_cumulative_yoy_and_two_quality_dims(tmp_path):
+    ok = run_check(make_report(), tmp_path)
+    assert status(ok, "Q1") == "PASS"
+
+    no_sq = run_check(make_report(single_quarter=False), tmp_path)
+    assert status(no_sq, "Q1") == "FAIL" and "单季" in desc(no_sq, "Q1")
+
+    no_cum = run_check(make_report(cum_yoy=False), tmp_path)
+    assert status(no_cum, "Q1") == "FAIL" and ("累计" in desc(no_cum, "Q1") or "同比" in desc(no_cum, "Q1"))
+
+    low_dims = run_check(make_report(quality_dims=1), tmp_path)
+    assert status(low_dims, "Q1") == "FAIL" and "质量维度" in desc(low_dims, "Q1")
 
 
-def test_h2_six_data_rows_passes(tmp_path):
-    results = run_check(make_report(table_rows=6), tmp_path)
-    assert status(results, "H2") == "PASS"
+def test_q1_hk_quarter_without_ocf_passes_with_two_margin_profit_dims(tmp_path):
+    """港股自愿季报无现金流表时，只要有单季+累计定量且含毛利率+核心利润/净利率（2 组）即 PASS。"""
+    results = run_check(make_report(quality_dims=2), tmp_path)
+    assert status(results, "Q1") == "PASS"
 
 
 # ---- H3 / H4 ----
 
-def test_h3_requires_three_judgments(tmp_path):
-    results = run_check(make_report(judgments=2), tmp_path)
-    assert status(results, "H3") == "FAIL"
+def test_h3_requires_three_judgments_and_quantified_support(tmp_path):
+    too_few = run_check(make_report(judgments=2), tmp_path)
+    assert status(too_few, "H3") == "FAIL"
+
+    no_nums = run_check(make_report(judgments=3, quant_judgments=False), tmp_path)
+    assert status(no_nums, "H3") == "FAIL" and "定量" in desc(no_nums, "H3")
+
+    ok = run_check(make_report(judgments=3, quant_judgments=True), tmp_path)
+    assert status(ok, "H3") == "PASS"
 
 
 def test_h4_requires_unanswered_question(tmp_path):
-    text = make_report().replace("本季最大的未答之问：去原文附注查", "本季最大的问题：去原文附注查")
+    text = make_report().replace("本季最大的未答之问：成本拆项构成（需等明年年度披露核销）", "本季最大的问题：成本拆项构成")
     results = run_check(text, tmp_path)
     assert status(results, "H4") == "FAIL"
 
 
-# ---- H5 第八节不得重复评分 ----
+# ---- H5 去重与叙事纯洁门（合并原 H5+H6，精准拦截自我修正语不误杀正常中文） ----
 
 def test_h5_rejects_repeated_score_table(tmp_path):
-    results = run_check(make_report(sec8_extra="| 维度 | 评分 | 一句话依据 |"), tmp_path)
+    results = run_check(make_report(sec5_extra="| 维度 | 评分 | 一句话依据 |"), tmp_path)
     assert status(results, "H5") == "FAIL"
 
 
@@ -220,18 +270,75 @@ def test_h5_pass_without_repeat(tmp_path):
     assert status(results, "H5") == "PASS"
 
 
-# ---- H6 禁词 ----
+def test_h5_rejects_self_correction_and_allows_normal_business_terms(tmp_path):
+    for bad in ("此前判断为增长。", "本期改判为一般。", "修正为下降趋势。"):
+        results = run_check(make_report(forbidden=bad), tmp_path)
+        assert status(results, "H5") == "FAIL", bad
 
-def test_h6_forbidden_word_fails(tmp_path):
-    results = run_check(make_report(forbidden="此前判断为增长。"), tmp_path)
-    assert status(results, "H6") == "FAIL"
+    # 正常中文业务表述不得误杀；上期判据核销台账行豁免
+    for benign in (
+        "此前公司指引资本开支维持平稳。",
+        "子公司借款协议变更为三年期。",
+        "算力平台已升级为新一代架构。",
+        "上期判据核销：MT-01 此前判断 ✓兑现。",
+    ):
+        results = run_check(make_report(forbidden=benign), tmp_path)
+        assert status(results, "H5") == "PASS", f"误杀正常表述: {benign}"
 
 
-# ---- H7 证伪表行数 ----
+# ---- H7 证伪闭环实质门 ----
 
 def test_h7_falsify_rows_too_few(tmp_path):
     results = run_check(make_report(judgments=3, falsify_rows=2), tmp_path)
     assert status(results, "H7") == "FAIL"
+
+
+def test_h7_rejects_vague_falsify_without_quant_threshold_or_time(tmp_path):
+    vague = run_check(make_report(quant_falsify=False), tmp_path)
+    assert status(vague, "H7") == "FAIL" and "量化阈值" in desc(vague, "H7")
+
+    no_time = run_check(make_report(falsify_time=False), tmp_path)
+    assert status(no_time, "H7") == "FAIL" and "时点" in desc(no_time, "H7")
+
+
+def test_h7_supports_legacy_sec8_falsify_table(tmp_path):
+    text = make_report().replace("## 五、证伪条件、沉默登记与下期跟踪", "## 八、判断与证伪条件").replace(
+        "### 5.1 判断—证伪对照表", "### 8.3 判断—证伪对照表"
+    )
+    results = run_check(text, tmp_path)
+    assert status(results, "H7") == "PASS"
+
+
+# ---- Q2 一手溯源实质门 & Q3 沉默与未解闭环门 ----
+
+def test_q2_primary_source_anchors(tmp_path):
+    no_src = make_report(primary_source=False, company=None, calls=())
+    r_bad = run_check(no_src, tmp_path)
+    assert status(r_bad, "Q2") == "FAIL"
+
+    # 行号锚点 PASS
+    r_line = run_check(no_src.replace("营业成本 62.00 亿。", "营业成本 62.00 亿（L412）。"), tmp_path)
+    assert status(r_line, "Q2") == "PASS"
+
+    # 财报载体 + 章节附注锚点 PASS
+    r_sec = run_check(no_src.replace("营业成本 62.00 亿。", "营业成本 62.00 亿（见三季报利润表附注）。"), tmp_path)
+    assert status(r_sec, "Q2") == "PASS"
+
+
+def test_q3_silence_and_unanswered_closure(tmp_path):
+    no_sil = run_check(make_report(silence_section=False), tmp_path)
+    assert status(no_sil, "Q3") == "FAIL"
+
+    lazy = run_check(make_report(silence_lazy=True), tmp_path)
+    assert status(lazy, "Q3") == "FAIL" and "数据不足" in desc(lazy, "Q3")
+
+    # ### 5.1 有表但 ### 5.2 只有表头没有实质行 → 绝不能借 5.1 蒙混过关
+    empty_52 = make_report(silence_section=False).replace(
+        "## 六、",
+        "### 5.2 沉默登记与未答之问\n\n| 类别 | 内容 | 观察点 |\n|---|---|---|\n\n## 六、",
+    )
+    r_empty = run_check(empty_52, tmp_path)
+    assert status(r_empty, "Q3") == "FAIL"
 
 
 # ---- H8 转写留档 ----
@@ -351,27 +458,32 @@ def test_h8_mixed_marks_keep_explicit_period(tmp_path):
     assert "1 处标记未带期间" in desc(results, "H8"), desc(results, "H8")
 
 
-# ---- F1-F3 ----
+# ---- F2-F3（已废除机械 F1 隐藏勘查记录） ----
 
-def test_f1_missing_fieldwork_section(tmp_path):
-    results = run_check(make_report(fieldwork=False), tmp_path)
-    assert status(results, "F1") == "FAIL"
+def test_no_hidden_fieldwork_blocks_required(tmp_path):
+    """不写 4 块隐藏勘查记录注释也能全部 PASS，且返回列表不再含 F1。"""
+    results = run_check(make_report(fieldwork=False), tmp_path, charts_optional=True)
+    codes = [c for _, c, _ in results]
+    assert "F1" not in codes
+    assert all(st in ("PASS", "SKIP") for st, _, _ in results), results
 
 
-def test_f2_missing_charts(tmp_path):
-    results = run_check(make_report(), tmp_path, charts=False)
-    assert status(results, "F2") == "FAIL"
+def test_f2_optional_when_not_explicit_and_fails_when_explicit(tmp_path):
+    res_opt = run_check(make_report(), tmp_path, charts=False, charts_optional=True)
+    assert status(res_opt, "F2") == "SKIP"
+    res_req = run_check(make_report(), tmp_path, charts=False, charts_optional=False)
+    assert status(res_req, "F2") == "FAIL"
 
 
 def test_f3_missing_calc_script(tmp_path):
-    results = run_check(make_report(sec10_py=False), tmp_path)
+    results = run_check(make_report(sec6_py=False), tmp_path)
     assert status(results, "F3") == "FAIL"
 
 
 def test_skip_fieldwork_turns_f_checks_into_skip(tmp_path):
-    results = run_check(make_report(fieldwork=False, sec10_py=False), tmp_path,
+    results = run_check(make_report(fieldwork=False, sec6_py=False), tmp_path,
                         charts=False, skip_fieldwork=True)
-    for code in ("F1", "F2", "F3"):
+    for code in ("F2", "F3"):
         assert status(results, code) == "SKIP"
 
 
@@ -2138,7 +2250,7 @@ def test_report_assertions_returns_code_first(tmp_path):
     mod = load("report_assertions")
     md = tmp_path / "测试_2026Q3_拆解.md"
     results = mod.check(make_report(), True, md_path=md)
-    assert [c for c, _, _ in results] == ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "F1", "F2", "F3"]
+    assert [c for c, _, _ in results] == ["H1", "H3", "H4", "H5", "H7", "H8", "Q1", "Q2", "Q3", "F2", "F3"]
     assert {st for _, st, _ in results} <= {"PASS", "FAIL", "SKIP"}
 
 
@@ -2149,11 +2261,11 @@ def test_accept_report_check_report_keeps_status_first(tmp_path):
     assert results[0][:2] == ("PASS", "H1")
 
 
-def test_lint_and_accept_agree_on_h1_to_h7_and_f1_to_f2(tmp_path):
-    """同一份草稿：除 H8 外两个执行器逐条同结论；H8 本机 PASS、lint 恒 SKIP。
+def test_lint_and_accept_agree_on_core_and_substance_gates(tmp_path):
+    """同一份草稿：除 H8 外两个执行器逐条同结论；H8 本机 PASS、lint 默认 cloud 模式 SKIP。
 
-    F3 自本卡起两端都要求正证据，只是取证形态不同：本机有 Python → 认 `.py` 自算留痕（PASS）；
-    云端无 Python → 认手算台账（rules 引用 / bc 记录 / 「手算台账」），同样 PASS。
+    F3 两端都要求正证据，只是默认取证形态不同：accept_report / lint --mode local 认 `.py` 自算留痕；
+    lint --mode cloud 认手算台账或 calc_verify.py 命令+算式，同样 PASS。
     """
     write_transcript(tmp_path / "transcripts" / "00700", "2026Q3_transcript.md")
     md = tmp_path / "测试_2026Q3_拆解.md"
@@ -2166,29 +2278,34 @@ def test_lint_and_accept_agree_on_h1_to_h7_and_f1_to_f2(tmp_path):
     a = _parse_accept(acc.stdout)
     n = {r["code"]: (r["status"], r["desc"]) for r in json.loads(lint.stdout)}
     assert a["H8"][0] == "PASS"                       # 本机有转写 → PASS
-    assert n["H8"][0] == "SKIP"                       # lint 不探本机路径 → 恒 SKIP
-    for code in ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "F1", "F2"):
+    assert n["H8"][0] == "SKIP"                       # lint 默认 cloud 模式不探本机路径 → SKIP
+    for code in ("H1", "H3", "H4", "H5", "H7", "Q1", "Q2", "Q3", "F2"):
         assert a[code] == n[code], code
     assert a["F3"][0] == "PASS" and n["F3"][0] == "PASS", (a["F3"], n["F3"])
 
 
-def test_lint_h8_is_skip_even_with_transcripts_next_to_report(tmp_path):
-    """lint 不看 <md 同目录>/transcripts：同一条路径本机 PASS、lint 仍 SKIP。"""
+def test_lint_h8_is_skip_in_cloud_and_checked_in_local_mode(tmp_path):
+    """lint --mode cloud 不探本机转写目录（H8 SKIP）；--mode local 校验转写留档（PASS/FAIL）并要求 .py。"""
     write_transcript(tmp_path / "transcripts", "2026Q3_transcript.md")
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(make_report(calls=["[call 2026Q3 00:12]"], company=None), encoding="utf-8")
     assert _parse_accept(_run_accept(md).stdout)["H8"][0] == "PASS"
-    lint = _run_lint(md, "--json")
-    h8 = next(r for r in json.loads(lint.stdout) if r["code"] == "H8")
-    assert h8["status"] == "SKIP" and "跨环境" in h8["desc"]
+    lint_cloud = _run_lint(md, "--mode", "cloud", "--json")
+    assert lint_cloud.returncode == 0, lint_cloud.stdout + lint_cloud.stderr
+    h8_cloud = next(r for r in json.loads(lint_cloud.stdout) if r["code"] == "H8")
+    assert h8_cloud["status"] == "SKIP" and "跨环境" in h8_cloud["desc"]
+
+    lint_local = _run_lint(md, "--mode", "local", "--transcripts-dir", str(tmp_path / "transcripts"), "--json")
+    assert lint_local.returncode == 0, lint_local.stdout + lint_local.stderr
+    rows_local = {r["code"]: r["status"] for r in json.loads(lint_local.stdout)}
+    assert rows_local["H8"] == "PASS" and rows_local["F3"] == "PASS"
 
 
 def test_lint_fails_on_missing_falsify_section_and_names_h7(tmp_path):
     """缺证伪表：两个执行器都 FAIL、都点名 H7、退出码都 1。"""
-    text = make_report().replace("### 8.3 判断—证伪对照表", "### 判断清单（无表）")
+    text = make_report().replace("### 5.1 判断—证伪对照表", "### 判断清单（无表）")
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(text, encoding="utf-8")
-    (tmp_path / "CHARTS-X.md").write_text("- 图一\n", encoding="utf-8")
     acc = _run_accept(md)
     lint = _run_lint(md, "--json")
     assert acc.returncode == 1 and lint.returncode == 1
@@ -2198,23 +2315,23 @@ def test_lint_fails_on_missing_falsify_section_and_names_h7(tmp_path):
     assert n["H7"] == a["H7"]
 
 
-def test_lint_has_no_accept_file_or_local_path_options(tmp_path):
-    """lint 不写 ACCEPT 文件、不接受 --transcripts-dir / --out（跨环境口径）。"""
+def test_lint_has_no_accept_file_option_and_cloud_ignores_transcripts_dir(tmp_path):
+    """lint 不写 ACCEPT 文件、拒绝 --out；--mode cloud 即使传了 --transcripts-dir 也仍 H8 SKIP。"""
     md = tmp_path / "测试_2026Q3_拆解.md"
-    md.write_text(make_report(), encoding="utf-8")
-    (tmp_path / "CHARTS-X.md").write_text("- 图一\n", encoding="utf-8")
+    md.write_text(make_report(calls=["[call 2026Q3 00:12]"], company=None), encoding="utf-8")
     assert _run_lint(md).returncode == 0
     assert not list(tmp_path.glob("ACCEPT*"))
     assert _run_lint(md, "--out", str(tmp_path / "ACCEPT.md")).returncode == 2
-    assert _run_lint(md, "--transcripts-dir", str(tmp_path)).returncode == 2
     assert not (tmp_path / "ACCEPT.md").exists()
+    cloud_with_dir = _run_lint(md, "--mode", "cloud", "--transcripts-dir", str(tmp_path / "nope"), "--json")
+    assert cloud_with_dir.returncode == 0
+    assert next(r for r in json.loads(cloud_with_dir.stdout) if r["code"] == "H8")["status"] == "SKIP"
 
 
 def test_accept_report_out_and_metrics_json_unchanged(tmp_path):
     """薄壳仍负责 ACCEPT 落盘与侧车 JSON，字段与改造前一致。"""
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(make_report(), encoding="utf-8")
-    (tmp_path / "CHARTS-X.md").write_text("- 图一\n", encoding="utf-8")
     accept = tmp_path / "ACCEPT.md"
     sidecar = tmp_path / "m.json"
     proc = _run_accept(md, "--out", str(accept), "--metrics-json", str(sidecar))
@@ -2226,33 +2343,44 @@ def test_accept_report_out_and_metrics_json_unchanged(tmp_path):
     assert set(payload) == {"report", "l0_pass", "l0_fail", "exit", "skill_version", "timestamp"}
 
 
-# ================================================================ 阶段5：云端子集清单 + lint F2 缺清单 SKIP
-# ---- 云端只带 cloud-manifest.txt 里的文件；没有配图清单属正常，F2 在 lint 侧判 SKIP ----
+# ================================================================ 阶段5：最小可移植子集清单 + 按需配图 F2
+# ---- cloud-manifest.txt 清单；无配图清单（未传 --charts）不阻断，F2 判 SKIP ----
 
 MANIFEST = SKILL_DIR / "cloud-manifest.txt"
-# 本机专属：本机运维手册、本机编排、本机验收器、本机 HTML 渲染——云端一律不带
+# 本机专属与历史归档：本机编排、本机 ACCEPT 落盘器、历史判例、HTML 渲染——最小可移植子集一律不带
 MANIFEST_EXCLUDED = (
-    "references/local-ops.md",
     "references/local-orchestration.md",
+    "references/archive/cases-1031.md",
+    "references/archive/cases-1126.md",
     "scripts/accept_report.py",
     "scripts/build_report_html.py",
 )
-# 清单立身之本：少一项云端就跑不动 lint/calc_verify（_transcript_util 是 report_assertions 的 import 依赖）
+# 清单立身之本：少一项最小可移植子集就跑不动 lint / calc_verify / validate_market
 MANIFEST_REQUIRED = {
     "SKILL.md",
     "data-requirements.md",
+    "markets/cn/requirements.md",
+    "markets/hk/requirements.md",
+    "markets/us/requirements.md",
+    "templates/report-template.md",
     "references/raw_inputs.md",
-    "references/us-megacap-quarterly.md",
     "references/rules-numeric.md",
-    "references/rules-attribution.md",
-    "references/rules-judgement.md",
-    "references/rules-call.md",
-    "references/rules-language.md",
+    "references/rules-methodology.md",
+    "references/report-narrative.md",
+    "adapters/us-megacap.md",
+    "adapters/financial-subsidiary.md",
+    "adapters/cyclical-and-liquor.md",
+    "adapters/deep-interactive.md",
+    "adapters/incremental-check.md",
+    "adapters/retail-chain-media.md",
     "scripts/_transcript_util.py",
     "scripts/calc_verify.py",
+    "scripts/market_specs.py",
+    "scripts/validate_market.py",
     "scripts/report_assertions.py",
     "scripts/lint_report.py",
     "examples/sample-bundle.json",
+    "examples/cloud-report-sample.md",
 }
 
 
@@ -2331,12 +2459,12 @@ def test_cloud_manifest_subset_runs_lint_in_empty_dir(tmp_path):
 
 
 def test_lint_f2_without_charts_is_skip_not_fail(tmp_path):
-    """lint 侧：md 同目录没有 CHARTS-*.md → F2 SKIP（文案含「无配图清单」），退出码仍 0。"""
+    """lint 侧：未传 --charts 且同目录无 CHARTS-*.md → F2 SKIP，退出码仍 0。"""
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(make_report(), encoding="utf-8")
     plain = _run_lint(md)
     assert plain.returncode == 0, plain.stdout + plain.stderr
-    assert "SKIP  F2 无配图清单（云端不上图）" in plain.stdout
+    assert "SKIP  F2 无配图清单" in plain.stdout
     assert "LINT: " in plain.stdout and "FAIL=0" in plain.stdout
     js = _run_lint(md, "--json")
     assert js.returncode == 0
@@ -2345,7 +2473,7 @@ def test_lint_f2_without_charts_is_skip_not_fail(tmp_path):
 
 
 def test_lint_f2_explicit_missing_charts_still_fails(tmp_path):
-    """`--charts` 显式指了却读不到 = 输入给错，不是「云端不上图」→ 仍判 FAIL、退出码 1。"""
+    """`--charts` 显式指了却读不到 → 仍判 FAIL、退出码 1。"""
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(make_report(), encoding="utf-8")
     proc = _run_lint(md, "--charts", str(tmp_path / "nope.md"), "--json")
@@ -2354,14 +2482,17 @@ def test_lint_f2_explicit_missing_charts_still_fails(tmp_path):
     assert f2["status"] == "FAIL"
 
 
-def test_accept_report_f2_still_fails_without_charts(tmp_path):
-    """放宽只发生在 lint：同一份无配图清单的草稿，本机 accept_report 仍 FAIL、退出码 1。"""
+def test_accept_report_f2_skips_when_omitted_and_fails_when_explicit_missing(tmp_path):
+    """0 配图不再强迫建空 CHARTS-*.md：未传 --charts 时 accept_report 与 lint_report 均 SKIP F2；显式传错路径才 FAIL。"""
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(make_report(), encoding="utf-8")
     acc = _run_accept(md)
-    assert acc.returncode == 1, acc.stdout
-    assert _parse_accept(acc.stdout)["F2"][0] == "FAIL"
+    assert acc.returncode == 0, acc.stdout
+    assert _parse_accept(acc.stdout)["F2"][0] == "SKIP"
     assert _parse_accept(_run_lint(md).stdout)["F2"][0] == "SKIP"
+    acc_bad = _run_accept(md, "--charts", str(tmp_path / "nope.md"))
+    assert acc_bad.returncode == 1, acc_bad.stdout
+    assert _parse_accept(acc_bad.stdout)["F2"][0] == "FAIL"
 
 
 # ================================================================ D1：依赖不全给人话，不抛裸 traceback
@@ -2409,17 +2540,17 @@ def test_calc_verify_cumulative_gate_reuses_validate_bundle_judgement(tmp_path):
 # ---- h8_mode="skip"（云端无 Python）：手算台账正证据 → PASS；空节 / 空话 / 脚本声称 均 FAIL 计退出码 ----
 
 def _sec10_body(*body_lines):
-    """把 make_report() 的「## 十、」节正文整体换成 body_lines（标题保留）。"""
+    """把 make_report() 的「## 六、」资料链接节正文整体换成 body_lines（标题保留）。"""
     lines = make_report().splitlines()
-    i = next(k for k, l in enumerate(lines) if l.startswith("## 十、"))
+    i = next(k for k, l in enumerate(lines) if l.startswith("## 六、"))
     j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
     return "\n".join(lines[:i + 1] + [""] + list(body_lines) + [""] + lines[j:])
 
 
 def _sec10_removed():
-    """整节删掉（连「## 十、」标题都不写）。"""
+    """整节删掉（连「## 六、」标题都不写）。"""
     lines = make_report().splitlines()
-    i = next(k for k, l in enumerate(lines) if l.startswith("## 十、"))
+    i = next(k for k, l in enumerate(lines) if l.startswith("## 六、"))
     j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
     return "\n".join(lines[:i] + lines[j:])
 
@@ -2539,10 +2670,18 @@ def test_lint_f3_rejects_local_only_script_in_cloud(tmp_path):
 
 
 def test_f3_supports_14_section_template_and_rejects_sec10_silence_only(tmp_path):
-    """统一 14 节骨架：## 十、沉默登记 + ## 十三、资料链接与自算留痕 两端均 PASS；缺 ## 十三、只剩 ## 十、沉默登记时两端均 FAIL。"""
-    head = make_report().split("## 十、")[0]
+    """向后兼容旧 14 节骨架：## 八/十/十三 两端均 PASS；缺 ## 十三、只剩 ## 十、沉默登记时两端均 FAIL。"""
+    head = make_report().split("## 五、")[0]
     body_14 = "\n".join([
         head.rstrip(),
+        "",
+        "## 八、判断与证伪条件",
+        "### 8.3 判断—证伪对照表",
+        "| 判断 | 证伪条件 | 观察时点 |",
+        "|---|---|---|",
+        "| 判断1 | 毛利率低于 35.0% | 2026 年报 |",
+        "| 判断2 | 销量低于 -5.0% | 2026 年报 |",
+        "| 判断3 | 合同负债低于 1.00 亿 | 2027Q1 季报 |",
         "",
         "## 十、沉默登记",
         "- 问了没答：无（本期无未响应追问；2026-09-30）",
@@ -2562,7 +2701,6 @@ def test_f3_supports_14_section_template_and_rejects_sec10_silence_only(tmp_path
         "## 十四、免责声明",
         "仅供分析。",
     ])
-    (tmp_path / "CHARTS-测试.md").write_text("| pos |\n|---|\n| 无 |\n", encoding="utf-8")
     md = tmp_path / "测试_2026Q3_拆解.md"
     md.write_text(body_14, encoding="utf-8")
     lint_ok = _run_lint(md)
@@ -2583,17 +2721,19 @@ def test_f3_supports_14_section_template_and_rejects_sec10_silence_only(tmp_path
 
 
 def test_report_template_aligned_with_assertions():
-    """templates/report-template.md 与报告断言及 14 节骨架一致，不含过时单文件节号。"""
+    """templates/report-template.md 与 7 节精简骨架及实质门对齐，不含隐藏勘查注释或过时节号。"""
     tpl = (SKILL_DIR / "templates" / "report-template.md").read_text(encoding="utf-8")
     for expected in (
-        "## 二、基本盘与经营质量",
-        "### 8.3 判断—证伪对照表",
-        "## 十、沉默登记",
-        "## 十三、资料链接与自算留痕",
+        "## 结论",
+        "## 一、基本盘与经营质量",
+        "## 二、盈利与现金质量",
+        "### 5.1 判断—证伪对照表",
+        "### 5.2 沉默登记与未答之问",
+        "## 六、资料链接与自算留痕",
     ):
         assert expected in tpl, f"report-template.md 缺少 {expected}"
-    for stale in ("SKILL.md §7.10", "SKILL.md §六"):
-        assert stale not in tpl, f"report-template.md 残留过时引用 {stale}"
+    for stale in ("SKILL.md §7.10", "SKILL.md §六", "### 勘查记录·"):
+        assert stale not in tpl, f"report-template.md 残留过时引用或隐藏勘查块 {stale}"
 
 
 # ================================================================ T3：ir-materials 嵌套布局 + `_L1` 主稿
@@ -2714,12 +2854,11 @@ def test_h8_flat_company_dir_wins_over_nested_transcripts_subdir(tmp_path):
 # ---- SKILL.md：5 处重复的本机专属提示收口为流程前置一条运行环境分支 ----
 
 def test_skill_md_flow_has_one_environment_branch_note():
-    """执行流程里不再逐步骤重复「必读 local-ops（本机专属；云端跳过）」，只在块前说一次。"""
+    """执行流程只在块前声明一次运行环境分支（local-orchestration vs cloud-manifest），不再引用已删 local-ops。"""
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-    assert text.count("必读 references/local-ops.md（**本机专属**") == 0
-    flow = text.split("## 三、执行流程", 1)[1].split("### 0. 范围确认", 1)[0]
+    assert "local-ops.md" not in text
+    flow = text.split("## 执行流程", 1)[1].split("## 行业与场景触发插件", 1)[0]
     assert flow.count("运行环境分支") == 1
-    assert "references/local-ops.md" in flow
     assert "references/local-orchestration.md" in flow
     assert "cloud-manifest.txt" in flow
 
@@ -3213,6 +3352,8 @@ def test_skill_version_three_places_match():
     ver = ver_match.group(1)
     assert f"# 财报拆解（earnings-teardown）v{ver}" in text
     assert f"frontmatter `version`（v{ver}）" in text
+    changelog = (SKILL_DIR / "references" / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert f"v{ver}" in changelog
 
 
 # ================================================================ 质量穿透（比率桥 / 归属 / 资产端）
