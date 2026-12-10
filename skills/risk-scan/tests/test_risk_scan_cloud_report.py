@@ -1,4 +1,4 @@
-"""risk-scan 云端/本地报告自动化验收器双向测试：覆盖 F1–F4 / S1–S3 / V1 与 CLI 行为。
+"""risk-scan v2.0 报告自动化验收器双向与反绕过测试：覆盖 F1–F4 / S1–S3 / Q1–Q2 / V1 与 CLI 行为。
 
 按文件路径以独立模块名 `rs_report_assertions` 加载本 skill 的 `report_assertions.py`，
 避免与兄弟 skill 同名模块在全仓 pytest 下冲突。
@@ -58,13 +58,13 @@ def _replace_scope_section(text, new_body):
 
 
 def test_cloud_sample_passes_lint_and_check_report():
-    """合规云端样例同时通过 lint_report.py --mode cloud（全 PASS）与 check_report.py（0 FAIL / 0 WARN）。"""
+    """合规云端样例同时通过 lint_report.py --mode cloud（10 项全 PASS）与 check_report.py（0 FAIL / 0 WARN）。"""
     proc = run_lint(SAMPLE, mode="cloud")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "FAIL=0" in proc.stdout
     assert "WARN=" not in proc.stdout
     assert "exit=0" in proc.stdout
-    for code in ("F1", "F2", "F3", "F4", "S1", "S2", "S3", "V1"):
+    for code in ("F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1"):
         assert f"PASS  {code}" in proc.stdout
 
     chk = run_check_report(SAMPLE)
@@ -73,12 +73,12 @@ def test_cloud_sample_passes_lint_and_check_report():
 
 
 def test_cloud_sample_json_output_structure_and_no_py():
-    """--json 输出 8 项标准结构（code/status/desc）且全 PASS，样例全文零 *.py 引用。"""
+    """--json 输出 10 项标准结构（code/status/desc）且全 PASS，样例全文零 *.py 引用。"""
     proc = run_lint(SAMPLE, mode="cloud", as_json=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(proc.stdout)
-    assert isinstance(data, list) and len(data) == 8
-    assert [item["code"] for item in data] == ["F1", "F2", "F3", "F4", "S1", "S2", "S3", "V1"]
+    assert isinstance(data, list) and len(data) == 10
+    assert [item["code"] for item in data] == ["F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1"]
     for item in data:
         assert set(item.keys()) == {"code", "status", "desc"}
         assert item["status"] == "PASS"
@@ -107,47 +107,53 @@ def test_cloud_mode_rejects_py_scripts_and_names_them(tmp_path, script_name):
     assert script_name in proc.stdout
 
 
-def test_cloud_mode_rejects_empty_claim_without_positive_evidence(tmp_path):
-    """把手算台账换成「本稿无脚本参与，已人工核对」空话 → V1 FAIL。"""
+def test_cloud_mode_rejects_empty_claim_and_date_as_formula(tmp_path):
+    """手算台账为空话或仅含日期/年份区间（2025-12-10 / 2016-2025）冒充算式 → V1 FAIL。"""
     text = SAMPLE.read_text(encoding="utf-8")
-    # 同时去掉「判定—证据对照表」里的「手算台账」字样，模拟全文无正证据算式
-    head, _ = text.split("## 十一、判定—证据对照表", 1)
-    bad = (
-        head
-        + "## 十一、判定—证据对照表\n\n"
-        + "| 规则 | 判定 | 关键数字 | 来源 |\n| --- | --- | --- | --- |\n"
-        + "| R019 审计意见 | ✅ 通过 | 标准无保留 | 2025 年报 |\n\n"
-        + "## 数据口径\n\n"
-        + "本稿无脚本参与，已人工核对无误。\n"
+    head, _ = text.split("## 五、关键证据索引表", 1)
+    ev_clean = (
+        "## 五、关键证据索引表\n\n"
+        "| 检查项 | 判定 | 关键数字 | 一手出处 |\n| --- | --- | --- | --- |\n"
+        "| L0-1 审计意见 | ✅ 通过 | 标准无保留 | 2025 年报审计报告节 L42 |\n\n"
     )
-    p = tmp_path / "empty_claim.md"
-    p.write_text(bad, encoding="utf-8")
+    for scope_body in (
+        "本稿无脚本参与，已人工核对无误。",
+        "手算台账（依据 `data-requirements.md`）：2016-2025 十年区间，复核日期 2025-12-10，全部核对通过。",
+    ):
+        p = tmp_path / "bad_v1.md"
+        p.write_text(head + ev_clean + "## 数据口径\n\n" + scope_body + "\n", encoding="utf-8")
+        proc = run_lint(p, mode="cloud")
+        assert proc.returncode == 1, scope_body
+        assert "FAIL  V1" in proc.stdout, scope_body
 
-    proc = run_lint(p, mode="cloud")
-    assert proc.returncode == 1
-    assert "FAIL  V1" in proc.stdout
 
-
-def test_s2_fails_when_falsification_table_removed_or_empty():
-    """删去「判断—证伪对照表」或表格无非空数据行 → S2 FAIL。"""
+def test_s2_fails_when_falsification_table_removed_empty_or_vague():
+    """删去证伪表、空占位行、空话作废条件、第 1 列数值顶包或非金融单位(个月) → S2 FAIL。"""
     text = SAMPLE.read_text(encoding="utf-8")
-    head, rest = text.split("## 十、判断—证伪对照表", 1)
-    _, tail = rest.split("## 十一、判定—证据对照表", 1)
-    no_s2 = head + "## 十一、判定—证据对照表" + tail
-    res = _by_code(RS.check(no_s2, mode="cloud"))
-    assert res["S2"][0] == "FAIL", res["S2"]
+    head, rest = text.split("## 四、三大前提判定与判断—证伪对照表", 1)
+    _, tail = rest.split("## 五、关键证据索引表", 1)
 
-    empty_rows = (
-        head
-        + "## 十、判断—证伪对照表\n\n"
-        + "| 重要判断 | 作废条件 | 观察时点 | 去处 |\n"
-        + "| --- | --- | --- | --- |\n"
-        + "| 利润为真 | — | — | — |\n\n"
-        + "## 十一、判定—证据对照表"
-        + tail
-    )
-    res_empty = _by_code(RS.check(empty_rows, mode="cloud"))
-    assert res_empty["S2"][0] == "FAIL", res_empty["S2"]
+    no_s2 = head + "## 五、关键证据索引表" + tail
+    assert _by_code(RS.check(no_s2, mode="cloud"))["S2"][0] == "FAIL"
+
+    for table_rows, tag in (
+        ("| 利润为真 | — | — | — |", "dash"),
+        ("| 利润为真 | 指标变差 | 以后跟踪 | 再看 |", "vague_prose"),
+        ("| 利润为真（净现比 1.07） | 指标变差 | 2026 年报 | 重审 |", "col0_spoof"),
+        ("| 利润为真 | 连续 3 个月需求偏弱 | 2026 年报 | 重审 |", "month_unit_spoof"),
+        ("| 利润为真 | 净现比低于 0.80 | 后续观察 | 重审 |", "no_time"),
+    ):
+        bad = (
+            head
+            + "## 四、三大前提判定与判断—证伪对照表\n\n"
+            + "| 重要判断 | 作废条件 | 观察时点 | 去处 |\n"
+            + "| --- | --- | --- | --- |\n"
+            + f"{table_rows}\n\n"
+            + "## 五、关键证据索引表"
+            + tail
+        )
+        res = _by_code(RS.check(bad, mode="cloud"))
+        assert res["S2"][0] == "FAIL", f"{tag}: {res['S2']}"
 
 
 @pytest.mark.parametrize(
@@ -169,23 +175,33 @@ def test_s3_fails_on_stock_recommendation_phrases(bad_phrase):
     assert res["S3"][0] == "FAIL", res["S3"]
 
 
-def test_s1_fails_when_red_flag_section_missing():
-    """删去「硬伤红灯」节 → S1 FAIL。"""
+def test_s1_requires_conclusion_first_and_all_v2_sections_and_ignores_fenced_h2():
+    """S1：缺节 FAIL；结论未置顶 FAIL；围栏代码块内 `##` 行被忽略仍 PASS。"""
     text = SAMPLE.read_text(encoding="utf-8")
-    head, rest = text.split("## 二、硬伤红灯", 1)
-    _, tail = rest.split("## 三、规则逐条判定", 1)
-    no_s1 = head + "## 三、规则逐条判定" + tail
-    res = _by_code(RS.check(no_s1, mode="cloud"))
-    assert res["S1"][0] == "FAIL", res["S1"]
-    assert "硬伤红灯" in res["S1"][1]
+    head, rest = text.split("## 一、硬伤红灯与公告全量扫描", 1)
+    _, tail = rest.split("## 二、十年财务速览与高危信号扫描", 1)
+    no_l0 = head + "## 二、十年财务速览与高危信号扫描" + tail
+    res_miss = _by_code(RS.check(no_l0, mode="cloud"))
+    assert res_miss["S1"][0] == "FAIL" and "硬伤红灯" in res_miss["S1"][1]
+
+    # 结论放到第一章之后 → FAIL
+    not_first = text.replace("## 结论", "## 前言概览\n\n说明。\n\n## 结论", 1)
+    res_order = _by_code(RS.check(not_first, mode="cloud"))
+    assert res_order["S1"][0] == "FAIL" and "首位" in res_order["S1"][1] or "首个" in res_order["S1"][1]
+
+    # 围栏代码块里的 ## 不应干扰 S1/F3
+    fenced = text.replace("## 结论", "```bash\n## 脚本示例\n```\n\n## 结论", 1)
+    res_fence = _by_code(RS.check(fenced, mode="cloud"))
+    assert res_fence["S1"][0] == "PASS", res_fence["S1"]
 
 
 def test_f3_fails_on_front_metadata_blockquote():
     """第一屏加元信息引用块 → F3 FAIL。"""
     text = SAMPLE.read_text(encoding="utf-8")
     bad = text.replace(
-        "## 一、基础财务速览",
-        "> 市场：A股 ｜ 报告期：2025 年报 ｜ 数据来源：公司年报\n\n## 一、基础财务速览",
+        "## 结论",
+        "> 市场：A股 ｜ 报告期：2025 年报 ｜ 数据来源：公司年报\n\n## 结论",
+        1,
     )
     res = _by_code(RS.check(bad, mode="cloud"))
     assert res["F3"][0] == "FAIL", res["F3"]
@@ -195,25 +211,27 @@ def test_f4_fails_on_mixed_usd_and_hkd_in_body():
     """正文括号外混用 USD 与 HKD → F4 FAIL。"""
     text = SAMPLE.read_text(encoding="utf-8")
     bad = text.replace(
-        "2025 年应收账款 11.0 亿 CNY",
-        "2025 年应收账款 1.5 亿 USD，境外结算折合 11.8 亿 HKD",
+        "货币资金 42.0 亿 CNY",
+        "货币资金 6.0 亿 USD，境外存款折合 46.8 亿 HKD",
     )
     res = _by_code(RS.check(bad, mode="cloud"))
     assert res["F4"][0] == "FAIL", res["F4"]
 
 
-def test_f1_fails_on_over_120_char_bullet_and_zero_bullets():
-    """超 120 字判定条目 → F1 FAIL；全文 0 条判定 bullet 也判 F1 FAIL。"""
+def test_f1_checks_judgment_bullets_without_false_failing_plain_bullets():
+    """超 120 字判定条目与 0 条判定 bullet 均判 F1 FAIL；普通说明性 bullet 不误杀。"""
     text = SAMPLE.read_text(encoding="utf-8")
+    # 加普通说明性 bullet → 不误杀
+    plain_ok = text.replace("## 二、十年财务速览与高危信号扫描\n", "## 二、十年财务速览与高危信号扫描\n\n- 补充口径：历史序列按最新年报重述口径对齐。\n")
+    assert _by_code(RS.check(plain_ok, mode="cloud"))["F1"][0] == "PASS"
+
     long_bullet = "- ✅ **超长测试条目。** " + "这是一段刻意拉长用来触发一百二十字上限机械断言的正文叙述内容" * 5
-    bad = text.replace("## 三、规则逐条判定\n", f"## 三、规则逐条判定\n\n{long_bullet}\n")
+    bad = text.replace("## 二、十年财务速览与高危信号扫描\n", f"## 二、十年财务速览与高危信号扫描\n\n{long_bullet}\n")
     res = _by_code(RS.check(bad, mode="cloud"))
-    assert res["F1"][0] == "FAIL", res["F1"]
-    assert "超 120 字" in res["F1"][1]
+    assert res["F1"][0] == "FAIL" and "超 120 字" in res["F1"][1]
 
     no_bullets = "\n".join(line for line in text.splitlines() if not line.startswith("- "))
-    res_zero = _by_code(RS.check(no_bullets, mode="cloud"))
-    assert res_zero["F1"][0] == "FAIL", res_zero["F1"]
+    assert _by_code(RS.check(no_bullets, mode="cloud"))["F1"][0] == "FAIL"
 
 
 def test_f2_fails_on_ascending_years_and_warns_on_bare_verdict():
@@ -223,16 +241,46 @@ def test_f2_fails_on_ascending_years_and_warns_on_bare_verdict():
         text
         + "\n| 年度 | 营收 |\n| --- | --- |\n| 2021 | 71.5 |\n| 2022 | 82.0 |\n| 2023 | 91.2 |\n"
     )
-    res_asc = _by_code(RS.check(asc, mode="cloud"))
-    assert res_asc["F2"][0] == "FAIL", res_asc["F2"]
+    assert _by_code(RS.check(asc, mode="cloud"))["F2"][0] == "FAIL"
 
-    bare = text.replace("| 现金流深度类 | 0 | 0 | 0 | ✅ 通过 |", "| 现金流深度类 | 0 | 0 | 0 | 通过 |")
-    res_bare = _by_code(RS.check(bare, mode="cloud"))
-    assert res_bare["F2"][0] == "WARN", res_bare["F2"]
+    bare = text.replace("| L0-1 审计意见 | ✅ 通过 |", "| L0-1 审计意见 | 通过 |")
+    assert _by_code(RS.check(bare, mode="cloud"))["F2"][0] == "WARN"
 
 
-def test_local_mode_accepts_run_bundle_trace_and_rejects_no_trace(tmp_path):
-    """--mode local：带 run_bundle.py 留痕 V1 PASS（exit 0）；无任何留痕 V1 FAIL（exit 1）。"""
+def test_q1_requires_risk_tier_quant_support_audit_and_announcement_scan():
+    """Q1：结论缺风险等级/缺定量支撑/用非金融泛计数单位/缺公告全量扫描声明 → FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, rest = text.split("## 结论", 1)
+    _, tail = rest.split("## 一、硬伤红灯与公告全量扫描", 1)
+
+    no_quant_concl = (
+        head
+        + "## 结论\n\n**综合判定：🟢 低风险 — 整体良好，覆盖 3 个品类、2 家客户与 5 笔合同。**\n\n"
+        + "## 一、硬伤红灯与公告全量扫描"
+        + tail
+    )
+    res_q = _by_code(RS.check(no_quant_concl, mode="cloud"))
+    assert res_q["Q1"][0] == "FAIL" and "定量" in res_q["Q1"][1]
+
+    no_announce = text.replace("公告标题", "公开新闻").replace("公告全表", "公开信息").replace("公告全量", "公开信息").replace("全量扫描", "抽查")
+    res_ann = _by_code(RS.check(no_announce, mode="cloud"))
+    assert res_ann["Q1"][0] == "FAIL" and "公告" in res_ann["Q1"][1]
+
+
+def test_q2_rejects_tier_tags_l0_to_l3_without_real_primary_anchors():
+    """Q2：清除真实财报章节与 L10+ 行号、只留 L0/L1/L1.5/L2/L3 证据层级标签 → Q2 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    # 把正文及证据索引里的年报/公告来源全部替换为 L1/L1.5/L2/L3 标签
+    head, scope = text.split("## 数据口径", 1)
+    stripped = head
+    for tok in ("2025年报", "2025 年报", "2025年度", "2025 年度", "年报", "公告全表", "L42", "L318"):
+        stripped = stripped.replace(tok, "L1/L1.5/L2/L3")
+    res = _by_code(RS.check(stripped + "## 数据口径" + scope, mode="cloud"))
+    assert res["Q2"][0] == "FAIL", res["Q2"]
+
+
+def test_local_mode_accepts_run_bundle_trace_and_rejects_denial_or_no_trace(tmp_path):
+    """--mode local：有效 run_bundle.py 留痕 V1 PASS；否定句「未运行 run_bundle.py」与无留痕均 V1 FAIL。"""
     text = SAMPLE.read_text(encoding="utf-8")
     local_ok = _replace_scope_section(
         text,
@@ -244,20 +292,21 @@ def test_local_mode_accepts_run_bundle_trace_and_rejects_no_trace(tmp_path):
     assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
     assert "PASS  V1" in proc_ok.stdout
 
-    head, _ = text.split("## 十一、判定—证据对照表", 1)
-    local_bad = (
-        head
-        + "## 十一、判定—证据对照表\n\n"
-        + "| 规则 | 判定 | 关键数字 | 来源 |\n| --- | --- | --- | --- |\n"
-        + "| R019 审计意见 | ✅ 通过 | 标准无保留 | 2025 年报 |\n\n"
-        + "## 数据口径\n\n"
-        + "市场：A 股；报告期：2025 年报；已核对无误。\n"
+    head, _ = text.split("## 五、关键证据索引表", 1)
+    ev_clean = (
+        "## 五、关键证据索引表\n\n"
+        "| 检查项 | 判定 | 关键数字 | 一手出处 |\n| --- | --- | --- | --- |\n"
+        "| L0-1 审计意见 | ✅ 通过 | 标准无保留 | 2025 年报审计报告节 L42 |\n\n"
     )
-    p_bad = tmp_path / "local_bad.md"
-    p_bad.write_text(local_bad, encoding="utf-8")
-    proc_bad = run_lint(p_bad, mode="local")
-    assert proc_bad.returncode == 1
-    assert "FAIL  V1" in proc_bad.stdout
+    for bad_scope in (
+        "市场：A 股；报告期：2025 年报；已核对无误。",
+        "本稿未使用任何 .py 脚本，也未运行 calculators/run_bundle.py，仅靠人工阅读。",
+    ):
+        p_bad = tmp_path / "local_bad.md"
+        p_bad.write_text(head + ev_clean + "## 数据口径\n\n" + bad_scope + "\n", encoding="utf-8")
+        proc_bad = run_lint(p_bad, mode="local")
+        assert proc_bad.returncode == 1, bad_scope
+        assert "FAIL  V1" in proc_bad.stdout, bad_scope
 
 
 def test_invalid_mode_raises_value_error():
@@ -271,14 +320,13 @@ def test_f2_recognizes_fy_prefix_quarterly_and_half_year_headers():
     assert RS.year_key("FY2026H1") == pytest.approx(2026.5)
 
     text = SAMPLE.read_text(encoding="utf-8")
-    head, tail = text.split("## 十一、判定—证据对照表", 1)
+    head, tail = text.split("## 五、关键证据索引表", 1)
     asc_table = (
         "\n### 期次排序检查\n\n"
         "| 指标 | FY2025 | FY2026H1 | FY2026Q3 |\n"
         "| --- | --- | --- | --- |\n"
         "| 营收 | 100 | 60 | 90 |\n\n"
     )
-    bad = head + asc_table + "## 十一、判定—证据对照表" + tail
+    bad = head + asc_table + "## 五、关键证据索引表" + tail
     res = _by_code(RS.check(bad, mode="cloud"))
     assert res["F2"][0] == "FAIL", res["F2"]
-

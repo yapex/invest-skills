@@ -32,7 +32,7 @@ check = _ASSERTIONS.check
 def main(argv=None):
     return _RL.run_lint_cli(
         check,
-        "risk-scan 报告 lint（F1–F4 / S1–S3 / V1 自动化验收）",
+        "risk-scan 报告 lint（F1–F4 / S1–S3 / Q1–Q2 / V1 自动化验收）",
         with_mode=True,
         mode_help="验收模式：cloud（默认，云端手算台账正证据制且禁 *.py）或 local（本机脚本留痕或手算台账）",
         md_help="待 lint 的 risk-scan 报告 md",
