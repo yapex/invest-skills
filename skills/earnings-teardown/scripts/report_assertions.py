@@ -51,19 +51,18 @@ HEADING_RE = _RL.HEADING_RE
 HEADING2_RE = re.compile(r"^#{2,4}\s")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 
-# ---- H3：结论节编号判断带数正则 ----
+# ---- H3：结论节编号判断带数正则（剔除「个/家/笔」等非金融泛计数单位）----
 H3_NUM_RE = re.compile(
     r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?\s*"
-    r"(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天|笔|家|个)"
+    r"(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天)"
     r"|(?:收现比|净现比|PE|PB|ROE|ROIC)\s*[:：]?\s*\d+(?:\.\d+)?"
 )
 
 # ---- H7：证伪对照表量化阈值 + 验证时点 ----
 FALSIFY_KEYS = ("### 5.1", "### 8.3", "证伪对照表")
-FALSIFY_FALLBACK_RE = re.compile(r"^#{2,4}\s+.*证伪(?:对照表|条件)")
 H7_THRESHOLD_RE = re.compile(
     r"(?:[<≤>≥]|低于|高于|下破|跌破|大于|小于|超过|下滑超?|下降超?|回撤超?|连续\s*\d+\s*季)\s*[+\-−]?\d+(?:\.\d+)?"
-    r"|[+\-−]?\d+(?:\.\d+)?\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天|家|个|季|月)"
+    r"|[+\-−]?\d+(?:\.\d+)?\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|天)"
 )
 H7_TIME_RE = re.compile(
     r"(?:20\d{2}|FY\s*\d{2,4})(?:H[12]|Q[1-4])?"
@@ -80,7 +79,11 @@ FIN_NUM_UNIT_RE = re.compile(
 FIN_TABLE_NUM_RE = re.compile(r"^[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?$")
 YEAR_ONLY_RE = re.compile(r"^(?:199\d|20[0-3]\d)$")
 SINGLE_QUARTER_KW_RE = re.compile(r"单季|单季度|本季|(?<![0-9A-Za-z])Q[1-4](?![0-9])")
-CUM_YOY_KW_RE = re.compile(r"累计|前三季|上半年|全年|同比|YoY|较上年|较年初")
+SINGLE_QUARTER_RIGHT_RE = re.compile(r"^\s*[（(]\s*(?:单季|单季度|本季|Q[1-4])\s*[）)]")
+CUM_SCOPE_KW_RE = re.compile(r"累计|前三季|上半年|全年|年度")
+CUM_YOY_KW_RE = re.compile(r"累计|前三季|上半年|全年|年度|同比|YoY|较上年|较年初")
+SEMI_TITLE_KW_RE = re.compile(r"半年报|中报|中期业绩|中期报告")
+QUARTER_TITLE_KW_RE = re.compile(r"一季报|三季报|四季报|季报")
 QUALITY_DIM_RES = (
     ("毛利率", re.compile(r"毛利率")),
     ("核心利润/盈利", re.compile(r"核心利润|扣非|经营利润|净利率")),
@@ -89,8 +92,8 @@ QUALITY_DIM_RES = (
 )
 DISCLAIMER_HEADING_RE = re.compile(r"^##\s+.*免责声明")
 
-# ---- Q2：一手溯源实质门 ----
-LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L\d+(?![A-Za-z0-9])|第\s*\d+\s*行")
+# ---- Q2：一手溯源实质门（L10+ 行号防误认 L0/L1/L1.5/L2/L3 证据层级标签）----
+LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
 FILING_CARRIER_RE = re.compile(r"(?<![下明来])(?:年报|中报|半年报|季报|三季报|一季报|业绩公告|10-Q|10-K|20-F|公告)")
 FILING_SECTION_RE = re.compile(
     r"利润表|资产负债表|现金流量表|附注|分部|MD&A|经营数据|销售情况|主要会计数据|业绩摘要|管理层讨论|报表|章节|收益表|現金流量表|資產負債表"
@@ -98,6 +101,7 @@ FILING_SECTION_RE = re.compile(
 
 # ---- Q3：沉默与未解闭环门 ----
 SILENCE_HEADING_RE = re.compile(r"沉默登记|未答之问|没答完")
+DASH_EMPTY_CELL_RE = re.compile(r"^[\s—–\-/·.*]*$")
 
 # ---- F3 双正证据制（cloud 模式）与 .py 留痕（local 模式）----
 SOURCES_HEADING_RE = re.compile(r"^##\s+.*(?:资料链接|手算台账|自算留痕)")
@@ -108,6 +112,7 @@ F3_LEDGER_RES = (
     re.compile(r"手算台账"),
 )
 F3_PYSCRIPT_RE = _RL.PYSCRIPT_RE
+F3_DENIAL_RE = re.compile(r"(?:未|不|无)\s*(?:使用|运行|跑|调用|执行|启用|附)\s*(?:任何)?[^。\n]{0,16}\.py")
 F3_CALC_CMD_RE = re.compile(
     r"calc_verify\.py\s+(?:[A-Za-z0-9_./\-]+\.json|--(?:rev|period|cost|np|ocf)\b)"
 )
@@ -170,6 +175,30 @@ def _falsify_section(lines):
             a, b = _heading_section_range(lines, i)
             return lines[a:b], i, b
     return [], -1, -1
+
+
+def _table_headers_and_rows(sec_lines):
+    """提取 (表头列表_or_None, 数据行单元格列表) 元组清单（跳过表头与分隔行）。"""
+    out = []
+    cur_headers = None
+    i, n = 0, len(sec_lines)
+    while i < n:
+        line = sec_lines[i]
+        if line.lstrip().startswith("|"):
+            nxt = sec_lines[i + 1] if i + 1 < n else ""
+            if SEP_ROW_RE.match(nxt):
+                cur_headers = [c.strip() for c in line.strip().strip("|").split("|")]
+                i += 2
+                continue
+            if SEP_ROW_RE.match(line):
+                i += 1
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            out.append((cur_headers, cells))
+        else:
+            cur_headers = None
+        i += 1
+    return out
 
 
 def _table_data_lines(sec_lines):
@@ -335,10 +364,27 @@ def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, 
 
 # ---------------------------------------------------------------- 逐条断言
 
+def _iter_non_fenced(lines):
+    """遍历不在 ``` / ~~~ 围栏代码块内的 (行号索引, 行内容)。"""
+    fence = None
+    for i, line in enumerate(lines):
+        m = re.match(r"^(```+|~~~+)", line.lstrip())
+        if m:
+            marker = m.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is None:
+            yield i, line
+
+
 def check_h1(lines, add):
-    """H1：结论前置（`## 结论` 存在且是文档首个 `## ` 节，兼容新 7 节与旧 14 节）。"""
-    concl_idx = next((i for i, l in enumerate(lines) if l.startswith("## 结论")), -1)
-    first_h2 = next((i for i, l in enumerate(lines) if l.startswith("## ")), -1)
+    """H1：结论前置（`## 结论` 存在且是文档首个 `## ` 节，忽略围栏代码块内的 `##` 行）。"""
+    non_fenced = list(_iter_non_fenced(lines))
+    concl_idx = next((i for i, l in non_fenced if l.startswith("## 结论")), -1)
+    first_h2 = next((i for i, l in non_fenced if l.startswith("## ")), -1)
     if concl_idx == -1:
         add("FAIL", "H1", "缺少「## 结论」节")
     elif concl_idx != first_h2:
@@ -390,7 +436,7 @@ def check_h5(lines, add):
 
 
 def check_h7(lines, judged, add):
-    """H7：证伪闭环实质门（证伪表数据行 ≥ 判断数 + ≥min(N,2) 条量化阈值 + 验证时点）。"""
+    """H7：证伪闭环实质门（证伪表数据行 ≥ 判断数 + ≥min(N,2) 条量化阈值在作废条件列 + 验证时点）。"""
     falsify, fi, _ = _falsify_section(lines)
     if fi == -1:
         add("FAIL", "H7", "缺少判断—证伪对照表（未找到「### 5.1」「### 8.3」或含「证伪对照表」的节）")
@@ -399,18 +445,43 @@ def check_h7(lines, judged, add):
         add("FAIL", "H7", "结论节无编号判断，无法核证伪")
         return
 
-    data_rows = _table_data_lines(falsify)
-    m = len(data_rows)
+    table_rows = _table_headers_and_rows(falsify)
+    m = len(table_rows)
     if m < len(judged):
         add("FAIL", "H7", f"证伪表仅 {m} 行 < 判断 {len(judged)} 条")
         return
 
     req_quant = min(len(judged), 2)
-    quant_rows = sum(1 for row in data_rows if H7_THRESHOLD_RE.search(row))
-    has_time = bool(H7_TIME_RE.search("\n".join(falsify)))
+    quant_rows = 0
+    has_time = False
+    for hdrs, cells in table_rows:
+        cond_idx = None
+        time_idx = None
+        if hdrs:
+            for idx, h in enumerate(hdrs):
+                if cond_idx is None and re.search(r"作废|证伪|阈值|条件", h):
+                    cond_idx = idx
+                if time_idx is None and re.search(r"时点|验证|复核|窗口|期限", h):
+                    time_idx = idx
+        if cond_idx is not None and cond_idx < len(cells):
+            cond_txt = cells[cond_idx]
+        elif len(cells) >= 3:
+            cond_txt = " ".join(c for i, c in enumerate(cells[1:-1], 1) if i != time_idx)
+        elif len(cells) == 2:
+            cond_txt = cells[1]
+        else:
+            cond_txt = ""
+        if H7_THRESHOLD_RE.search(cond_txt):
+            quant_rows += 1
+
+        if len(cells) >= 2 and H7_TIME_RE.search(" ".join(cells[1:])):
+            has_time = True
+        elif not hdrs and len(cells) == 1 and H7_TIME_RE.search(cells[0]):
+            has_time = True
+
     missing = []
     if quant_rows < req_quant:
-        missing.append(f"含可观测量化阈值的行仅 {quant_rows} 行（须 ≥{req_quant} 行）")
+        missing.append(f"作废条件列含可观测量化阈值的行仅 {quant_rows} 行（须 ≥{req_quant} 行）")
     if not has_time:
         missing.append("缺少明确验证时点（年报/季报/Q1-Q4/年份等）")
     if missing:
@@ -449,8 +520,64 @@ def _cell_has_fin_num(cell, is_col_after_first=False):
     return is_col_after_first and bool(FIN_TABLE_NUM_RE.match(stripped)) and not bool(YEAR_ONLY_RE.match(stripped))
 
 
-def check_q1(lines, add):
-    """Q1：双尺度定量实质门（正文须含单季尺度定量 + 累计/同比尺度定量 + ≥2 组核心质量维度数值）。"""
+def _is_semiannual_report(lines, md_path=None):
+    """识别半年报/中报（如港股 H1 / 中期业绩，无法拆单季，仅检累计/同比尺度）。"""
+    preamble = []
+    for line in lines[:12]:
+        if line.startswith("## "):
+            break
+        preamble.append(line)
+    title_line = next((l for l in preamble if l.startswith("# ")), preamble[0] if preamble else "")
+    title_periods = find_periods(title_line)
+    if title_periods:
+        return title_periods[0].endswith(("H1", "H2"))
+    if QUARTER_TITLE_KW_RE.search(title_line):
+        return False
+    if SEMI_TITLE_KW_RE.search(title_line):
+        return True
+
+    preamble_txt = "\n".join(preamble)
+    pre_periods = find_periods(preamble_txt)
+    if pre_periods:
+        return pre_periods[0].endswith(("H1", "H2"))
+    if QUARTER_TITLE_KW_RE.search(preamble_txt):
+        return False
+    if SEMI_TITLE_KW_RE.search(preamble_txt):
+        return True
+
+    if md_path:
+        fname = Path(md_path).name
+        fperiods = find_periods(fname)
+        if fperiods:
+            return fperiods[0].endswith(("H1", "H2"))
+        if QUARTER_TITLE_KW_RE.search(fname):
+            return False
+        if SEMI_TITLE_KW_RE.search(fname):
+            return True
+    return False
+
+
+def _prose_num_scopes(line):
+    """判断正文行中金融数字附近的尺度定位（±16 字符窗口，且全年/累计不得比单季更近）。"""
+    sq, cum = False, False
+    for m in FIN_NUM_UNIT_RE.finditer(line):
+        clause = re.split(r"[。；;！？\n]", line[:m.start()])[-1]
+        left = clause[-16:]
+        sq_hits = list(SINGLE_QUARTER_KW_RE.finditer(left))
+        cum_hits = list(CUM_SCOPE_KW_RE.finditer(left))
+        sq_pos = sq_hits[-1].end() if sq_hits else -1
+        cum_pos = cum_hits[-1].end() if cum_hits else -1
+        right_sq = bool(SINGLE_QUARTER_RIGHT_RE.match(line[m.end():m.end() + 10]))
+        if (sq_pos != -1 and sq_pos > cum_pos) or right_sq:
+            sq = True
+        if CUM_YOY_KW_RE.search(left):
+            cum = True
+    return sq, cum
+
+
+def check_q1(lines, add, md_path=None):
+    """Q1：双尺度定量实质门（正文须含单季尺度定量〔半年报/中报免检单季〕+ 累计/同比尺度定量 + ≥2 组核心质量维度数值）。"""
+    semi_annual = _is_semiannual_report(lines, md_path=md_path)
     body_lines = _body_lines_for_q1(lines)
     has_sq = False
     has_cum_yoy = False
@@ -477,7 +604,15 @@ def check_q1(lines, add):
                     continue
                 hdr = table_headers[idx] if idx < len(table_headers) else ""
                 ctx = f"{row_label} {hdr} {cell}"
-                if SINGLE_QUARTER_KW_RE.search(ctx):
+                if SINGLE_QUARTER_KW_RE.search(hdr):
+                    has_sq = True
+                elif SINGLE_QUARTER_KW_RE.search(cell):
+                    if FIN_NUM_UNIT_RE.search(cell):
+                        if _prose_num_scopes(cell)[0]:
+                            has_sq = True
+                    elif not CUM_SCOPE_KW_RE.search(cell):
+                        has_sq = True
+                elif SINGLE_QUARTER_KW_RE.search(row_label) and not CUM_SCOPE_KW_RE.search(hdr) and not CUM_YOY_KW_RE.search(hdr):
                     has_sq = True
                 if CUM_YOY_KW_RE.search(ctx):
                     has_cum_yoy = True
@@ -488,16 +623,17 @@ def check_q1(lines, add):
 
         table_headers = []
         if FIN_NUM_UNIT_RE.search(line):
-            if SINGLE_QUARTER_KW_RE.search(line):
+            sq, cum = _prose_num_scopes(line)
+            if sq:
                 has_sq = True
-            if CUM_YOY_KW_RE.search(line):
+            if cum:
                 has_cum_yoy = True
             for gname, gre in QUALITY_DIM_RES:
                 if gre.search(line):
                     hit_groups.add(gname)
 
     missing = []
-    if not has_sq:
+    if not has_sq and not semi_annual:
         missing.append("单季尺度定量实证（单季/本季/Q1-Q4 + 数值）")
     if not has_cum_yoy:
         missing.append("累计/同比尺度定量实证（累计/前三季/上半年/全年/同比 + 数值）")
@@ -505,6 +641,8 @@ def check_q1(lines, add):
         missing.append(f"核心质量维度定量不足（仅命中 {len(hit_groups)} 组，须 ≥2 组：毛利率/核心利润/经营现金流/自由现金流）")
     if missing:
         add("FAIL", "Q1", "双尺度定量实证不足：" + "；".join(missing))
+    elif semi_annual and not has_sq:
+        add("PASS", "Q1", f"半年报/中报口径（累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
     else:
         add("PASS", "Q1", f"双尺度（单季 + 累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
 
@@ -587,6 +725,17 @@ def check_q3(lines, add):
                 if SEP_ROW_RE.match(stripped):
                     i += 1
                     continue
+                cells = [c.strip() for c in stripped.strip("|").split("|")]
+                if all(DASH_EMPTY_CELL_RE.match(c) for c in cells) or (
+                    len(cells) >= 2 and all(DASH_EMPTY_CELL_RE.match(c) for c in cells[1:])
+                ):
+                    i += 1
+                    continue
+            else:
+                cleaned_bullet = re.sub(r"^(?:[-*+]|\d+[.)])\s*", "", stripped).strip()
+                if DASH_EMPTY_CELL_RE.match(cleaned_bullet):
+                    i += 1
+                    continue
             content_lines.append(stripped)
             i += 1
 
@@ -646,10 +795,14 @@ def check_f3(lines, add, h8_mode="local"):
         add("FAIL", "F3", "F3 缺自算留痕/手算台账（须有 rules-*.md / .bc / 「手算台账」或 calc_verify.py 命令+算式；"
                           "「本稿无脚本参与」「以人工计算为准」这类话不算正证据）")
         return
-    if ".py" in sec_src:
+    has_py_evidence = any(
+        F3_PYSCRIPT_RE.search(line) and not F3_DENIAL_RE.search(line)
+        for line in sec_src.splitlines()
+    )
+    if has_py_evidence:
         add("PASS", "F3", "资料链接节含 .py 自算留痕")
     else:
-        add("FAIL", "F3", "资料链接节未见 .py 路径或 calc_verify.py 字样")
+        add("FAIL", "F3", "资料链接节未见有效 .py 路径或 calc_verify.py 自算留痕")
 
 
 def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, transcripts_dir=None,
@@ -672,7 +825,7 @@ def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, tran
     check_h5(lines, add)
     check_h7(lines, judged, add)
     check_h8(clean_text, md_path, transcripts_dir, skip_h8, add, h8_mode=h8_mode)
-    check_q1(lines, add)
+    check_q1(lines, add, md_path=md_path)
     check_q2(lines, add)
     check_q3(lines, add)
 

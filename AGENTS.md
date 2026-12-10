@@ -130,7 +130,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 225 / earnings-teardown 264 / risk-scan 143 / 3r-framework 182**（4 个核心 skill 合计 **814 passed**）+ **data-pipeline 151 passed**（全仓合计 **965 passed**）。
+当前基线：**invest-shared 225 / earnings-teardown 275 / risk-scan 143 / 3r-framework 182**（4 个核心 skill 合计 **825 passed**）+ **data-pipeline 151 passed**（全仓合计 **976 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
@@ -155,7 +155,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 放弃 Gemini 云端运行目标 | 已调整（2026-12-07）：实测确认 Gemini 沙箱无法执行脚本，项目不再以 Gemini + Google Drive 为运行目标，统一聚焦本机/服务器/容器等具备 Python 脚本执行能力的通用 Agent 环境；保留轻量依赖白名单、Python 3.10 兼容与零本机路径硬编码作为可移植护栏；历史 `cloud-manifest.txt` / `--mode cloud` / 样例测试暂保留以维持 919 基线，后续按需另开代码清理 |
 | Docker 打包脚本与零配置运行方案 | 已完成并验证（2026-12-08）：新增 `Dockerfile`（双隔离 venv + Node 22 + 预装 `westock-data-skillhub@1.0.5` + `fonts-wqy-zenhei`）、`.dockerignore`、`docker/entrypoint.sh`（自动改写 loopback `LOCAL_PROXY`）、`docker-compose.yml`、`.env.example`、`./invest-docker`、`.github/workflows/docker.yml`、`test_docker_packaging.py` 与 `render_charts.py` 跨平台中文字体回退（`3r-framework` v2.14.2）；实测镜像构建（1.07GB）与容器内 `924 passed` / 双 venv 隔离 / CJK 出图全过（合入 `main` 后全量 **930 passed**）；仓库仅保留打包脚本，本地验证镜像已清理不常驻 |
 | `3r-framework` v3.0 重构与提价权闭环 | 已完成并验证（2026-12-09，v3.0.1）：三市场需求单将毛利/成本、`sell_expense`（CN/HK）/ `sga_expense`（US）、应收、合同负债/`adv_receipts`/递延收入升为 `degraded`；新增 `scripts/pricing_power.py` 接入 `run_3r_check.py`（6 核心计算器，含 CAS 2020 `adv_receipts` 合并、毛销差恶化预警、负号费用拦截与高增无危机提示）；`SKILL.md` 重构为 `M0 + B1–B6 + P1–P2 + V1` 十项骨架（80 行），G3 / 招投标 / 公用事业 / 烟蒂 / 快筛 / 分诊抽离至 `adapters/`，历史文档归档 `references/archive/`；`report_assertions.py` 移除机械 `T1`、`T2` 降为 `WARN`、新增防绕过 `Q1–Q3` 实质门；`invest-shared` `path_checker.py` 原生支持 `adapters/`（v1.2.1）；全仓合计 **951 passed**（沙箱 4 skill `800` + `data-pipeline` `151`） |
-| `earnings-teardown` v2.0.0 瘦身重构与实质门闭环 | 已完成并验证（2026-12-10，v2.0.0）：`calc_verify.py` 新增 `calc_margin_bridge`（七档比率桥）/ `calc_attribution_check`（归属背离预警）/ `calc_capex_asset_check`（资产端转固监测）并接入 `== 质量穿透 ==` 输出（保持 `raw_inputs` 双路逐字等价）；5 必读 + 2 本机文档合并精简为 `rules-methodology.md` / `rules-numeric.md` / `report-narrative.md` / `local-orchestration.md`，剥离音视频取流教程并去除与共通层重复；美股大科技/财务公司/周期白酒/交互深挖/增量核验/连锁梯媒抽离为 `adapters/` 6 插件，历史判例与 `profiles/` 归档 `references/archive/`；模板压缩为 7 节精简骨架（删 4 块隐藏勘查注释），`report_assertions.py` 废弃机械 `H2`/`F1`/过宽 `H6` 且 `F2` 仅显式 `--charts` 阻断、升级 `Q1–Q3` 与量化 `H3`/`H7` 实质门，`lint_report.py` 统一支持 `--mode cloud\|local`；全仓合计 **965 passed**（沙箱 4 skill `814` + `data-pipeline` `151`） |
+| `earnings-teardown` v2.0 瘦身重构与实质门闭环 | 已完成并验证（2026-12-10，v2.0.0 → v2.0.1）：`calc_verify.py` 新增 `calc_margin_bridge`（七档比率桥，消费 `market_specs.core_absent_keys` 含港股税附/未单列研发豁免与负成本/费用告警）/ `calc_attribution_check`（归属背离预警）/ `calc_capex_asset_check`（资产端转固监测 + `_money_suffix` 币种后缀）并接入 `== 质量穿透 ==` 输出（保持 `raw_inputs` 双路逐字等价）；5 必读 + 2 本机文档合并精简为 `rules-methodology.md` / `rules-numeric.md` / `report-narrative.md` / `local-orchestration.md`，剥离音视频取流教程并去除与共通层重复；美股大科技/财务公司/周期白酒/交互深挖/增量核验/连锁梯媒抽离为 `adapters/` 6 插件，历史判例与 `profiles/` 归档 `references/archive/`；模板压缩为 7 节精简骨架（删 4 块隐藏勘查注释），`report_assertions.py` 废弃机械 `H2`/`F1`/过宽 `H6` 且 `F2` 仅显式 `--charts` 阻断、升级 `Q1–Q3` 与量化 `H3`/`H7`/`F3`/`H1` 反绕过实质门（含港股 H1 中报免单季与 `L10+` 行号门），`lint_report.py` 统一支持 `--mode cloud\|local`；全仓合计 **976 passed**（沙箱 4 skill `825` + `data-pipeline` `151`） |
 
 ## 十、常见坑
 

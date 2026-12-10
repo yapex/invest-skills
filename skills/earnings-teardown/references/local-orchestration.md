@@ -13,13 +13,13 @@
 1. **任务书落盘**：先出队列清单（剔除已覆盖最新期），任务书落 `$INVEST_TMP/<批次>/TASK-teardown-<TICKER>.md`；上下文仅传路径与硬约束。
 2. **前置闸**：每家逐条确认 ① `meta.data_through` 等于本期且 `validate_market.py` exit 0 ② 原文可取 ③ 电话会/投关材料可取（缺则声明）；一家验收通过再派下一家。
 3. **脚本验收与 L1 溯源**：
-   - 执行 `python3 scripts/lint_report.py --md <草稿.md> --mode local`（如需生成 `ACCEPT-<TICKER>.md` 与侧车 JSON，或严格核查 H8 主稿头部四项，改跑 `python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`）。
+   - 执行 `python3 scripts/lint_report.py --md <草稿.md> --mode local`（如需输出 `ACCEPT-<TICKER>.md` 与侧车 JSON，改跑 `python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`；两者共用 `report_assertions.py` 全部 11 项门禁含 H8 转写留档）。
    - 抽查 ≤3 个数字时至少 1 个给转抄层（按行号回读原文并重算跨币种汇率），交付前过 `../invest-shared/triage-checklist.md`。
 
 ## 三、按需配图、HTML 渲染与交付渠道
 
 1. **按需配图（0 图不阻断）**：文字定稿后逐节自问「① 讲结构/趋势/桥接吗 ② 表格要算而图一眼能看清吗」，全「是」才配图（一两数说清或需精确对账则不画；不配图时**不再强制创建空 `CHARTS-*.md`**）。图题写论点（见 `../invest-shared/charting.md`），PNG 放 MD 同目录 `charts/`。
-2. **HTML 渲染交付**：草稿写 `$INVEST_TMP/scratch/`，**定稿前严禁归档或写实体页**。Markdown 为唯一真源（禁子代理直产 HTML）；需要 HTML 交付物时在**仓库根目录**执行：
+2. **HTML 渲染交付**：草稿写 `$INVEST_TMP/scratch/`，**定稿前严禁归档或写实体页**。Markdown 为唯一真源（禁子代理直产 HTML）；需要 HTML 交付物时在 `skills/earnings-teardown/` 目录执行：
    ```bash
    python3 ../../tools/build_report_html.py --md <草稿.md> --out-dir <产物目录> --name {公司名}_{期间}财报拆解.html --title <标题>
    ```

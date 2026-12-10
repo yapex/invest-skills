@@ -33,7 +33,8 @@ bundle.json: ../invest-shared/data-bundle.md 契约的数据包（传了输出�
 倒算：Q3 = 9M − 6M。基期累计缺时该科目单季 N/A，但文案必须点名缺哪期、该补哪份报告
 （`N/A（缺 6M 累计，无法倒算单季；需补半年报）`），不许只写 N/A；raw 与 bundle 两个入口走同一套。
 核心计算已拆为纯函数（calc_gross_margin / calc_fcf / calc_segment_metrics /
-calc_single_quarter / bundle_series_summary / extract_period_inputs / calc_core_profit），可被单测与其他脚本直接 import。
+calc_single_quarter / bundle_series_summary / extract_period_inputs / calc_core_profit /
+calc_margin_bridge / calc_attribution_check / calc_capex_asset_check），可被单测与其他脚本直接 import。
 """
 import argparse
 import json
@@ -698,10 +699,29 @@ _BRIDGE_ITEMS = (
 )
 
 
+_BRIDGE_ABSENT_MAP = {
+    "tax_surcharge_rate": "tax_surcharge",
+    "rd_rate": "rd",
+    "int_exp_rate": "int_exp",
+}
+
+_BRIDGE_SIGN_CHECK_FIELDS = (
+    ("operating_cost", "成本"),
+    ("tax_surcharge", "税附"),
+    ("sell_expense", "销售"),
+    ("admin_expense", "管理"),
+    ("sga_expense", "SG&A"),
+    ("rd_expense", "研发"),
+    ("interest_expense", "利息"),
+)
+
+
 def calc_margin_bridge(bundle, period=None):
     """毛利率→净利率比率桥（目标期 vs 上年同期，全缺失项为 None 不按 0 计）。"""
     meta = (bundle or {}).get("meta") or {}
     market = market_specs.normalize_market(meta.get("market"))
+    spec = market_specs.get_market_spec(market)
+    absent = set(spec["core_absent_keys"])
     cur = period or meta.get("data_through")
     cur_canon = (canonical_period(cur) or cur) if cur else None
     prev = prev_year(cur_canon) if cur_canon else None
@@ -717,7 +737,10 @@ def calc_margin_bridge(bundle, period=None):
     else:
         rev_prev = None
 
-    def _rates_for(keys, rev_val):
+    money = _money_suffix(bundle)
+    warnings = []
+
+    def _rates_for(label_period, keys, rev_val):
         if not keys or rev_val is None or rev_val == 0:
             return {k: None for k, _ in _BRIDGE_ITEMS}, None
         cost = _first_known_cell(bundle, ("operating_cost",), keys)[0]
@@ -728,6 +751,26 @@ def calc_margin_bridge(bundle, period=None):
         rd = _first_known_cell(bundle, ("rd_expense",), keys)[0]
         int_exp = _first_known_cell(bundle, ("interest_expense",), keys)[0]
         parent_np = _first_known_cell(bundle, ("parent_net_profit",), keys)[0]
+
+        val_map = {
+            "operating_cost": cost,
+            "tax_surcharge": tax,
+            "sell_expense": sell,
+            "admin_expense": admin,
+            "sga_expense": sga,
+            "rd_expense": rd,
+            "interest_expense": int_exp,
+        }
+        neg_hits = [
+            f"{fname}({flabel})={val_map[fname] / 1e8:.2f}{money}"
+            for fname, flabel in _BRIDGE_SIGN_CHECK_FIELDS
+            if val_map[fname] is not None and val_map[fname] < 0
+        ]
+        if neg_hits:
+            warnings.append(
+                f"{label_period or keys[0]} 存在负成本/费用项 [{', '.join(neg_hits)}]，"
+                "请核对数据源正负号口径（支出按负列示或净利息收入）；比率桥按原值计算"
+            )
 
         opex_rate = None
         opex_basis = None
@@ -751,25 +794,36 @@ def calc_margin_bridge(bundle, period=None):
             },
             market,
         )
+        if core_info.get("warning"):
+            warnings.append(f"{label_period or keys[0]}: {core_info['warning']}")
         core_margin = _pct(core_info["value"], rev_val) if core_info["value"] is not None else None
         rates = {
             "gross_margin": calc_gross_margin(rev_val, cost),
-            "tax_surcharge_rate": None if market == "us" else _pct(tax, rev_val),
+            "tax_surcharge_rate": None if "tax_surcharge" in absent else _pct(tax, rev_val),
             "opex_rate": opex_rate,
             "rd_rate": _pct(rd, rev_val),
-            "int_exp_rate": None if market == "us" else _pct(int_exp, rev_val),
+            "int_exp_rate": None if "int_exp" in absent else _pct(int_exp, rev_val),
             "core_profit_margin": core_margin,
             "parent_net_margin": _pct(parent_np, rev_val),
         }
         return rates, opex_basis
 
-    cur_rates, cur_opex_basis = _rates_for(cur_keys, rev_cur)
-    prev_rates, prev_opex_basis = _rates_for(prev_keys, rev_prev)
+    cur_rates, cur_opex_basis = _rates_for(cur_canon, cur_keys, rev_cur)
+    prev_rates, prev_opex_basis = _rates_for(prev_canon, prev_keys, rev_prev)
     items = []
     for key, label in _BRIDGE_ITEMS:
-        exempt = market == "us" and key in ("tax_surcharge_rate", "int_exp_rate")
+        absent_key = _BRIDGE_ABSENT_MAP.get(key)
         c_val = cur_rates.get(key)
         p_val = prev_rates.get(key)
+        if absent_key in ("tax_surcharge", "int_exp") and absent_key in absent:
+            exempt = True
+            exempt_reason = "该市场无此科目，不报缺"
+        elif absent_key == "rd" and "rd" in absent and c_val is None and p_val is None:
+            exempt = True
+            exempt_reason = "研发未单列（已含于一般及行政开支），不报缺"
+        else:
+            exempt = False
+            exempt_reason = None
         if key == "opex_rate" and cur_opex_basis and prev_opex_basis and cur_opex_basis != prev_opex_basis:
             delta_pp = None
         elif c_val is not None and p_val is not None:
@@ -783,6 +837,7 @@ def calc_margin_bridge(bundle, period=None):
             "prev": p_val,
             "delta_pp": delta_pp,
             "exempt": exempt,
+            "exempt_reason": exempt_reason,
         })
     return {
         "period": cur_canon,
@@ -791,6 +846,7 @@ def calc_margin_bridge(bundle, period=None):
         "rev_field": rev_field,
         "opex_basis": cur_opex_basis,
         "items": items,
+        "warnings": warnings,
     }
 
 
@@ -903,12 +959,15 @@ def _print_quality_checks(bundle, period):
     else:
         for it in items:
             if it["exempt"]:
-                print(f"  {it['label']}: N/A（该市场无此科目，不报缺）")
+                reason = it.get("exempt_reason") or "该市场无此科目，不报缺"
+                print(f"  {it['label']}: N/A（{reason}）")
                 continue
             cur_s = f"{it['curr']:.2f}%" if it["curr"] is not None else "N/A"
             prev_s = f"{it['prev']:.2f}%" if it["prev"] is not None else "N/A"
             delta_s = f"（{it['delta_pp']:+.2f}pp）" if it["delta_pp"] is not None else ""
             print(f"  {it['label']}: 本期 {cur_s} vs 上年同期 {prev_s}{delta_s}")
+        for w in bridge.get("warnings") or []:
+            print(f"  提示：{w}")
 
     attr = calc_attribution_check(bundle, period)
     print(f"-- 归属切割核验（{attr.get('period') or p_cur}） --")
@@ -928,13 +987,14 @@ def _print_quality_checks(bundle, period):
     if not assets:
         print(f"  {NA_MISS}")
     else:
-        fmt = lambda v: f"{v:,.2f}" if v is not None else "N/A"
+        money = _money_suffix(bundle)
+        fmt = lambda v: f"{v:,.2f}{money}" if v is not None else "N/A"
         for r in assets:
             fa_chg = _chg_val(r["chg"]["fixed_assets"], r["chg_na"]["fixed_assets"])
             cip_chg = _chg_val(r["chg"]["construction_in_progress"], r["chg_na"]["construction_in_progress"])
             sig = f"  [转固信号：{r['signal_note']}]" if r["transfer_signal"] else ""
-            print(f"  {r['period']}: 固定资产={fmt(r['fixed_assets'])}亿(环比 {fa_chg}) "
-                  f"在建工程={fmt(r['construction_in_progress'])}亿(环比 {cip_chg}){sig}")
+            print(f"  {r['period']}: 固定资产={fmt(r['fixed_assets'])}(环比 {fa_chg}) "
+                  f"在建工程={fmt(r['construction_in_progress'])}(环比 {cip_chg}){sig}")
 
 
 # ---------------------------------------------------------------- 原文直提（raw_inputs，契约 references/raw_inputs.md）

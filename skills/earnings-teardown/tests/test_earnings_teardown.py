@@ -3536,4 +3536,198 @@ def test_calc_capex_asset_check_missing_and_zero_qoq():
     assert rows[2]["transfer_signal"] is False
 
 
+# ================================================================ v2.0.1 对抗加固回归测试（TDD）
+
+def test_q2_v2_0_1_rejects_tier_tags_l0_to_l3(tmp_path):
+    """P1-1：Q2 不得把数据来源层级标签 L0/L1/L1.5/L2/L3 误判为财报行号锚点。"""
+    no_src = make_report(primary_source=False, company=None, calls=())
+    spoof = no_src.replace(
+        "营业成本 62.00 亿。",
+        "营业成本 62.00 亿（综合 L0、L1、L1.5、L2 与 L3 多层级数据）。",
+    )
+    res_bad = run_check(spoof, tmp_path)
+    assert status(res_bad, "Q2") == "FAIL", desc(res_bad, "Q2")
+
+    # 真正的两位数及以上行号 L120 / 第 42 行仍 PASS
+    res_line = run_check(no_src.replace("营业成本 62.00 亿。", "营业成本 62.00 亿（第 42 行）。"), tmp_path)
+    assert status(res_line, "Q2") == "PASS"
+
+
+def test_q1_v2_0_1_hk_h1_semiannual_passes_without_single_quarter(tmp_path):
+    """P1-2a：港股/半年报（H1/中报/中期业绩）无法拆单季，有累计同比与 ≥2 组质量维度即 PASS Q1。"""
+    h1_text = make_report(period="2026H1", single_quarter=False, cum_yoy=True, quality_dims=2)
+    h1_text = h1_text.replace("前三季累计营业收入", "上半年累计营业收入")
+    # 即使未改 run_check 默认 md_name，也应以报告标题 H1 为准
+    res = run_check(h1_text, tmp_path)
+    assert status(res, "Q1") == "PASS", desc(res, "Q1")
+
+    mid_text = h1_text.replace("# 测试公司 2026H1 财报拆解", "# 测试公司 2026 年中期业绩拆解")
+    res_mid = run_check(mid_text, tmp_path, md_name="hk02020_interim.md")
+    assert status(res_mid, "Q1") == "PASS", desc(res_mid, "Q1")
+
+
+def test_q1_v2_0_1_rejects_benji_spoof_with_annual_or_cum_number(tmp_path):
+    """P1-2b：Q1 禁止用「本季……全年营收 100.00 亿」或表头写全年但行标写本季蒙混过关。"""
+    base = make_report(period="2026Q3", single_quarter=False, cum_yoy=True, quality_dims=2)
+    spoof_prose = base.replace(
+        "营业成本 62.00 亿。",
+        "营业成本 62.00 亿。本季公司维持全年营收 100.00 亿（同比 +5.0%）。",
+    )
+    res_prose = run_check(spoof_prose, tmp_path)
+    assert status(res_prose, "Q1") == "FAIL" and "单季" in desc(res_prose, "Q1")
+
+    spoof_table = base.replace(
+        "营业成本 62.00 亿。",
+        "营业成本 62.00 亿。\n\n| 指标 | 全年预测 | 同比 |\n|---|---|---|\n| 本季重点项 | 100.00 亿 | +5.0% |\n| 指标2 | 本季维持全年 100.00 亿 | +2.0% |",
+    )
+    res_table = run_check(spoof_table, tmp_path)
+    assert status(res_table, "Q1") == "FAIL" and "单季" in desc(res_table, "Q1")
+
+    # 三季报标题 + 结论提及「较 2026H1 改善」不得误判为半年报而免检单季
+    h1_ref_in_q3 = base.replace("# 测试公司 2026Q3 财报拆解", "# 测试公司 2026 年三季报拆解").replace(
+        "**判断：一般，收入同比 +12.0%、毛利率稳定。**",
+        "**判断：一般，较 2026H1 收入同比 +12.0%、毛利率稳定。**",
+    )
+    res_q3_h1ref = run_check(h1_ref_in_q3, tmp_path, md_name="report_q3.md")
+    assert status(res_q3_h1ref, "Q1") == "FAIL" and "单季" in desc(res_q3_h1ref, "Q1")
+
+    legit = base.replace("营业成本 62.00 亿。", "营业成本 62.00 亿；单季营收 33.00 亿（同比 +1.5%）。")
+    assert status(run_check(legit, tmp_path), "Q1") == "PASS"
+
+
+def test_h7_v2_0_1_blocks_col1_col3_and_nonfinancial_count_bypass(tmp_path):
+    """P1-3：H7 量化阈值仅认作废条件列，不认第 1 列/时点列，也不认「个/季/月」计数。"""
+    bad_col0 = make_report(quant_falsify=False)
+    for idx in (1, 2, 3):
+        bad_col0 = bad_col0.replace(f"| 判断{idx} |", f"| 判断{idx}（占比 {20 + idx}%） |")
+    assert status(run_check(bad_col0, tmp_path), "H7") == "FAIL"
+
+    bad_units = make_report(quant_falsify=False).replace("若指标反转", "需求走弱 3 个月且涉及 2 季、3 个方面")
+    assert status(run_check(bad_units, tmp_path), "H7") == "FAIL"
+
+    bad_time_col0 = make_report(falsify_time=False).replace("| 判断1 |", "| 判断1（2026Q3 跟踪） |")
+    assert status(run_check(bad_time_col0, tmp_path), "H7") == "FAIL"
+
+
+def test_h3_v2_0_1_rejects_generic_count_units_in_conclusion(tmp_path):
+    """P2-1：H3 结论判断不得以「3 个品类 / 2 家对手 / 5 笔交易」充当金融定量支撑。"""
+    text = make_report(judgments=3, quant_judgments=False).replace(
+        "经营趋势延续且保持稳定。",
+        "覆盖 3 个品类、2 家对手与 5 笔合作。",
+    )
+    res = run_check(text, tmp_path)
+    assert status(res, "H3") == "FAIL" and "定量" in desc(res, "H3")
+
+
+def test_f3_v2_0_1_local_rejects_negative_py_statement(tmp_path):
+    """P2-2a：F3 local 模式不得把「未使用任何 .py 脚本 / 未运行 calc_verify.py」误判为 PASS。"""
+    base = make_report(sec6_py=False, sec6_ledger=False)
+    for denial in (
+        "- 自算说明：本稿未使用任何 .py 脚本，纯人工整理。",
+        "- 自算说明：本期未运行 calc_verify.py，按披露表抄录。",
+    ):
+        text = base + "\n" + denial + "\n"
+        res = run_check(text, tmp_path, skip_h8=True)
+        assert status(res, "F3") == "FAIL", denial
+
+
+def test_q3_v2_0_1_rejects_all_dash_silence_table(tmp_path):
+    """P2-2b：Q3 不得放行说明列全为破折号占位（`| 问了没答 | — | — |`）的空壳沉默登记表。"""
+    text = make_report(silence_section=False).replace(
+        "## 六、",
+        "### 5.2 沉默登记与未答之问\n\n| 类别 | 具体内容与原文位置 | 下次观察点 |\n|---|---|---|\n"
+        "| 问了没答 | — | — |\n| 科目消失 | — | - |\n\n## 六、",
+    )
+    res = run_check(text, tmp_path)
+    assert status(res, "Q3") == "FAIL"
+
+
+def test_h1_v2_0_1_ignores_h2_inside_fenced_code_block(tmp_path):
+    """P2-3：H1 应忽略 Markdown 围栏代码块里的 `## ...` 注释/示例行。"""
+    raw = make_report()
+    fenced = "\n```bash\n## 脚本预检步骤\npython3 scripts/validate_market.py bundle.json\n```\n"
+    text = raw.replace("## 结论", fenced + "\n## 结论", 1)
+    assert status(run_check(text, tmp_path), "H1") == "PASS"
+
+
+def test_calc_margin_bridge_v2_0_1_hk_specs_and_negative_expense_warning():
+    """P1-4a/c：港股比率桥按 market_specs 豁免税附与未单列研发（单列研发时正常算），并对负成本/费用发出告警。"""
+    mod = load("calc_verify")
+    hk_merged = _bundle(
+        income={
+            "2025Q3": {"total_revenue": 100.0e8, "operating_cost": 40.0e8, "sell_expense": 10.0e8,
+                       "admin_expense": 15.0e8, "interest_expense": 1.0e8, "parent_net_profit": 25.0e8},
+            "2026Q3": {"total_revenue": 120.0e8, "operating_cost": 45.0e8, "sell_expense": 12.0e8,
+                       "admin_expense": 18.0e8, "interest_expense": 1.2e8, "parent_net_profit": 30.0e8},
+        }
+    )
+    hk_merged["meta"]["market"] = "hk"
+    res = mod.calc_margin_bridge(hk_merged, "2026Q3")
+    by_key = {item["key"]: item for item in res["items"]}
+    assert by_key["tax_surcharge_rate"]["exempt"] is True
+    assert by_key["rd_rate"]["exempt"] is True
+    assert "一般及行政开支" in (by_key["rd_rate"].get("exempt_reason") or "")
+    assert by_key["int_exp_rate"]["exempt"] is False
+    assert by_key["int_exp_rate"]["curr"] == pytest.approx(1.0)
+    assert by_key["core_profit_margin"]["curr"] == pytest.approx((120 - 45 - 12 - 18 - 1.2) / 120 * 100)
+    assert res["warnings"] == []
+
+    # 港股单列研发时 rd_rate 正常计算、不豁免
+    hk_merged["fields"]["rd_expense"] = {
+        "unit": "CNY", "cumulative": True,
+        "values": {
+            "2025Q3": {"value": 5.0e8, "source": {"tier": "L2", "provider": "test"}},
+            "2026Q3": {"value": 6.0e8, "source": {"tier": "L2", "provider": "test"}},
+        },
+    }
+    res_rd = mod.calc_margin_bridge(hk_merged, "2026Q3")
+    by_rd = {item["key"]: item for item in res_rd["items"]}
+    assert by_rd["rd_rate"]["exempt"] is False
+    assert by_rd["rd_rate"]["curr"] == pytest.approx(5.0)
+
+    # 负成本/负费用告警
+    neg_b = _bundle(
+        income={
+            "2026Q3": {"operating_revenue": 100.0e8, "operating_cost": -40.0e8,
+                       "sell_expense": -8.0e8, "admin_expense": 5.0e8, "parent_net_profit": 30.0e8},
+        }
+    )
+    res_neg = mod.calc_margin_bridge(neg_b, "2026Q3")
+    assert res_neg["warnings"], "负成本/负费用必须产生警告"
+    joined = "；".join(res_neg["warnings"])
+    assert "operating_cost" in joined and "sell_expense" in joined
+
+
+def test_print_quality_checks_v2_0_1_uses_bundle_currency_suffix_for_assets(capsys):
+    """P1-4b：资产端转固监测使用 _money_suffix(bundle) 标注币种，非 CNY 美元包不得硬编码 `亿`。"""
+    mod = load("calc_verify")
+    b = _bundle(
+        income={
+            "2026Q3": {"total_revenue": 250.0e8, "operating_cost": 120.0e8, "sga_expense": 25.0e8,
+                       "rd_expense": 15.0e8, "parent_net_profit": 70.0e8},
+        },
+        balance={
+            "2026Q2": {"fixed_assets": 100.0e8, "construction_in_progress": 50.0e8},
+            "2026Q3": {"fixed_assets": 120.0e8, "construction_in_progress": 30.0e8},
+        },
+    )
+    b["meta"]["market"] = "us"
+    b["meta"]["currency"] = "USD"
+    for f in b["fields"].values():
+        f["unit"] = "USD"
+    mod._print_quality_checks(b, "2026Q3")
+    out = capsys.readouterr().out
+    assert "120.00 亿 USD" in out
+    assert "30.00 亿 USD" in out
+    assert "120.00亿(" not in out
+
+
+def test_calc_verify_v2_0_1_docstring_lists_quality_functions():
+    """P2-3：calc_verify.py 顶部 docstring 须涵盖三个新增质量穿透纯函数。"""
+    src = (SCRIPTS / "calc_verify.py").read_text(encoding="utf-8")
+    head = src[:2500]
+    for fn in ("calc_margin_bridge", "calc_attribution_check", "calc_capex_asset_check"):
+        assert fn in head, f"calc_verify.py 顶部 docstring 漏列 {fn}"
+
+
 
