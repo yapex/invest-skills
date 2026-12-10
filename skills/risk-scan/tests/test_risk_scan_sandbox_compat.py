@@ -31,6 +31,7 @@ def _cli_targets():
         CALC_DIR / "run_bundle.py",
         CALC_DIR / "calc_solvency.py",
         CALC_DIR / "calc_fin_sub_ocf.py",
+        CALC_DIR / "calc_layer1_signals.py",
     ]
     return scripts + calcs
 

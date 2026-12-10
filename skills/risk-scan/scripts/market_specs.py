@@ -82,7 +82,8 @@ MARKET_SPECS = {
         "core_absent_fields": ("tax_surcharge",),
         # 港股研发常并入一般及行政开支，缺省不扣且记 note，有值照常扣
         "core_optional_rd_absent": True,
-        "core_optional_other_income_absent": False,
+        # 港股 HKFRS/IFRS 无 CAS「其他收益」单列强制行（markets/hk 标为 optional），缺省按核心利润口径算并记 note，有值照常计入分母
+        "core_optional_other_income_absent": True,
         # 港股无中国商业汇票（應付票據属债券/有息负债）与 CAS 合同资产
         "funding_absent_fields": ("notes_payable", "notes_receivable", "contract_assets"),
         "cash_conversion_direct_enabled": False,

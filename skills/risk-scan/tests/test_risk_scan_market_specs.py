@@ -148,7 +148,7 @@ def test_market_specs_funding_and_other_income_rules():
     assert cn["funding_absent_fields"] == ()
     assert cn["core_optional_other_income_absent"] is False
     assert hk["funding_absent_fields"] == ("notes_payable", "notes_receivable", "contract_assets")
-    assert hk["core_optional_other_income_absent"] is False
+    assert hk["core_optional_other_income_absent"] is True
     assert us["funding_absent_fields"] == ("notes_payable", "notes_receivable", "contract_assets")
     assert us["core_optional_other_income_absent"] is True
 

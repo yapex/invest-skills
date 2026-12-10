@@ -434,7 +434,7 @@ def test_run_bundle_sample_outputs_six_sections_including_market_series():
 
 def test_run_bundle_human_readable_and_survives_missing_inputs(tmp_path):
     out = _run_bundle(SAMPLE_BUNDLE).stdout
-    for tag in ("[1/7]", "[2/7]", "[3/7]", "[4/7]", "[5/7]", "[6/7]", "[7/7]", "缺口: 无"):
+    for tag in ("[1/8]", "[2/8]", "[3/8]", "[4/8]", "[5/8]", "[6/8]", "[7/8]", "[8/8]", "缺口: 无"):
         assert tag in out, tag
     b = _sample()
     del b["market_series"]

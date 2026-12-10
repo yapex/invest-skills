@@ -92,12 +92,18 @@ def solvency_metrics(
     operating_cash_flow: Any = None,
     capital_expenditure: Any = None,
     depreciation_amortization: Any = None,
+    inventory: Any = None,
 ) -> Dict[str, Any]:
-    """计算单期偿债能力指标与当期红灯。所有缺值（None/NaN）绝不按 0 填补。"""
+    """计算单期偿债能力指标与当期红灯。所有缺值（None/NaN）绝不按 0 填补。
+
+    速动比率优先按标准口径 `(current_assets - inventory) / current_liabilities` 计算；
+    当未提供 `inventory` 或 `current_assets` 时，回落至保守速动 `(cash + accounts_receivable) / current_liabilities`。
+    """
     c = _num(cash)
     ar = _num(accounts_receivable)
     ca = _num(current_assets)
     cl = _num(current_liabilities)
+    inv = _num(inventory)
     ta = _num(total_assets)
     tl = _num(total_liabilities)
     te = _num(total_equity)
@@ -108,9 +114,14 @@ def solvency_metrics(
     capex = _num(capital_expenditure)
     da = _num(depreciation_amortization)
 
-    # 1. 短期偿债（02-solvency.md）
+    # 1. 短期偿债
     cash_ratio = _ratio_high_good(c, cl, pass_gt=1.0, warn_ge=0.5)
-    quick_numer = (c + ar) if (c is not None and ar is not None) else None
+    if ca is not None and inv is not None:
+        quick_numer: Optional[float] = ca - inv
+    elif c is not None and ar is not None:
+        quick_numer = c + ar
+    else:
+        quick_numer = None
     quick_ratio = _ratio_high_good(quick_numer, cl, pass_gt=1.5, warn_ge=1.0)
     current_ratio = _ratio_high_good(ca, cl, pass_gt=2.0, warn_ge=1.0)
 
@@ -346,6 +357,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--operating-cash-flow", type=float, default=None, help="经营现金流净额")
     ap.add_argument("--capital-expenditure", type=float, default=None, help="资本开支")
     ap.add_argument("--depreciation-amortization", type=float, default=None, help="折旧及摊销（可选）")
+    ap.add_argument("--inventory", type=float, default=None, help="存货（提供时速动比率按 (流动资产-存货)/流动负债 计算）")
     args = ap.parse_args(argv)
 
     res = solvency_metrics(
@@ -362,6 +374,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         operating_cash_flow=args.operating_cash_flow,
         capital_expenditure=args.capital_expenditure,
         depreciation_amortization=args.depreciation_amortization,
+        inventory=args.inventory,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

@@ -472,7 +472,7 @@ def test_run_bundle_check_only_pass_and_market_specific_diff_hint(tmp_path):
     # 1) 合规包 --check-only：exit 0，不跑下游计算
     ok = _run_cli(CALC_DIR / "run_bundle.py", SAMPLE_BUNDLE, "--check-only")
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    assert "[1/7]" not in ok.stdout and "[7/7]" not in ok.stdout
+    assert "[1/8]" not in ok.stdout and "[8/8]" not in ok.stdout
 
     # 2) 缺 blocking 字段的港股包：exit 2，提示 markets/hk/requirements.md
     hk_bad, _ = _clone_bundle(
@@ -878,4 +878,161 @@ def test_calc_cagr_gap_years_uses_actual_year_span(tmp_path):
     res = json.loads(_run_cli(CALC_DIR / "run_bundle.py", p, "--skip-validate", "--json").stdout)
     assert res["cagr"]["n_years"] == 4
     assert res["cagr"]["value"] == pytest.approx(0.10, rel=1e-4)
+
+
+# ─────────────────────────── 4. v2.0.0 Layer 1 固化计算器与跨市场/符号加固 ───────────────────────────
+
+
+def _load_l1():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_rs_calc_layer1_signals", CALC_DIR / "calc_layer1_signals.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_solvency_quick_ratio_uses_ca_minus_inventory_when_provided():
+    """v2.0 隐伤 #2：提供 inventory 时速动比率按标准口径 (流动资产 - 存货) / 流动负债；缺省时回落 (现金 + 应收) / 流动负债。"""
+    res_std = calc_solvency.solvency_metrics(
+        cash=50.0,
+        accounts_receivable=40.0,
+        current_assets=250.0,
+        inventory=80.0,
+        current_liabilities=100.0,
+    )
+    assert res_std["quick_ratio"] == {"value": 1.7, "verdict": "通过"}
+
+    res_fallback = calc_solvency.solvency_metrics(
+        cash=50.0,
+        accounts_receivable=40.0,
+        current_assets=250.0,
+        current_liabilities=100.0,
+    )
+    assert res_fallback["quick_ratio"] == {"value": 0.9, "verdict": "不合格"}
+
+
+def test_layer1_cash_debt_check_bands_and_dual_high():
+    """存贷双高、短债覆盖与现金收益率三档（>=0.3% 通过 / 0.15-0.3% 关注 / <0.15% 不合格）。"""
+    l1 = _load_l1()
+    ok = l1.cash_debt_check(cash=300.0, ibd=50.0, short_debt=20.0, total_assets=1000.0, interest_income=6.0, prev_cash=300.0)
+    assert ok["dual_high"] is False
+    assert ok["cash_yield"]["value"] == pytest.approx(0.02)
+    assert ok["cash_yield"]["verdict"] == "通过"
+    assert ok["verdict"] == "通过"
+
+    warn = l1.cash_debt_check(cash=250.0, ibd=220.0, short_debt=100.0, total_assets=1000.0, interest_income=1.5, prev_cash=250.0)
+    assert warn["dual_high"] is True
+    assert warn["cash_yield"]["verdict"] == "通过"
+    assert warn["verdict"] == "关注"
+
+    fail = l1.cash_debt_check(cash=250.0, ibd=220.0, short_debt=300.0, total_assets=1000.0, interest_income=0.25, prev_cash=250.0)
+    assert fail["dual_high"] is True
+    assert fail["cash_yield"]["verdict"] == "不合格"
+    assert fail["verdict"] == "不合格"
+
+    miss = l1.cash_debt_check()
+    assert miss["verdict"] == "无法判断" and miss["cash_yield"]["verdict"] == "无法判断"
+
+
+def test_layer1_asset_divergence_and_inventory_trap():
+    """存货周转、应收/存货增速背离、资产结构虚胖与存货陷阱三信号（正常/关注/高危）。"""
+    l1 = _load_l1()
+    res_high = l1.asset_divergence_check(
+        rev_series={"FY2023": 100.0, "FY2024": 105.0, "FY2025": 110.0},
+        cost_series={"FY2023": 70.0, "FY2024": 68.0, "FY2025": 60.0},       # 毛利率连升: 30% -> 35.2% -> 45.5%
+        ar_series={"FY2024": 20.0, "FY2025": 30.0},                         # 应收 +50% vs 营收 +4.8% -> gap +45% >30%
+        inv_series={"FY2023": 14.0, "FY2024": 17.0, "FY2025": 24.0},        # 存货周转连降: 5.0 -> 4.0 -> 2.5
+        goodwill=180.0, total_equity=300.0,                                 # 60% -> 不合格
+        other_recv=120.0, cip=260.0, prepay=110.0, deferred_exp=60.0, total_assets=1000.0,
+        ocf_latest=-10.0,                                                   # 第 3 信号: OCF < 0
+    )
+    assert [x["value"] for x in res_high["inventory_turnover"]] == [5.0, 4.0, 2.5]
+    assert res_high["ar_rev_growth_gap"]["verdict"] == "不合格"
+    assert res_high["inv_rev_growth_gap"]["verdict"] == "不合格"
+    assert res_high["bloat"]["goodwill_to_equity"]["verdict"] == "不合格"
+    assert res_high["bloat"]["other_recv_to_assets"]["verdict"] == "不合格"
+    assert res_high["bloat"]["cip_to_assets"]["verdict"] == "不合格"
+    assert res_high["bloat"]["prepay_to_assets"]["verdict"] == "不合格"
+    assert res_high["bloat"]["deferred_exp_to_assets"]["verdict"] == "关注"
+    assert res_high["inventory_trap"]["count"] == 3
+    assert res_high["inventory_trap"]["verdict"] == "不合格"
+
+
+def test_layer1_profit_structure_four_quadrants_and_deduct_ratio():
+    """利润结构四分法（干/补/投/洗）与扣非占比判档。"""
+    l1 = _load_l1()
+    dry = l1.profit_structure_check(core_profit=90.0, total_profit=100.0, deduct_profit=78.0, parent_net_profit=80.0)
+    assert "干出来的" in dry["quadrant"] and dry["verdict"] == "通过"
+    assert dry["deduct_ratio"]["verdict"] == "通过"
+
+    sub = l1.profit_structure_check(core_profit=50.0, total_profit=100.0, other_income=30.0)
+    assert "补出来的" in sub["quadrant"] and sub["verdict"] == "关注"
+
+    inv = l1.profit_structure_check(core_profit=45.0, total_profit=100.0, investment_income=30.0, fair_value_change=20.0)
+    assert "投出来的" in inv["quadrant"] and inv["verdict"] == "关注"
+
+    wash = l1.profit_structure_check(core_profit=60.0, total_profit=100.0, asset_impairment=-25.0, deduct_profit=30.0, parent_net_profit=80.0)
+    assert "洗出来的" in wash["quadrant"] and wash["verdict"] == "不合格"
+    assert wash["deduct_ratio"]["verdict"] == "不合格"
+
+    neg_tp = l1.profit_structure_check(core_profit=-10.0, total_profit=-20.0)
+    assert neg_tp["verdict"] == "无法判断"
+
+
+def test_layer1_cash_profit_and_dividend_overdraft():
+    """逐年净现比连续低位与 R066 透支分红判定。"""
+    l1 = _load_l1()
+    bad = l1.cash_profit_and_dividend_check(
+        ocf_series={"FY2023": 60.0, "FY2024": 50.0, "FY2025": -10.0},
+        np_series={"FY2023": 100.0, "FY2024": 100.0, "FY2025": 100.0},
+        capex_series={"FY2025": 20.0},
+        div_series={"FY2025": 60.0},
+    )
+    assert bad["low_ocf_np_streak"] == 3
+    assert bad["ocf_np_verdict"] == "不合格"
+    assert bad["dividend"]["overdraft"] is True
+    assert bad["dividend"]["verdict"] == "不合格"
+
+    zero_div = l1.cash_profit_and_dividend_check(
+        ocf_series={"FY2025": 120.0}, np_series={"FY2025": 100.0}, capex_series={"FY2025": 20.0}, div_series={"FY2025": 0.0}
+    )
+    assert zero_div["ocf_np_verdict"] == "通过"
+    assert zero_div["dividend"]["verdict"] == "不适用"
+
+
+def test_run_bundle_hk_without_other_income_does_not_downgrade_and_warns_negative_expense(tmp_path):
+    """v2.0 隐伤 #1 & #3：港股缺 optional other_income 不降级获现率；负成本/负费用必出 warnings。"""
+    hk_path, _ = _clone_bundle(
+        tmp_path,
+        "hk_no_other_income.json",
+        market="hk",
+        currency="CNY",
+        drop_fields=(
+            "tax_surcharge", "deduct_profit", "cash_from_sales", "contract_assets",
+            "operating_revenue", "rd_expense", "other_income",
+        ),
+        code="hk00700",
+    )
+    proc = _run_cli(CALC_DIR / "run_bundle.py", hk_path, "--json")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    r = json.loads(proc.stdout)
+    row = next(x for x in r["layer2"] if x["period"] == "FY2026Q3")
+    assert "other_income" not in row["core_profit_cash_ratio"]["zero_defaults"]
+    assert row["core_profit_cash_ratio"]["verdict"] != "不判"
+    assert any("其他收益" in n for n in row["notes"])
+    assert "layer1_signals" in r and r["layer1_signals"]["latest_period"] == "FY2026Q3"
+
+    # 负成本/负费用触发 warnings
+    doc = copy.deepcopy(json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8")))
+    doc["fields"]["operating_cost"]["values"]["FY2026Q3"]["value"] = -1000.0
+    doc["fields"]["sell_expense"]["values"]["FY2026Q3"]["value"] = -200.0
+    neg_p = tmp_path / "neg_cost.json"
+    neg_p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    proc_neg = _run_cli(CALC_DIR / "run_bundle.py", neg_p, "--skip-validate", "--json")
+    assert proc_neg.returncode == 0, proc_neg.stderr
+    r_neg = json.loads(proc_neg.stdout)
+    assert r_neg["warnings"], "负成本/负费用必须触发 warnings"
+    joined = "；".join(r_neg["warnings"])
+    assert "operating_cost" in joined and "sell_expense" in joined
+
 

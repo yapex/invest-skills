@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""risk-scan 计算器统一入口：读数据包 bundle.json，一次出齐 7 类固化指标（全离线；pandas/numpy）。
+"""risk-scan 计算器统一入口：读数据包 bundle.json，一次出齐 8 类固化指标（全离线；纯标准库兼容）。
 
 用法（路径相对本 skill 目录）:
     python3 calculators/run_bundle.py <bundle.json>                     # 人类可读摘要
@@ -11,14 +11,15 @@
 的 series()（报告期序列，已换算成 meta.currency 基本单位）与 market_series()（日期序列）。
 金额输出单位 = currency_unit_suffix(meta.currency)（CNY → 亿；USD → 亿 USD；HKD → 亿 HKD）；比率 / 倍数原样。
 
-7 类输出:
+8 类输出:
     cagr                 calc_cagr                 FY 营收复合年增长率（首末 FY）
     asset_turnover       calc_asset_turnover       营收 ÷ 总资产（FY 逐年）
     receivable_turnover  calc_receivable_turnover  营收 ÷ 应收账款（FY 逐年）
     cash_conversion      calc_cash_conversion      收现比：直接法（cn）+ 近似法（应收 / 递延收入变动还原）
     layer2               calc_layer2               核心利润获现率 / 经营性资金优势 / 现金流量肖像 / 归属结构匹配
     volatility           calc_volatility           ROE 变异系数（FY）+ market_series.close 变异系数
-    solvency             calc_solvency             排险·偿债能力分析（Step 4.5：短期/长期/现金流覆盖 + 跨期红灯）
+    solvency             calc_solvency             排险·偿债能力分析（短期/长期/现金流覆盖 + 跨期红灯）
+    layer1_signals       calc_layer1_signals       Layer 1 自动体检（存贷双高 / 存货周转与资产背离 / 利润四分法 / 净现比与分红覆盖）
 
 口径铁律（SKILL.md 坑点 5 / 19 ③）：核心利润只扣「利息费用」正值；收入按市场规格表选取。
 缺口不崩、不填 0：缺输入的指标给 null 并记入 gaps。退出码：0 跑完；2 数据包读不进来、环境缺失或不满足需求单。
@@ -54,6 +55,7 @@ import calc_asset_turnover  # noqa: E402
 import calc_cagr  # noqa: E402
 import calc_cash_conversion  # noqa: E402
 import calc_fin_sub_ocf  # noqa: E402
+import calc_layer1_signals  # noqa: E402
 import calc_layer2  # noqa: E402
 import calc_receivable_turnover  # noqa: E402
 import calc_solvency  # noqa: E402
@@ -218,8 +220,19 @@ def _layer2(bundle, rev, periods, spec=None, bio=None, adj_ocf_map=None):
         if not opt_rd_absent:
             core_req = ("operating_cost", "rd_expense", "operating_cash_flow") + fee_fields
         missing = [f for f in core_req if math.isnan(g(f))]
-        notes, zeroed = [], []
+        notes, zeroed, row_warnings = [], [], []
         row = {"period": p}
+        neg_fields = [
+            f"{f}={g(f):.2f}{currency_unit_suffix((bundle.get('meta') or {}).get('currency'))}"
+            for f in ("operating_cost", "tax_surcharge", "sell_expense", "admin_expense", "sga_expense", "rd_expense")
+            if not math.isnan(g(f)) and g(f) < 0
+        ]
+        if neg_fields:
+            row_warnings.append(
+                f"layer2 {p}: 存在负成本/费用项 [{', '.join(neg_fields)}]，请核对数据源正负号口径；当前按原值计算"
+            )
+        if not math.isnan(g("interest_expense")) and g("interest_expense") < 0:
+            notes.append("interest_expense 为负，核心利润已按 0 截断未负扣")
         if math.isnan(_at(rev, p, bio)):
             missing.append("operating_revenue")
         if not missing:
@@ -348,8 +361,96 @@ def _layer2(bundle, rev, periods, spec=None, bio=None, adj_ocf_map=None):
         row["zero_defaults"] = list(dict.fromkeys(row["zero_defaults"]))
         row["missing"] = missing
         row["notes"] = notes
+        row["warnings"] = row_warnings
         rows.append(row)
     return rows
+
+
+def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_ocf_map=None):
+    """[8/8] Layer 1 高危排雷信号固化体检（存贷双高 / 资产背离 / 利润四分法 / 净现比与分红覆盖）。"""
+    bio = bio or _get_bundle_io()
+    spec = spec or _market_spec(bundle)
+    adj_ocf_map = adj_ocf_map or {}
+
+    def _fy_dict(field):
+        s = _fy(_ps(bundle, field, bio), bio)
+        return {str(k): float(v) for k, v in s.items()}
+
+    def _latest_val(field, p):
+        v = _at(_ps(bundle, field, bio), p, bio)
+        return None if math.isnan(v) else v
+
+    latest_p = periods[-1] if periods else None
+    fy_periods = [str(k) for k in _fy(rev, bio).index]
+    prev_cash_p = fy_periods[-2] if (len(fy_periods) >= 2 and latest_p == fy_periods[-1]) else (
+        fy_periods[-1] if (fy_periods and latest_p != fy_periods[-1]) else None
+    )
+
+    cash_debt = calc_layer1_signals.cash_debt_check(
+        cash=_latest_val("cash_and_equivalents", latest_p) if latest_p else None,
+        ibd=_latest_val("interest_bearing_debt", latest_p) if latest_p else None,
+        short_debt=_latest_val("short_term_debt", latest_p) if latest_p else None,
+        total_assets=_latest_val("total_assets", latest_p) if latest_p else None,
+        interest_income=_latest_val("interest_income", latest_p) if latest_p else None,
+        prev_cash=_latest_val("cash_and_equivalents", prev_cash_p) if prev_cash_p else None,
+    )
+
+    rev_fy_map = {str(k): float(v) for k, v in _fy(rev, bio).items()}
+    cost_fy_map = _fy_dict("operating_cost")
+    ar_fy_map = _fy_dict("accounts_receivable")
+    inv_fy_map = _fy_dict("inventory")
+
+    ocf_latest = None
+    if latest_p:
+        ocf_latest = adj_ocf_map[latest_p] if latest_p in adj_ocf_map else _latest_val("operating_cash_flow", latest_p)
+
+    asset_div = calc_layer1_signals.asset_divergence_check(
+        rev_series=rev_fy_map,
+        cost_series=cost_fy_map,
+        ar_series=ar_fy_map,
+        inv_series=inv_fy_map,
+        goodwill=_latest_val("goodwill", latest_p) if latest_p else None,
+        total_equity=_latest_val("total_equity", latest_p) if latest_p else None,
+        other_recv=_latest_val("other_receivables", latest_p) if latest_p else None,
+        cip=_latest_val("construction_in_progress", latest_p) if latest_p else None,
+        prepay=_latest_val("prepayment", latest_p) if latest_p else None,
+        deferred_exp=_latest_val("long_term_deferred_expenses", latest_p) if latest_p else None,
+        total_assets=_latest_val("total_assets", latest_p) if latest_p else None,
+        ocf_latest=ocf_latest,
+    )
+
+    latest_l2 = next((r for r in reversed(layer2_rows) if r["period"] == latest_p), None) if latest_p else None
+    core_profit = (latest_l2.get("core_profit_cash_ratio") or {}).get("core_profit") if latest_l2 else None
+    profit_struct = calc_layer1_signals.profit_structure_check(
+        core_profit=core_profit,
+        total_profit=_latest_val("total_profit", latest_p) if latest_p else None,
+        other_income=_latest_val("other_income", latest_p) if latest_p else None,
+        investment_income=_latest_val("investment_income", latest_p) if latest_p else None,
+        fair_value_change=_latest_val("fair_value_change", latest_p) if latest_p else None,
+        asset_impairment=_latest_val("asset_impairment_loss", latest_p) if latest_p else None,
+        credit_impairment=_latest_val("credit_impairment_loss", latest_p) if latest_p else None,
+        deduct_profit=_latest_val("deduct_profit", latest_p) if latest_p else None,
+        parent_net_profit=_latest_val("parent_net_profit", latest_p) if latest_p else None,
+    )
+
+    ocf_fy_map = _fy_dict("operating_cash_flow")
+    for p_k, adj_v in adj_ocf_map.items():
+        if p_k in ocf_fy_map:
+            ocf_fy_map[p_k] = adj_v
+    cash_div = calc_layer1_signals.cash_profit_and_dividend_check(
+        ocf_series=ocf_fy_map,
+        np_series=_fy_dict("net_profit"),
+        capex_series=_fy_dict("capital_expenditure"),
+        div_series=_fy_dict("dividends_paid"),
+    )
+
+    return {
+        "latest_period": latest_p,
+        "cash_debt": cash_debt,
+        "asset_divergence": asset_div,
+        "profit_structure": profit_struct,
+        "cash_profit_dividend": cash_div,
+    }
 
 
 def _solvency(bundle, periods, gaps, spec=None, bio=None, adj_ocf_map=None):
@@ -361,14 +462,15 @@ def _solvency(bundle, periods, gaps, spec=None, bio=None, adj_ocf_map=None):
 
     fields = (
         "cash_and_equivalents", "accounts_receivable", "current_assets", "current_liabilities",
-        "total_assets", "total_liabilities", "total_equity", "interest_bearing_debt",
+        "inventory", "total_assets", "total_liabilities", "total_equity", "interest_bearing_debt",
         "operating_profit", "interest_expense", "operating_cash_flow", "capital_expenditure",
         "depreciation_amortization",
     )
     S = {f: _ps(bundle, f, bio) for f in fields}
     req_fields = [
         f for f in fields
-        if f != "depreciation_amortization" and not (f == "interest_expense" and f in absent_fields)
+        if f not in ("depreciation_amortization", "inventory")
+        and not (f == "interest_expense" and f in absent_fields)
     ]
 
     rows = []
@@ -393,6 +495,7 @@ def _solvency(bundle, periods, gaps, spec=None, bio=None, adj_ocf_map=None):
             operating_cash_flow=ocf_used,
             capital_expenditure=_val("capital_expenditure"),
             depreciation_amortization=_val("depreciation_amortization"),
+            inventory=_val("inventory"),
         )
         miss = [f for f in req_fields if _val(f) is None]
         if miss:
@@ -493,6 +596,8 @@ def run(bundle, fin_sub_map=None):
             zero_map.setdefault(f, []).append(row["period"])
 
     solvency = _solvency(bundle, periods, gaps, spec=spec, bio=bio, adj_ocf_map=adj_ocf_map)
+    layer1_signals = _layer1_signals(bundle, rev, periods, layer2, spec=spec, bio=bio, adj_ocf_map=adj_ocf_map)
+    warnings = [w for row in layer2 for w in row.get("warnings", ())]
 
     result = {
         "company": meta.get("company"), "code": meta.get("code"), "market": meta.get("market"),
@@ -505,9 +610,11 @@ def run(bundle, fin_sub_map=None):
         "layer2": layer2,
         "volatility": _volatility(bundle, gaps, bio=bio),
         "solvency": solvency,
+        "layer1_signals": layer1_signals,
         "fin_sub_ocf": fin_sub_out,
         "gaps": gaps,
         "zero_defaults": zero_map,
+        "warnings": warnings,
     }
     for k in ("asset_turnover", "receivable_turnover"):
         if not result[k]:
@@ -524,11 +631,11 @@ def _fmt(v, pct=False, nd=2):
 def _print(r):
     print(f"== risk-scan run_bundle · {r['company']} {r['code']} · data_through {r['data_through']} · 金额单位 {r['amount_unit']} · 营收字段 {r['revenue_field']}")
     c = r["cagr"]
-    print(f"[1/7] CAGR（FY 营收）: {_fmt(c['value'] if c else None, pct=True)}" + (f"（{c['start']}→{c['end']}，{c['n_years']} 年）" if c else ""))
-    print("[2/7] 资产周转率（营收÷总资产，FY）: " + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in r["asset_turnover"]) or "—"))
-    print("[3/7] 应收周转率（营收÷应收账款，FY）: " + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in r["receivable_turnover"]) or "—"))
+    print(f"[1/8] CAGR（FY 营收）: {_fmt(c['value'] if c else None, pct=True)}" + (f"（{c['start']}→{c['end']}，{c['n_years']} 年）" if c else ""))
+    print("[2/8] 资产周转率（营收÷总资产，FY）: " + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in r["asset_turnover"]) or "—"))
+    print("[3/8] 应收周转率（营收÷应收账款，FY）: " + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in r["receivable_turnover"]) or "—"))
     cc = r["cash_conversion"]
-    print(f"[4/7] 收现比（基准 {cc['basis'].get(r['market'], '—')}）直接法 cash_from_sales÷营收: "
+    print(f"[4/8] 收现比（基准 {cc['basis'].get(r['market'], '—')}）直接法 cash_from_sales÷营收: "
           + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in cc["direct"]) or "—"))
     print(f"      近似法（应收/递延收入变动还原，递延收入取 {cc['deferred_from']}）: "
           + (" · ".join(f"{x['period']} {_fmt(x['value'])}" for x in cc["approx"]) or "—"))
@@ -536,7 +643,7 @@ def _print(r):
         print("      财务子公司 OCF 还原（流入侧减、流出侧加）:")
         for p, adj in r["fin_sub_ocf"].items():
             print(f"        {p}: 表观 {_fmt(adj['ocf_reported'])} → 还原 {_fmt(adj['ocf_adjusted'])}（差额 {adj['delta']:+.2f}）")
-    print("[5/7] Layer 2（逐年 + 最新期）:")
+    print("[5/8] Layer 2（逐年 + 最新期）:")
     for row in r["layer2"]:
         core, fund, port, attr = (row[k] for k in ("core_profit_cash_ratio", "operating_funding_advantage", "cashflow_portrait", "attribution_structure_match"))
         parts = [f"  {row['period']}"]
@@ -567,9 +674,9 @@ def _print(r):
             tail += f"  ⚠按0计: {', '.join(row['zero_defaults'])}"
         print(" · ".join(parts) + tail)
     v = r["volatility"]
-    print(f"[6/7] 波动率（变异系数）: ROE {_fmt(v['roe'])}（{v['roe_points']} 个 FY）· 收盘价 {_fmt(v['close'])}（{v['close_points']} 个{v['freq'] or '?'}点）")
+    print(f"[6/8] 波动率（变异系数）: ROE {_fmt(v['roe'])}（{v['roe_points']} 个 FY）· 收盘价 {_fmt(v['close'])}（{v['close_points']} 个{v['freq'] or '?'}点）")
     sol = r["solvency"]
-    print("[7/7] 排险·偿债能力（Step 4.5）:")
+    print("[7/8] 排险·偿债能力:")
     for row in sol["periods"]:
         cr = row["cash_ratio"]
         dta = row["debt_to_asset"]
@@ -586,6 +693,44 @@ def _print(r):
         )
     if sol["red_flags"]:
         print("  排险红灯: " + "；".join(sol["red_flags"]))
+    l1 = r.get("layer1_signals") or {}
+    cd = l1.get("cash_debt") or {}
+    ad = l1.get("asset_divergence") or {}
+    ps = l1.get("profit_structure") or {}
+    cpd = l1.get("cash_profit_dividend") or {}
+    print(f"[8/8] Layer 1 自动体检（最新期 {l1.get('latest_period') or '—'}）:")
+    cy = cd.get("cash_yield") or {}
+    print(
+        f"  存贷与现金: 现金/总资产 {_fmt(cd.get('cash_to_assets'), pct=True)} · 有息负债/总资产 {_fmt(cd.get('ibd_to_assets'), pct=True)}"
+        f" · 存贷双高={'是' if cd.get('dual_high') else ('否' if cd.get('dual_high') is False else '—')}"
+        f" · 现金收益率 {_fmt(cy.get('value'), pct=True)}（{cy.get('verdict', '—')}）→ {cd.get('verdict', '—')}"
+    )
+    bloat = ad.get("bloat") or {}
+    trap = ad.get("inventory_trap") or {}
+    inv_t = ad.get("inventory_turnover") or []
+    inv_t_tail = " · ".join(f"{x['period']} {_fmt(x['value'])}" for x in inv_t[-3:]) or "—"
+    print(
+        f"  资产与存货: 存货周转(近3年) {inv_t_tail} · 商誉/权益 {_fmt((bloat.get('goodwill_to_equity') or {}).get('value'), pct=True)}"
+        f" · 其他应收/资产 {_fmt((bloat.get('other_recv_to_assets') or {}).get('value'), pct=True)}"
+        f" · 在建/资产 {_fmt((bloat.get('cip_to_assets') or {}).get('value'), pct=True)}"
+        f" · 存货陷阱={trap.get('label', '—')}（{trap.get('verdict', '—')}）"
+    )
+    dr = ps.get("deduct_ratio") or {}
+    print(
+        f"  利润结构: 核心利润占比 {_fmt(ps.get('core_share'), pct=True)} · 四分法={ps.get('quadrant', '—')}（{ps.get('verdict', '—')}）"
+        f" · 扣非占比 {_fmt(dr.get('value'), pct=True)}（{dr.get('verdict', '—')}）"
+    )
+    ocf_np_rows = cpd.get("ocf_to_net_profit") or []
+    ocf_np_tail = " · ".join(f"{x['period']} {_fmt(x['value'])}" for x in ocf_np_rows[-3:]) or "—"
+    div = cpd.get("dividend") or {}
+    print(
+        f"  净现比与分红: 净现比(近3年) {ocf_np_tail}（{cpd.get('ocf_np_verdict', '—')}）"
+        f" · 分红率 {_fmt(div.get('payout_ratio'), pct=True)} · FCF覆盖 {_fmt(div.get('fcf_coverage'))}（{div.get('verdict', '—')}）"
+    )
+    if r.get("warnings"):
+        print("异常告警:")
+        for w in r["warnings"]:
+            print(f"  ⚠ {w}")
     if r.get("zero_defaults"):
         print("按 0 计的字段清单（缺值不得按 0 计；涉及行的 verdict 已降级为不判）:")
         for f, periods in r["zero_defaults"].items():
