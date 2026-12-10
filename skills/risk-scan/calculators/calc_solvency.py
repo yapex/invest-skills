@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """risk-scan Step 4.5 排险·偿债能力分析固化计算器（纯标准库，Python 3.10 兼容）。
 
-严格按 SKILL.md Step 4.5 与 references/segments/02-solvency.md 公式与阈值计算：
+严格按 references/rules-methodology.md M5（排险·偿债能力）公式与阈值计算：
 - 短期偿债：现金比率 / 速动比率 / 流动比率
 - 长期偿债：资产负债率 / 净负债率 / 利息保障倍数
 - 现金流覆盖：经营现金流÷有息负债 / 经营现金流÷总负债 / 自由现金流 / 债务÷EBITDA（可选）

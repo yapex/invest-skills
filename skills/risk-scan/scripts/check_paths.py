@@ -20,6 +20,11 @@ ALL_DOCS = (
     "references/rules-methodology.md",
     "references/output-format.md",
     "references/pitfalls-full.md",
+    "templates/report-template.md",
+    "adapters/industry-red-flags.md",
+    "adapters/financial-subsidiary.md",
+    "adapters/strategic-decline.md",
+    "adapters/long-term-scoring.md",
 )
 
 

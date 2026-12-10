@@ -7,4 +7,4 @@
    - 集团合并 OCF 受财务公司吸收成员单位或同业存款/拆放央行款项摆动主导，两期「存放央行和同业款项净增加额」反向差额常解释绝大多数 OCF 波动；
    - 半年报（H1）或季报常见账面 OCF 大幅波动甚至净现比 `<1`（因季节性同业存放流出），**切勿直接误判为主业回款恶化**。
 3. **主业回款替代主指标**：遇到上述科目时，主业回款质量优先看**销售收现比**（`cash_from_sales ÷ operating_revenue`）与预收/票据结构，并显式标明「合并 OCF 含财务公司资金吞吐扰动」。
-4. **深度四科目还原（联动排雷）**：需剥离财务子公司还原主业纯净 OCF 时，联动 `../risk-scan/references/financial-subsidiary-cashflow.md` 与 `../risk-scan/calculators/calc_fin_sub_ocf.py` 走四科目还原。
+4. **深度四科目还原（联动排雷）**：需剥离财务子公司还原主业纯净 OCF 时，联动 `../risk-scan/adapters/financial-subsidiary.md` 与 `../risk-scan/calculators/calc_fin_sub_ocf.py` 走四科目还原。

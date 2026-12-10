@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """含财务子公司集团的经营现金流还原计算器（纯标准库，Python 3.10 兼容）。
 
-固化 references/financial-subsidiary-cashflow.md 四科目带符号还原公式（流入侧减、流出侧加）：
+固化 adapters/financial-subsidiary.md 四科目带符号还原公式（流入侧减、流出侧加）：
     OCF_adj = OCF
               - customer_deposits_net        # 客户存款和同业存放款项净增加额（流入侧）
               + customer_loans_net           # 客户贷款及垫款净增加额（流出侧）

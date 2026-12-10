@@ -1,22 +1,16 @@
-# risk-scan 坑点全集（Pitfalls 0–19）
+# risk-scan 跨市场与会计口径坑点清单
 
-0. **执行纪律**：内联 Python 分叉见 `references/local-orchestration.md` §二（长脚本先落盘）；缺数回 `issues` 与 `data-requirements.md` 向生产者补，禁自创接口；并列任务拆 checklist 逐项打勾；`income`/`cashflow` 为累计口径。
-1. **大面积缺数**：`issues` 集中点名同一字段/期次 → 暂停等生产者补包，不硬编。
-2. **港股词表与关键字**：財務費用→`finance_expense`、利息费用行→`interest_expense`、遞延收入→`deferred_revenue`（A 股预收→`adv_receipts`、合同负债→`contract_liab`）；港股检索须用繁体关键词。
-3. **港股 OCF 含投资股息**：获现率 >1.5 须扣减复算或标「港股口径不可与 A/美股横比」。
-4. **美股口径**：无税金及附加置 0；SG&A 合并不可拆；LIFO 存货与含息经营 CF 跨境对比须注明或还原。
-5. **核心利润口径**：扣利息费用正值，禁扣财务费用整体（净现金公司财务费用为负会虚高核心利润）。
-6. **单位与缺失**：统一亿元；缺字段写 `null`/省略，禁填 0。
-7. **跨期与 R011**：连续 N 期=严格时间相邻；R011 年化利息/现金两级阈值 ≥0.3% PASS / 0.15–0.3% WARN / <0.15% FAIL（连 2 期升极高舞弊风险）。
-8. **母子边界**：港股仅做资产负债层穿透；美股 SKIP 并标「无母公司单体披露」。
-9. **口径一致**：同一公司多期同口径，混口径序列整段不用。
-10. **排雷≠荐股**：不给估值；「无法排除嫌疑」≠「确认造假」。
-11. **轻资产/平台裁剪**：存货/应收/在建工程规则天然通过，重点切向净现比（R013）、FCF（R042）、IFRS/经调整背离（R016）、现金流肖像与投资重估，开头声明「企业类型：轻资产平台 → 已裁剪规则」。
-12. **C6 蛮牛预警防误报**：经营 CF 强劲下的负 FCF 属主动投入，仅当经营 CF 同步恶化且净现金转负才判红，否则降 WARN 并注明。
-13. **港股年报 TXT 缺现金流表**：降级链 ①五年财务概要 → ②MD&A 现金叙述 → ③数据包 L2 序列交叉核对并标口径；审计意见文本可正常检索。
-14. **港股 L2 HKD 折算污染**：结构化源常按期末汇率折 HKD，与原币 CNY 差 ~10% 且扭曲比率；须核重叠年，不符全改年报原币重算，禁两币种混算。
-15. **财务子公司集团 OCF 还原**：出现吸收存款/拆出资金/买入返售/发放贷款 → 先按 `references/financial-subsidiary-cashflow.md` 四科目还原主业 OCF 再判 R013/R062 并重算归因（防把低点错推金融）；销售收现比作兜底，H1 常态低于 1.13 勿单季判 WARN。
-16. **固化计算器优先**：数值全过 `calculators/run_bundle.py`，可交叉验证 `../earnings-teardown/scripts/calc_verify.py`，禁临时 inline 脚本。
-17. **R065+ 归属结构取数**：少数损益（A 股所有权归属段/港股非控制性權益两处/L2/美股 "not material" PASS）、少数权益（缺则 `total_equity − parent_equity`）；结合占比差 + 损益符号 + MI 跳变三者判定（并购期跳变须归因）。
-18. **港股贸易应收/应付**：禁拿汇总口径冒充贸易应收应付，须取原文「應收賬款/應付賬款」单行数；其他应收未单列写「无法判断」。
-19. **A 股四口径坑**：①`total_assets` 取「资产总计」；②`cash_and_equivalents` 取「货币资金」；③毛利/费用/收现比分母用 `operating_revenue`（非含金融利息的 `total_revenue`）；④季报无母公司单体表，R064 用最近年报并在数据缺失栏说明。
+> 本清单只保留实操高发、易导致计算或判断失真的跨市场与会计口径坑点（通用规则见 `references/rules-methodology.md`，缺口总则见 `data-requirements.md`，本机执行分叉见 `references/local-orchestration.md`）。
+
+1. **A 股四口径铁律**：① `total_assets` 取「资产总计」；② `cash_and_equivalents` 取「货币资金」；③ 毛利/费用/收现比分母严格用 `operating_revenue`（非含财务公司利息的 `total_revenue`）；④ 季报无母公司单体表，L2-5 用最近年报并在数据缺失栏说明。
+2. **核心利润利息口径**：只扣利润表「利息费用」正值，严禁扣「财务费用」整体——净现金型公司财务费用为负，整扣会虚高核心利润；若数据源将成本/费用按负号列示，核对 `run_bundle.py` 输出的 `warnings` 告警。
+3. **港股词表与繁体检索**：財務費用 → `finance_expense`、利息费用行 → `interest_expense`、遞延收入 → `deferred_revenue`（A 股合同负债 → `contract_liab`、预收 → `adv_receipts`）；港股原件检索必须用繁体关键词。
+4. **港股原币防 HKD 折算污染**：中资港股结构化源常按期末汇率折算 HKD，与原币 CNY 差 ~10% 且扭曲比率；须核重叠年，全包统一用年报原币重算，禁两币种混算。
+5. **港股 OCF 含投资股息与 TXT 缺现金流表**：HKFRS 下 OCF 可能含已收股息/利息，获现率 >1.5 时须核查并注明不可与 A/美股直接横比；若港股年报 TXT 缺现金流表，按「五年财务概要 → MD&A 现金叙述 → L2 序列交叉核对」降级并标注。
+6. **港股贸易应收/应付单行口径**：禁拿汇总口径冒充贸易应收应付，须取原文「應收賬款/應付賬款」单行数；其他应收未单列写「无法判断」；港股无中国商业汇票（應付票據常属债券/有息负债）且常将研发并入一般及行政开支、无 CAS 其他收益单列行（`market_specs.py` 已内置豁免）。
+7. **美股口径差异**：US GAAP 无 `tax_surcharge`、利息费用不在核心经营利润桥中、SG&A 合并不可强拆、无 CAS `other_income` 单列行、无母公司单体披露（L2-5 标不适用）；LIFO 存货与含息 OCF 跨境对比须注明；非 12 月财年必须声明 `meta.fiscal_year_end`。
+8. **财务子公司集团 OCF 还原**：合并表出现吸收存款/拆出资金/买入返售/发放贷款 → 必须先按 `adapters/financial-subsidiary.md` 与 `calculators/calc_fin_sub_ocf.py` 四科目还原主业 OCF，再判净现比、获现率与偿债覆盖，并重算归因（防把真实回款变慢错推给金融板块）。
+9. **轻资产/平台与蛮牛型防误报**：平台型公司先加载 `adapters/industry-red-flags.md` 声明裁剪制造业规则；OCF 强劲且净现金充裕的「蛮牛型（+-+）」属主动扩产，不判 C6 高危，降级关注并跟踪转固回报。
+10. **归属结构取数细节**：少数损益（A 股所有权归属段 / 港股非控制性權益 / 美股 "not material" 标通过）、少数权益（缺则 `total_equity − parent_equity` 标推算）；并购/处置期 MI 跳变 >50% 须查附注归因，勿机械判藏亏。
+11. **速动比率双口径一致**：`calculators/calc_solvency.py` 与 `run_bundle.py` 优先采用标准速动 `(current_assets − inventory) / current_liabilities`，仅当缺 `inventory` 或 `current_assets` 时回落保守速动 `(cash + accounts_receivable) / current_liabilities`；手算台账须保持同口径。
+12. **固化计算器优先与零假零**：所有指标走 `calculators/run_bundle.py`，可交叉对照 `../earnings-teardown/scripts/calc_verify.py`；`0.0` 须有附注或恒等式支撑，`null` 严禁填 0；净现金/市值/权益量级差 10 倍必复核单位。
