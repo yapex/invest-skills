@@ -1,5 +1,6 @@
 # earnings-teardown 更新日志
 
+- **v2.0.3** (2026-12-11)：**引用定位文末集中（正文零裸定位）**——`scripts/report_assertions.py` `check_q2()` 新增正文扫描拦截（在文末「资料链接与自算留痕」与「免责声明」节之外的正文若出现 `L10+` / `第N行`、原始文件 `*.txt/*.htm/*.html/*.pdf` 或 `[call ...]` 即判 `Q2 FAIL` 并提示移至文末）；同步更新 `SKILL.md`、`references/report-narrative.md`、`references/rules-methodology.md` 与 `templates/report-template.md`（第六节拆分 `6.1 数据引用与原文定位` 与 `6.2 资料清单与自算留痕`）。
 - **v2.0.2** (2026-12-10)：移除固定 Markdown→HTML 转换脚本 `tools/build_report_html.py` 绑定，更新 `references/local-orchestration.md` 与 `references/report-narrative.md`——Markdown 仍为分析、验收与归档真源，如需交付 HTML 由 Agent 根据自身审美自由生成。
 - **v2.0.1** (2026-12-10)：**实质门反绕过加固与港股/美元/负符号口径完善**：
   ① **门禁反绕过（`scripts/report_assertions.py`）**：`Q2` 收紧行号正则至两位数及以上（`L10+`/`第[1-9]\d*行`），防止 `L0/L1/L1.5/L2/L3` 证据层级标签顶包原文行号；`Q1` 自动豁免半年报/中报（如港股 H1）单季门槛，并将正文单季认定收紧为 `±16` 字符窗口 + 最近尺度优先（拦「本季……全年营收」与表头冲突绕过）；`H7` 量化阈值剔除 `个/家/季/月` 且仅核查作废条件列（时点核查排除首列判断）；`H3` 剔除 `笔/家/个` 等非金融计数单位；`F3` local 模式改用 `.py` 文件名正则并拦截否定句式；`Q3` 过滤空表/全破折号占位行；`H1` 忽略围栏代码块内的 `##` 行；删除未用常量 `FALSIFY_FALLBACK_RE`。

@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.0.3**（2026-12-11）：**引用定位文末集中（正文零裸定位）**——`scripts/report_assertions.py` `check_q2()` 新增正文拦截（在「关键证据索引表」「数据口径」「免责」之外的正文出现 `L10+`/`第N行` 或 `*.txt/*.htm/*.html/*.pdf` 即判 `Q2 FAIL` 并提示移至文末）；同步更新 `SKILL.md`、`references/output-format.md`、`templates/report-template.md` 与 `examples/cloud-report-sample.md`。
 - **v2.0.2**（2026-12-10）：移除固定 `tools/build_report_html.py` 转换绑定（归档 HTML 模板已于 v2.0.0 移除），更新 `references/local-orchestration.md`、`references/output-format.md` 与 `references/archive/README.md`——Markdown 仍为归档与门禁验收真源，如需交付 HTML 由 Agent 根据自身审美自由生成。
 - **v2.0.1**（2026-12-10）：**对抗审核加固（P1 计算/边界与 S2/Q1–Q2/V1/F1 反绕过修复）**：
   ① **Layer 1 算法与口径加固（`calculators/calc_layer1_signals.py` + `run_bundle.py`）**：`profit_structure_check()` 调整为「洗出来的（减值>20%）/ 投出来的 / 补出来的」先于「干出来的」，防止大洗澡压低利润总额后 `core_share>100%` 误判优秀，且 `run_bundle.py` 拒绝把 `verdict=="不判"`（被按 0 计污染）的核心利润喂入四分法；`cash_debt_check()` 增加 `annualize_factor`（`run_bundle.py` 按 Q1×4 / H1×2 / Q3×4/3 自动年化并在终端标 `(年化)`），缺总资产/有息负债但现金收益率通过时标「通过但有保留」；`asset_divergence_check()` 与 `low_ocf_np_streak` 强制校验严格相邻年度（年差==1）与同年对齐；`cash_profit_and_dividend_check()` 缺净利不再强判透支分红不合格，终端明确标注分红所属期次。

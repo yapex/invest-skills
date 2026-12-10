@@ -124,11 +124,7 @@ def make_report(
     if single_quarter:
         sec1 += ["单季营业收入 33.00 亿（环比 +1.5%），单季毛利率 36.36%。"]
     if primary_source:
-        sec1 += ["见 2026 年三季报合并利润表及附注（L120）。"]
-    if company:
-        sec1 += [f"来源目录：transcripts/{company}/2026Q3_transcript.md"]
-    if calls:
-        sec1 += ["正文引用：" + " ".join(calls)]
+        sec1 += ["据 2026 年三季报合并利润表及附注，主营收入保持稳健。"]
     if forbidden:
         sec1 += [forbidden]
     sec1 += [""]
@@ -169,11 +165,17 @@ def make_report(
             lines += [f"### 勘查记录·{name}", "- 记录", ""]
 
     lines += ["## 六、资料链接与自算留痕", ""]
+    if primary_source:
+        lines += ["- 一手定位：2026 年三季报合并利润表及附注（L120）。"]
+    if company:
+        lines += [f"- 转写目录：transcripts/{company}/2026Q3_transcript.md"]
+    if calls:
+        lines += ["- 电话会定位：" + " ".join(calls)]
     if sec6_py:
         lines += ["- 自算：python3 scripts/calc_verify.py bundle.json --period 2026Q3"]
     if sec6_ledger:
         lines += ["- 手算台账：`references/rules-numeric.md` §2/§3/§4/§7（毛利率 = (100.00 - 62.00) / 100.00 = 38.00%）"]
-    if sec6_py or sec6_ledger:
+    if primary_source or company or calls or sec6_py or sec6_ledger:
         lines += [""]
     return "\n".join(lines)
 
@@ -316,8 +318,8 @@ def test_q2_primary_source_anchors(tmp_path):
     r_bad = run_check(no_src, tmp_path)
     assert status(r_bad, "Q2") == "FAIL"
 
-    # 行号锚点 PASS
-    r_line = run_check(no_src.replace("营业成本 62.00 亿。", "营业成本 62.00 亿（L412）。"), tmp_path)
+    # 行号锚点（置文末第六节）PASS
+    r_line = run_check(no_src + "\n- 一手定位：合并利润表（L412）。\n", tmp_path)
     assert status(r_line, "Q2") == "PASS"
 
     # 财报载体 + 章节附注锚点 PASS
@@ -3533,8 +3535,8 @@ def test_q2_v2_0_1_rejects_tier_tags_l0_to_l3(tmp_path):
     res_bad = run_check(spoof, tmp_path)
     assert status(res_bad, "Q2") == "FAIL", desc(res_bad, "Q2")
 
-    # 真正的两位数及以上行号 L120 / 第 42 行仍 PASS
-    res_line = run_check(no_src.replace("营业成本 62.00 亿。", "营业成本 62.00 亿（第 42 行）。"), tmp_path)
+    # 真正的两位数及以上行号（置文末第六节）L120 / 第 42 行仍 PASS
+    res_line = run_check(no_src + "\n- 一手定位：利润表（第 42 行）。\n", tmp_path)
     assert status(res_line, "Q2") == "PASS"
 
 
@@ -3713,6 +3715,60 @@ def test_calc_verify_v2_0_1_docstring_lists_quality_functions():
     head = src[:2500]
     for fn in ("calc_margin_bridge", "calc_attribution_check", "calc_capex_asset_check"):
         assert fn in head, f"calc_verify.py 顶部 docstring 漏列 {fn}"
+
+
+# ================================================================ v2.0.3 引用定位后置文末（正文零裸定位）
+
+def test_q2_v2_0_3_passes_when_all_locators_in_sources_section(tmp_path):
+    """正文只写自然语言与轻量注脚 [1]，所有裸定位（文件名/L行号/[call ...]）放第六节 → Q2 与 H8 均 PASS。"""
+    write_transcript(tmp_path / "transcripts", "2026Q3_transcript.md")
+    base = make_report(primary_source=False, company=None, calls=())
+    clean = (
+        base.replace("营业成本 62.00 亿。", "营业成本 62.00 亿[1]。")
+        + "\n### 6.1 数据引用与原文定位\n\n"
+        + "- [1] `09961_2026_Q3公告.txt L409`；业绩会印证 `[call 2026Q3 00:12]`\n"
+    )
+    res = run_check(clean, tmp_path)
+    assert status(res, "Q2") == "PASS", desc(res, "Q2")
+    assert status(res, "H8") == "PASS", desc(res, "H8")
+
+
+def test_q2_v2_0_3_fails_when_inline_locator_in_body(tmp_path):
+    """正文（结论/一/二/五节）出现 L10+、第N行、*.txt/*.htm 或 [call ...] → Q2 FAIL 且提示移至文末。"""
+    write_transcript(tmp_path / "transcripts", "2026Q3_transcript.md")
+    clean_base = (
+        make_report(primary_source=False, company=None, calls=(), quality_dims=3)
+        .replace("营业成本 62.00 亿。", "营业成本 62.00 亿[1]。")
+        + "\n### 6.1 数据引用与原文定位\n\n- [1] `09961_2026_Q3公告.txt L409`\n"
+    )
+    bad_samples = (
+        ("结论", clean_base.replace("占比 30%。", "占比 30%（L409）。", 1)),
+        ("一节行号", clean_base.replace("营业成本 62.00 亿[1]。", "营业成本 62.00 亿（第 42 行）。")),
+        ("一节文件名", clean_base.replace("营业成本 62.00 亿[1]。", "营业成本 62.00 亿（`09961_2026Q3.txt`）。")),
+        ("二节htm", clean_base.replace("核心利润 21.50 亿", "核心利润 21.50 亿（`d150743.htm`）")),
+        ("二节call", clean_base.replace("经营现金流 12.00 亿", "经营现金流 12.00 亿（[call 2026Q3 00:12]）")),
+        ("五节行号", clean_base.replace("已检索公开公告与电话会渠道；2026 年报复核", "见 `2026_H1.txt L99`；2026 年报复核")),
+    )
+    for tag, md in bad_samples:
+        assert md != clean_base, f"{tag} fixture 未发生替换"
+        res = run_check(md, tmp_path)
+        assert status(res, "Q2") == "FAIL", f"{tag} 应 FAIL：{res}"
+        assert "移至文末" in desc(res, "Q2"), f"{tag} 提示缺「移至文末」：{desc(res, 'Q2')}"
+
+
+def test_q2_v2_0_3_allows_natural_prose_and_footnote_nums_in_body(tmp_path):
+    """防误杀：正文自然语言载体、rules-numeric.md、L1/L3-核分级标签与轻量 [1] 注脚正常 PASS。"""
+    base = make_report(primary_source=False, company=None, calls=())
+    md = (
+        base.replace(
+            "营业成本 62.00 亿。",
+            "据 2026 年三季报利润表[1]，见 `rules-numeric.md` §4，来源【L1】【L3-核】。",
+        )
+        + "\n### 6.1 数据引用与原文定位\n\n- [1] `09961_2026_Q3公告.txt L409`\n"
+    )
+    res = run_check(md, tmp_path)
+    assert status(res, "Q2") == "PASS", desc(res, "Q2")
+
 
 
 

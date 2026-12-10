@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.0.2
+version: 3.0.3
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -76,5 +76,5 @@ description: >
 ## 五、输出铁律与坑点索引
 
 1. **语序与素净排版**：正文按 **Business > People > Price**（价格占正文 ≤10%，推导细节入附录）；十年序列**最新年在左**；仅 `**判断：**` 加粗、节间不画 `---`；非人民币一律写 `USD/HKD/JPY`；完整规范见 `references/report-narrative.md`。
-2. **信源与图表**：🟢 L1 原文（`line` 行号 / `section` 段落）｜🟡 L2 结构化/电话会｜🔴 L3 禁判财务；5 张固定图 `chart_roe.png` / `chart_gm.png` / `chart_cash.png` / `chart_capex.png` / `chart_pe.png`。
+2. **信源与图表**：🟢 L1 原文（`line` 行号 / `section` 段落）｜🟡 L2 结构化/电话会｜🔴 L3 禁判财务，正文保持叙事流畅，全部文件名与行号定位集中放文末附录；5 张固定图 `chart_roe.png` / `chart_gm.png` / `chart_cash.png` / `chart_capex.png` / `chart_pe.png`。
 3. **文末证伪表与防踩**：文末固定列 `条款 \| 监控指标 \| 数字阈值 \| 验证时点 \| 触发动作`（至少 `H1–H3`）；完整 11–41 坑点索引见 `references/pitfalls-full.md`。

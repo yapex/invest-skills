@@ -92,8 +92,10 @@ QUALITY_DIM_RES = (
 )
 DISCLAIMER_HEADING_RE = re.compile(r"^##\s+.*免责声明")
 
-# ---- Q2：一手溯源实质门（L10+ 行号防误认 L0/L1/L1.5/L2/L3 证据层级标签）----
+# ---- Q2：一手溯源实质门（L10+ 行号防误认 L0/L1/L1.5/L2/L3 证据层级标签；正文零裸定位）----
 LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
+BODY_RAW_FILE_RE = re.compile(r"[A-Za-z0-9_\-\u4e00-\u9fff]+\.(?:txt|htm|html|pdf)\b", re.IGNORECASE)
+FENCE_RE = re.compile(r"^(```+|~~~+)")
 FILING_CARRIER_RE = re.compile(r"(?<![下明来])(?:年报|中报|半年报|季报|三季报|一季报|业绩公告|10-Q|10-K|20-F|公告)")
 FILING_SECTION_RE = re.compile(
     r"利润表|资产负债表|现金流量表|附注|分部|MD&A|经营数据|销售情况|主要会计数据|业绩摘要|管理层讨论|报表|章节|收益表|現金流量表|資產負債表"
@@ -647,8 +649,54 @@ def check_q1(lines, add, md_path=None):
         add("PASS", "Q1", f"双尺度（单季 + 累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
 
 
+def _iter_non_fenced(lines):
+    """遍历不在 ``` / ~~~ 围栏代码块内的 (0-based 索引, 原行)。"""
+    fence = None
+    for i, raw in enumerate(lines):
+        m = FENCE_RE.match(raw.lstrip())
+        if m:
+            marker = m.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is None:
+            yield i, raw
+
+
 def check_q2(lines, add):
-    """Q2：一手溯源实质门（正文与资料节至少命中 1 处财报行号 / 财报章节附注 / 电话会 [call ...] 锚点）。"""
+    """Q2：一手溯源实质门（正文禁穿插裸行号/原始文件名/[call ...]；全部定位统一放文末资料节且 ≥1 处实证）。"""
+    tail_excluded = set()
+    _, src_i, src_j = _sources_section(lines)
+    if src_i != -1:
+        tail_excluded.update(range(src_i, src_j))
+    for i, line in enumerate(lines):
+        if DISCLAIMER_HEADING_RE.match(line):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            tail_excluded.update(range(i, j))
+
+    inline_hits = []
+    for idx, line in _iter_non_fenced(lines):
+        if idx in tail_excluded:
+            continue
+        for pat in (LINE_ANCHOR_RE, BODY_RAW_FILE_RE, CALL_RE):
+            m = pat.search(line)
+            if m:
+                inline_hits.append((idx + 1, m.group(0)))
+                break
+    if inline_hits:
+        ln, tok = inline_hits[0]
+        add(
+            "FAIL",
+            "Q2",
+            f"正文检出 {len(inline_hits)} 处裸引用定位（首处第 {ln} 行命中「{tok}」），"
+            "请将数据引用定位全部移至文末「资料链接与自算留痕」节",
+        )
+        return
+
     excluded = set()
     for i, line in enumerate(lines):
         if re.match(r"^##\s+.*(?:判断与证伪|证伪条件|接下来要盯|沉默登记|没答完)", line):
@@ -658,7 +706,7 @@ def check_q2(lines, add):
             excluded.update(range(i, j))
 
     hits = 0
-    for idx, line in enumerate(lines):
+    for idx, line in _iter_non_fenced(lines):
         if idx in excluded or "最大的未答之问" in line:
             continue
         if LINE_ANCHOR_RE.search(line):
@@ -668,9 +716,9 @@ def check_q2(lines, add):
         elif CALL_RE.search(line):
             hits += 1
     if hits:
-        add("PASS", "Q2", f"一手原文/电话会出处锚点齐备（检出 {hits} 处）")
+        add("PASS", "Q2", f"一手原文/电话会出处锚点齐备且定位全部后置文末（检出 {hits} 处）")
     else:
-        add("FAIL", "Q2", "缺少一手溯源锚点（须附财报原文 L行号/第X行、具体报表章节/附注名，或 [call ...] 引用）")
+        add("FAIL", "Q2", "缺少一手溯源锚点（须在文末资料定位节附财报原文 L行号/第X行、[call ...] 定位，或在正文自然引用具体报表章节/附注名）")
 
 
 def _extract_silence_blocks(lines):

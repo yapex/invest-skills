@@ -102,8 +102,9 @@ Q1_AUDIT_RE = re.compile(r"审计意见|标准无保留|保留意见|否定意�
 Q1_ANNOUNCE_RE = re.compile(r"公告标题|公告全表|全量扫描|全量公告|年度公告|报告期公告|缺公告|未取得公告")
 Q1_SKIP_DENIAL_RE = re.compile(r"(?:未|暂未|跳过|不做|未做|未曾|尚未)\s*(?:核查|检查|扫描|查阅|做|对)?[^。；\n]{0,16}(?:审计意见|公告)")
 
-# Q2：一手财报/公告出处溯源实质门（L10+ 防误认 L0/L1/L1.5/L2/L3；剔除「报表/章节」泛词）
+# Q2：一手财报/公告出处溯源实质门（L10+ 防误认 L0/L1/L1.5/L2/L3；剔除「报表/章节」泛词；正文零裸定位）
 Q2_LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
+Q2_RAW_FILE_RE = re.compile(r"[A-Za-z0-9_\-\u4e00-\u9fff]+\.(?:txt|htm|html|pdf)\b", re.IGNORECASE)
 Q2_CARRIER_RE = re.compile(r"(?<![下明来])(?:年报|中报|半年报|季报|三季报|一季报|业绩公告|年度公告|报告期公告|10-K|10-Q|20-F|8-K)")
 Q2_SECTION_RE = re.compile(
     r"利润表|资产负债表|现金流量表|权益变动表|附注|审计报告|公司治理|股本变动|独立董事述职|公告全表"
@@ -556,15 +557,37 @@ def check_q1(lines: list, add) -> None:
 
 
 def check_q2(lines: list, add) -> None:
-    """Q2：一手财报/公告溯源实质门（正文须命中 ≥2 处 L10+ 或具体章节，且关键证据索引表须有实证行）。"""
+    """Q2：一手财报/公告溯源实质门（正文禁穿插裸行号/原始文件名；全部定位集中放文末关键证据索引表且 ≥2 处）。"""
     sections = list(_iter_h2_sections(lines))
+    end_sections = set()
     excluded = set()
     ev_sections = []
     for title, start, end in sections:
+        if re.search(r"证据索引|证据对照表|数据口径|免责", title):
+            end_sections.update(range(start, end))
         if "证伪" in title or "数据口径" in title or "免责" in title:
             excluded.update(range(start, end))
         if re.search(r"证据索引|证据对照表", title):
             ev_sections.append((title, start, end))
+
+    inline_hits = []
+    for i, line in _iter_non_fenced(lines):
+        if i in end_sections:
+            continue
+        for pat in (Q2_LINE_ANCHOR_RE, Q2_RAW_FILE_RE):
+            m = pat.search(line)
+            if m:
+                inline_hits.append((i + 1, m.group(0)))
+                break
+    if inline_hits:
+        ln, tok = inline_hits[0]
+        add(
+            "FAIL",
+            "Q2",
+            f"正文检出 {len(inline_hits)} 处裸引用定位（首处第 {ln} 行命中「{tok}」），"
+            "请将数据引用定位全部移至文末「关键证据索引表」",
+        )
+        return
 
     if ev_sections:
         ev_has_anchor = False
@@ -592,7 +615,7 @@ def check_q2(lines: list, add) -> None:
             hits += 1
 
     if hits >= 2:
-        add("PASS", "Q2", f"一手财报/公告出处锚点齐备（检出 {hits} 处）")
+        add("PASS", "Q2", f"一手财报/公告出处锚点齐备且裸定位全部后置文末（检出 {hits} 处）")
     else:
         add("FAIL", "Q2", f"一手溯源锚点不足（仅 {hits} 处，须 ≥2 处 L10+/第X行 或 财报载体+具体报表章节/公告全表）")
 

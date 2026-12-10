@@ -346,3 +346,22 @@ def test_t3_rejects_non_quantitative_narrative_years_without_financial_numbers()
     )
     res = _by_code(R3.check(prose_bypass, mode="cloud"))
     assert res["T3"][0] == "FAIL", res["T3"]
+
+
+def test_s4_v3_0_3_forbids_inline_raw_locators_in_body_and_allows_in_appendix():
+    """v3.0.3：3R 正文（## 附录之前）出现 L10+、第N行、*.txt/*.htm/*.pdf 或 [call ...] → S4 FAIL；放附录 → PASS。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    in_appendix = text + "\n- [1] 一手定位：`2025_an.txt L412`、`[call 2026Q3 00:12]`。\n"
+    assert _by_code(R3.check(in_appendix, mode="cloud"))["S4"][0] == "PASS"
+
+    for tag, bad in (
+        ("L行号", text.replace("【L1】；", "【L1】（L412）；", 1)),
+        ("中文行号", text.replace("【L1】；", "【L1】（第 42 行）；", 1)),
+        ("txt文件名", text.replace("【L1】；", "（见 `2025_an.txt`）；", 1)),
+        ("call标记", text.replace("【L1】；", "（[call 2026Q3 00:12]）；", 1)),
+    ):
+        assert bad != text, f"{tag} 替换失败"
+        res = _by_code(R3.check(bad, mode="cloud"))
+        assert res["S4"][0] == "FAIL", f"{tag} 应判 S4 FAIL：{res['S4']}"
+        assert "附录" in res["S4"][1]
+

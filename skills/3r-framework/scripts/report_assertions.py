@@ -64,8 +64,12 @@ S1_FORBIDDEN_RE = re.compile(
     r"|(?:投资评级|综合评级|评级|结论)\s*[:：]\s*(?:买入|卖出|持有|增持|减持|推荐|BUY|SELL|HOLD)"
 )
 
-# ---- S4：元话语标签 ----
+# ---- S4：元话语标签与正文零裸定位 ----
 S4_META_RE = re.compile(r"结论先行|先说结论|值得强调的是")
+S4_LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
+S4_RAW_FILE_RE = re.compile(r"[A-Za-z0-9_\-\u4e00-\u9fff]+\.(?:txt|htm|html|pdf)\b", re.IGNORECASE)
+S4_CALL_RE = re.compile(r"\[call\s+([^\]]+)\]")
+FENCE_RE = re.compile(r"^(```+|~~~+)")
 
 # ---- S5：传统研报黑名单章节 ----
 S5_BLACKLIST_RE = re.compile(r"公司概况|核心竞争力")
@@ -278,8 +282,24 @@ def check_s3(lines, add):
         add("PASS", "S3", "三段骨架（Right Business / Right People / Right Price）齐备")
 
 
+def _iter_non_fenced(lines):
+    """遍历不在 ``` / ~~~ 围栏代码块内的 (0-based 索引, 原行)。"""
+    fence = None
+    for i, raw in enumerate(lines):
+        m = FENCE_RE.match(raw.lstrip())
+        if m:
+            marker = m.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is None:
+            yield i, raw
+
+
 def check_s4(lines, add):
-    """S4：禁元话语标签（结论先行 / 先说结论 / 值得强调的是）。"""
+    """S4：禁元话语标签（结论先行 / 先说结论 / 值得强调的是）及正文裸引用定位（须放文末附录）。"""
     hits = []
     for idx, line in enumerate(lines, start=1):
         m = S4_META_RE.search(line)
@@ -288,8 +308,29 @@ def check_s4(lines, add):
     if hits:
         ln, tok, txt = hits[0]
         add("FAIL", "S4", f"检出元话语标签 {len(hits)} 处，首处第 {ln} 行命中「{tok}」：{txt[:60]}")
-    else:
-        add("PASS", "S4", "元话语标签全文零命中")
+        return
+
+    si, sj = _find_section(lines, V1_TITLE_RE)
+    appendix_range = set(range(si, sj)) if si != -1 else set()
+    inline_hits = []
+    for idx, line in _iter_non_fenced(lines):
+        if idx in appendix_range:
+            continue
+        for pat in (S4_LINE_ANCHOR_RE, S4_RAW_FILE_RE, S4_CALL_RE):
+            m = pat.search(line)
+            if m:
+                inline_hits.append((idx + 1, m.group(0)))
+                break
+    if inline_hits:
+        ln, tok = inline_hits[0]
+        add(
+            "FAIL",
+            "S4",
+            f"正文检出 {len(inline_hits)} 处裸引用定位（首处第 {ln} 行命中「{tok}」），请统一移至文末「附录」",
+        )
+        return
+
+    add("PASS", "S4", "元话语标签全文零命中（正文零裸定位）")
 
 
 def check_s5(lines, add):

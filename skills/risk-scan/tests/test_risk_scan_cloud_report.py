@@ -436,3 +436,25 @@ def test_v2_0_1_f1_still_blocks_banned_jargon_in_plain_bullets():
     res = _by_code(RS.check(bad, mode="cloud"))
     assert res["F1"][0] == "FAIL", res["F1"]
 
+
+def test_q2_v2_0_3_forbids_inline_line_or_filename_in_body_and_accepts_evidence_index():
+    """v2.0.3：正文（五·关键证据索引表与数据口径之前）出现 L10+/第N行/*.txt/*.htm/*.pdf → Q2 FAIL；全放证据索引表 → Q2 PASS。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    clean = (
+        text.replace("（L0-1｜2025年报审计报告节 L42）", "（L0-1）")
+        .replace("（M3｜2025年报存货附注 L318）", "（M3）")
+    )
+    assert _by_code(RS.check(clean, mode="cloud"))["Q2"][0] == "PASS"
+
+    for tag, bad in (
+        ("L行号", clean.replace("属十年常态。", "属十年常态（L412）。", 1)),
+        ("中文行号", clean.replace("属十年常态。", "属十年常态（第 42 行）。", 1)),
+        ("txt文件名", clean.replace("属十年常态。", "见 `2025_an.txt`。", 1)),
+        ("htm文件名", clean.replace("属十年常态。", "见 `d150743.htm`。", 1)),
+    ):
+        assert bad != clean, f"{tag} 替换失败"
+        res = _by_code(RS.check(bad, mode="cloud"))
+        assert res["Q2"][0] == "FAIL", f"{tag} 应判 Q2 FAIL：{res['Q2']}"
+        assert "关键证据索引表" in res["Q2"][1]
+
+
