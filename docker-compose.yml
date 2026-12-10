@@ -20,4 +20,3 @@ services:
       - ${INVEST_DATA_DIR:-./data}:/data
       - ${INVEST_WORK_DIR:-./work}:/app/work
       - ./skills:/app/skills:ro
-      - ./tools:/app/tools:ro

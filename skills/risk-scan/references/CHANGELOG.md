@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.0.2**（2026-12-10）：移除固定 `tools/build_report_html.py` 转换绑定（归档 HTML 模板已于 v2.0.0 移除），更新 `references/local-orchestration.md`、`references/output-format.md` 与 `references/archive/README.md`——Markdown 仍为归档与门禁验收真源，如需交付 HTML 由 Agent 根据自身审美自由生成。
 - **v2.0.1**（2026-12-10）：**对抗审核加固（P1 计算/边界与 S2/Q1–Q2/V1/F1 反绕过修复）**：
   ① **Layer 1 算法与口径加固（`calculators/calc_layer1_signals.py` + `run_bundle.py`）**：`profit_structure_check()` 调整为「洗出来的（减值>20%）/ 投出来的 / 补出来的」先于「干出来的」，防止大洗澡压低利润总额后 `core_share>100%` 误判优秀，且 `run_bundle.py` 拒绝把 `verdict=="不判"`（被按 0 计污染）的核心利润喂入四分法；`cash_debt_check()` 增加 `annualize_factor`（`run_bundle.py` 按 Q1×4 / H1×2 / Q3×4/3 自动年化并在终端标 `(年化)`），缺总资产/有息负债但现金收益率通过时标「通过但有保留」；`asset_divergence_check()` 与 `low_ocf_np_streak` 强制校验严格相邻年度（年差==1）与同年对齐；`cash_profit_and_dividend_check()` 缺净利不再强判透支分红不合格，终端明确标注分红所属期次。
   ② **门禁反绕过（`scripts/report_assertions.py`）**：`V1` 剥离规则编号区间（`L0-1` 等）并将算式限定纯算术字符集、取消否定 `.py` 正则 16 字上限；`S2` 剔除无比较方向现状数值并要求 `>=min(N,2)` 行含明确验证时点；`Q1` 拦截空硬伤节与「暂未做公告扫描」跳过句；`Q2` 从章节正则剔除「报表/章节」及易在正文出现的会计科目词、并要求「关键证据索引表」至少含一行一手锚点；`F1` 全量核验普通非 emoji bullet 的内部禁词；同步对齐 `data-requirements.md` 港美 `other_income` 豁免说明。

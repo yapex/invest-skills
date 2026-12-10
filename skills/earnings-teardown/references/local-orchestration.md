@@ -16,14 +16,10 @@
    - 执行 `python3 scripts/lint_report.py --md <草稿.md> --mode local`（如需输出 `ACCEPT-<TICKER>.md` 与侧车 JSON，改跑 `python3 scripts/accept_report.py --md <草稿.md> --out <批次>/ACCEPT-<TICKER>.md`；两者共用 `report_assertions.py` 全部 11 项门禁含 H8 转写留档）。
    - 抽查 ≤3 个数字时至少 1 个给转抄层（按行号回读原文并重算跨币种汇率），交付前过 `../invest-shared/triage-checklist.md`。
 
-## 三、按需配图、HTML 渲染与交付渠道
+## 三、按需配图、HTML 呈现与交付渠道
 
-1. **按需配图（0 图不阻断）**：文字定稿后逐节自问「① 讲结构/趋势/桥接吗 ② 表格要算而图一眼能看清吗」，全「是」才配图（一两数说清或需精确对账则不画；不配图时**不再强制创建空 `CHARTS-*.md`**）。图题写论点（见 `../invest-shared/charting.md`），PNG 放 MD 同目录 `charts/`。
-2. **HTML 渲染交付**：草稿写 `$INVEST_TMP/scratch/`，**定稿前严禁归档或写实体页**。Markdown 为唯一真源（禁子代理直产 HTML）；需要 HTML 交付物时在 `skills/earnings-teardown/` 目录执行：
-   ```bash
-   python3 ../../tools/build_report_html.py --md <草稿.md> --out-dir <产物目录> --name {公司名}_{期间}财报拆解.html --title <标题>
-   ```
-   注意：① 输出文件名与交付名一致并清理旧产物；② 若有配图必传 `--charts <charts.json> --asset-dir <产物目录>` 并校验 `<img>` 为 base64 内嵌且 `外链=0`；③ 手工出图/渲染注意 `env -u PYTHONPATH` 防宿主环境污染。
+1. **按需配图（0 图不阻断）**：文字定稿后逐节自问「① 讲结构/趋势/桥接吗 ② 表格要算而图一眼能看清吗」，全「是」才配图（一两数说清或需精确对账则不画；不配图时**不再强制创建空 `CHARTS-*.md`**）。图题写论点（见 `../invest-shared/charting.md`），调用 `../3r-framework/templates/charts/render_charts.py` 出图，PNG 放 MD 同目录 `charts/` 并完成 vision 自查。
+2. **HTML 呈现自由化**：草稿写 `$INVEST_TMP/scratch/`，**定稿前严禁归档或写实体页**。Markdown 为分析、门禁验收（`lint_report.py` / `accept_report.py`）与归档真源；如需交付 HTML 预览或附件，不再绑定固定转换脚本或 HTML 模板，由 Agent 根据自身审美基于成稿 MD 直接生成独立单文件 HTML（临时产物与 MD 同主名 `{公司名}_{期间}财报拆解.html`，禁日期后缀与 `index.html`；含图时确保本地 PNG 已内嵌、零裂图并完成视觉自查；Hermes 原生推 HTML 附件，桌面工作区置于会话工作区后展示）。
 
 ## 四、双写归档、半剥离沉淀与长脚本纪律
 

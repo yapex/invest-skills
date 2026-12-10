@@ -15,7 +15,7 @@
 - **WorkBuddy**：允许 Bash 内联，但长脚本仍写 `$INVEST_TMP/scratch/xx.py` 留痕。
 - **calculators 执行**：统一 `python3 calculators/run_bundle.py <bundle.json> --json`；缺数回 `issues` 向生产者补，禁自创接口。
 
-## 三、存档、HTML 渲染与推送（归档唯一权威：`../invest-shared/archiving.md`）
+## 三、存档、HTML 呈现与推送（归档唯一权威：`../invest-shared/archiving.md`）
 
 1. **双写归档（禁 `cp`/`mv`）**：
    ```bash
@@ -23,11 +23,7 @@
    cd <ob-wiki 根> && uv run python scripts/wiki.py page --type entity --name <公司名> --file $INVEST_TMP/scratch/entity_update.md
    ```
    快照须含逐节全文（v2.0 精简骨架含 `## 结论` + 5 个正文节 + `## 数据口径`）；`page` 只写新增/解除雷点与风险等级变化增量；交付文末附归档路径。
-2. **HTML 渲染交付**：Markdown 为唯一真源（禁直产 HTML）；需要 HTML 交付物时在 `skills/risk-scan/` 目录执行：
-   ```bash
-   python3 ../../tools/build_report_html.py --md <草稿.md> --out-dir <产物目录> --name {公司名}_{期间}排雷报告.html --title <标题>
-   ```
-   配图见 `../invest-shared/charting.md`。
+2. **HTML 呈现自由化**：Markdown 为归档与门禁验收真源；不再绑定固定转换脚本或 HTML 模板，如需交付 HTML，由 Agent 根据自身审美基于成稿 MD 直接生成独立单文件 HTML（与 MD 同主名 `{公司名}_{期间}排雷报告.html`，含图时做好内嵌与视觉自查；Hermes 推送，桌面工作区置于会话工作区后展示）；配图见 `../invest-shared/charting.md`。
 3. **自检与 track.py**：改 skill 必跑 `python3 scripts/check_paths.py --all-docs`（MISS=0）；收尾按 `../invest-shared/archiving.md` §五入账并核销 `track.py`。
 
 ## 四、平台适配

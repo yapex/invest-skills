@@ -5,8 +5,8 @@
 | skill | 做什么 | 运行环境 | 需求单（必需 / 可选字段） | `market_series` 行情序列 |
 |---|---|---|---|---|
 | [`skills/invest-shared`](skills/invest-shared/SKILL.md) | **基础层**：标准字段字典、数据包契约与校验器（含 `market_series` 日 / 周 / 月序列段）、判断准则、估值口径。纯 Python 标准库 | 通用（Python 3.10+，轻量依赖） | —（定义契约） | 定义契约 |
-| [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解（v2.0.1）**：对已发布的季报 / 中报 / 年报做结论前置、7 节精简骨架逐项拆解（单季+累计双看、扣非底色、五恒等式硬闸+比率桥/归属/转固穿透、`adapters/` 按需插件、电话会 L1.5 原文对账与 Q1–Q3 实质门） | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
-| [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷（v2.0.1）**：统一自洽规则体系（Layer 0 硬伤+公告全量扫描 / M1–M5 五模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），8 段 `run_bundle.py` 自动体检、`adapters/` 按需插件、结论前置 6 节骨架与 Q1–Q2/S2 实质门 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
+| [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解（v2.0.2）**：对已发布的季报 / 中报 / 年报做结论前置、7 节精简骨架逐项拆解（单季+累计双看、扣非底色、五恒等式硬闸+比率桥/归属/转固穿透、`adapters/` 按需插件、电话会 L1.5 原文对账与 Q1–Q3 实质门） | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
+| [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷（v2.0.2）**：统一自洽规则体系（Layer 0 硬伤+公告全量扫描 / M1–M5 五模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），8 段 `run_bundle.py` 自动体检、`adapters/` 按需插件、结论前置 6 节骨架与 Q1–Q2/S2 实质门 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
 | [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R v3.0 穿透与估值**：M0 + B1–B6（含 `pricing_power.py` B3 提价权检验）+ P1–P2 + V1（DCF + Reverse DCF）十年序列判卷，输出买入区间 + 卖出三线 + H1–H5 证伪表；行业/场景插件在 `adapters/`（含按需触发的 G3 `scripts/g3_valuation.py`）+ **可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 22 / 33 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
 | [`skills/data-pipeline`](skills/data-pipeline/SKILL.md) | **联网数据生产者（V2 Filings-First）**：L1 财报核心（CNINFO/HKEX 全三大表解析 + SEC XBRL L1 + 港股原币归位防 HKD 污染 + L1/L2 对账告警）→ L1.5 电话会索引 → L2 行情与兜底，支持 `--symbols` 并发构建与延迟基准，按契约产出 `bundle.json` + `manifest.json`，零 `acorn` 依赖 | **联网环境**（自带 `pyproject.toml` 由 `uv` 独立管理） | —（上游生产者） | 生产 `close`（不复权增量拼接）与 `pe_ttm` |
 
@@ -19,7 +19,6 @@ invest-skills/
 ├── README.md  LICENSE(MIT)
 ├── Dockerfile  .dockerignore  docker-compose.yml  .env.example  invest-docker  docker/entrypoint.sh  ← Docker 打包脚本与编排（按需构建，不强制本机常驻镜像）
 ├── .github/workflows/         ci.yml（全量测试门禁）、docker.yml（Docker 构建冒烟与按需发布）
-├── tools/                     build_report_html.py（交付层可选工具：出图 → md2html → base64 内嵌）
 └── skills/                    五个目录默认保持兄弟关系（基础层位置可用 INVEST_SHARED_HOME 覆盖）
     ├── invest-shared/         基础层（纯标准库）
     │   ├── SKILL.md           是什么、怎么用、边界、运行环境硬约束
@@ -116,7 +115,7 @@ docker rmi invest-skills:local   # 验证或用完无需保留镜像时随时删
 |---|---|---|
 | `INVEST_IMAGE` | `invest-skills:local` | 镜像标签；配合 `INVEST_PULL=1` 可直接拉取远端镜像 |
 | `INVEST_DATA_DIR` / `INVEST_WORK_DIR` | `./data` / `./work` | 宿主机映射进容器 `/data`（原件/DB/缓存持久化）与 `/app/work` 的目录 |
-| `INVEST_MOUNT_REPO` | `1` | `1` = 只读挂载 `./skills` 与 `./tools`（默认）；`0` = 纯镜像独立运行 |
+| `INVEST_MOUNT_REPO` | `1` | `1` = 只读挂载 `./skills`（默认）；`0` = 纯镜像独立运行 |
 | `LOCAL_PROXY` | 空 | 海外站（SEC EDGAR / 美财政部）代理；国内站直连；`127.0.0.1`/`localhost` 进容器自动改写为 `host.docker.internal` |
 | `SEC_USER_AGENT` | `invest-data-pipeline research@example.com` | SEC EDGAR 合规 UA（建议替换为自己的联系邮箱） |
 | `HITHINK_FINANCE_API_KEY` / `MCP_HEXIN_IFIND_GLOBAL_STOCK_API_KEY` | 空 | 可选商业源密钥，留空自动降级免费 L1/L2 源 |
@@ -239,7 +238,7 @@ uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_
 ## 已知局限
 
 - 分部收入表、产销量、公告标题全表、电话会 transcript 这类**非标量数据不进数据包**，按各 skill `data-requirements.md`「非标量随包材料」另附，校验器不管它们。
-- 作者本机工作流的适配第三方不需要：`invest-shared/` 里 `paths.py`、`platform.toml`、`archiving.md`、`charting.md`、`triage-*.md`、`scripts/triage_check.py` 等；各业务 skill 的 `references/local-orchestration.md`（Hermes / WorkBuddy 派发、vault 归档、HTML 渲染）；`tools/build_report_html.py`（交付层可选工具，依赖外部 `md2html` 脚本，只交 Markdown 可跳过）。
+- 作者本机工作流的适配第三方不需要：`invest-shared/` 里 `paths.py`、`platform.toml`、`archiving.md`、`charting.md`、`triage-*.md`、`scripts/triage_check.py` 等；各业务 skill 的 `references/local-orchestration.md`（本机派发、vault 归档与自主 HTML 呈现约定）。各业务 skill 仍以 Markdown（+ 可选 PNG 图表）作为计算、门禁验收与归档真源；如需交付 HTML 呈现，不再绑定固定转换器或 HTML 模板，改由 Agent 根据自身审美自由生成。
 - 3R 的出图是可选离线能力：没有 matplotlib 的环境跳过，只交 Markdown。
 
 ## License

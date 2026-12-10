@@ -43,11 +43,11 @@
 
 ## 4. 素净排版、色板与图表纪律
 
-1. **交付边界**：本 skill 交付 Markdown + `charts.json`/PNG（不生成 HTML；HTML 发布见 `references/local-orchestration.md` §3）。
+1. **交付边界**：本 skill 以 Markdown + `charts.json`/PNG 作为计算、验收与归档真源；如需交付 HTML 呈现，由 Agent 根据自身审美自由设计生成（不绑固定模板或转换器，见 `references/local-orchestration.md` §3）。
 2. **判断段素净**：仅 `**判断：**` 加粗，正文不高亮加粗整段、不套彩色底框/阴影卡片；节间**不加 `---` 分隔横线**；`H2` 字号显著大于正文。
 3. **图表规范（5 图固定锚点）**：`templates/charts/render_charts.py` 产出 `chart_roe.png`（ROE/ROIC vs 资金成本）· `chart_gm.png`（提价权毛利率/毛销差）· `chart_cash.png`（现金与利润）· `chart_capex.png`（CapEx 趋势）· `chart_pe.png`（10 年 PE 分位，禁用绝对股价线）。图题写论点、图注标 Δ 变动（含纵轴截断 `y_floor` 说明）；回归尺寸常规 `1462×663` px、PE 图 `1462×696` px。
 4. **调色板语义（严禁 `charts.json` 写裸十六进制）**：`blue` `#1c4e8a`（主序列）｜`amber` `#b8860b`（参考线/次指标）｜`red` `#c0392b`（正向增长/高估红线）｜`ink` `#15181d`（正文标注）｜`muted` `#6b6f76`（坐标轴脚注）｜`gray` `#9aa0a8`（对照背景）｜`line` `#e5e1d8`（网格）。
-5. **HTML 渲染后视觉四查**：每张图 `naturalWidth > 0`；无图例压柱、无数值标注重叠、负号 `−` 字体无乱码、边缘文字无裁切。
+5. **图表/HTML 渲染后视觉四查**：每张图 `naturalWidth > 0`；无图例压柱、无数值标注重叠、负号 `−` 字体无乱码、边缘文字无裁切。
 
 ## 5. 竞品对照与多空延伸问答
 

@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 2.0.1
+version: 2.0.2
 license: MIT
 description: >
   财报拆解/季报拆解：对已发布定期报告（季报/中报/年报/盈利预告）作结论前置、问题驱动的逐项拆解，
@@ -9,7 +9,7 @@ description: >
   （初步概览/护城河与买入区间归 3r-framework；纯财务排雷归 risk-scan；单查电话会归 earnings-call-transcript。）
 ---
 
-# 财报拆解（earnings-teardown）v2.0.1
+# 财报拆解（earnings-teardown）v2.0.2
 
 > **路径约定**：相对本目录（`scripts/…`、`references/…`、`adapters/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
 > **核心原则**：① **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默、2×2 分栏）；② **单季 + 累计双看、扣非底色**（禁拿累计掩盖单季拐点）；③ **程序与表达分离**（先跑脚本算齐与五恒等式校验，再写结论前置 7 节报告）；④ **主干极简、特例插件化**（常规拆解走主线，行业/交互变体按需加载 `adapters/<插件>.md`）。
@@ -67,7 +67,7 @@ description: >
 ## 验收清单与版本记录
 
 - **报告阻断门**（`lint_report.py` / `accept_report.py`）：`H1` 结论置顶 · `H3` 带数关键判断 ≥3 · `H4` 未答之问 · `H5` 禁重复评分表与自我修正过程语 · `H7` 证伪表行数齐备且含可观测量化阈值与验证时点 · `H8` 电话会转写留档 · `Q1` 双尺度（单季+累计/同比）定量实证 · `Q2` 一手原文/电话会出处 · `Q3` 沉默与未答闭环 · `F3` 自算留痕（`F2` 仅显式传 `--charts` 缺失时阻断）。
-- **版本记录**：当前版本见 frontmatter `version`（v2.0.1），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
+- **版本记录**：当前版本见 frontmatter `version`（v2.0.2），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
 
 ---
 

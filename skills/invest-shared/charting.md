@@ -13,10 +13,10 @@
 禁止另写第二份渲染脚本：
 - 渲染器：`skills/3r-framework/templates/charts/render_charts.py`（零公司数据）
 - 契约与选型：`skills/3r-framework/templates/charts/README.md`
-- 数据配置：`cases/<slug>/charts.json`（3R 存 `cases/`；拆解由 `tools/build_report_html.py` 指定 `--charts`）
+- 数据配置：`cases/<slug>/charts.json`（3R 存 `cases/`；拆解按 `charts.json` 直接调用 `render_charts.py` 出图）
 - 支持 8 型：`bar`、`bar_grouped`、`hbar`、`waterfall`、`line`、`fill`、`pe`、`panels`；调用：`uv run python skills/3r-framework/templates/charts/render_charts.py <charts.json> --out <dir>`。
 
 ## 技术规范
 
 - `matplotlib` Agg 后端，`dpi=150`；字体 `/System/Library/Fonts/STHeiti Medium.ttc` + `["Heiti SC", "STHeiti", "Arial Unicode MS"]`（禁 PingFang）；`axes.unicode_minus = False`；**标题禁 emoji**。
-- 出图后须 vision 检查防重叠/缺字；命名 `<项目>-<内容>.png` 落 `{知识库根}/assets/` 并提交；经 `md2html.py` 托管推送。
+- 出图后须 vision 检查防重叠/缺字；命名 `<项目>-<内容>.png` 落 `{知识库根}/assets/` 并提交；供 Markdown 报告引用或 Agent 自由生成 HTML 时嵌入。

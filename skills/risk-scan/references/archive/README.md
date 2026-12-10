@@ -8,4 +8,4 @@
 - **原 `references/segments/05-long-term-value.md`**：已升级并迁至按需插件 `adapters/long-term-scoring.md`（三件套默认跳过）。
 - **原 `references/industry-red-flags.md` / `financial-subsidiary-cashflow.md` / `strategic-decline-summary.md`**：已迁至 `adapters/` 按需插件目录。
 - **原 `references/DISTILLED.md`**：11 行规则已全部吸收至 `references/output-format.md` 与 `references/rules-methodology.md`。
-- **原 `templates/archive/report-template.html`**：实为早期 `earnings-teardown v1.1.0` 残留 HTML 模板，且 HTML 渲染已剥离至 `tools/build_report_html.py`，已清除。
+- **原 `templates/archive/report-template.html`**：实为早期 `earnings-teardown v1.1.0` 残留 HTML 模板，现已移除固定 HTML 转换器与归档 HTML 模板绑定，已清除。

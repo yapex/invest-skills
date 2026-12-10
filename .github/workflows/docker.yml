@@ -68,19 +68,19 @@ jobs:
           mkdir -p data/ir-materials data/invest-db data/cache work/chart-smoke
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
-            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            -v "$PWD/skills:/app/skills:ro" \
             invest-skills:ci doctor
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
-            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            -v "$PWD/skills:/app/skills:ro" \
             invest-skills:ci validate teardown skills/earnings-teardown/examples/sample-bundle.json
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
-            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            -v "$PWD/skills:/app/skills:ro" \
             invest-skills:ci render-charts skills/3r-framework/cases/hk00700-3r-2026h1/charts.json --out work/chart-smoke
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD/data:/data" -v "$PWD/work:/app/work" \
-            -v "$PWD/skills:/app/skills:ro" -v "$PWD/tools:/app/tools:ro" \
+            -v "$PWD/skills:/app/skills:ro" \
             invest-skills:ci test
 
       - name: Build & push multi-arch image to GHCR
