@@ -93,6 +93,6 @@ metadata:
 |---|---|---|
 | `earnings-teardown` | §一–§八 | 7 节结论前置骨架、单季+累计双看、固化计算器与五恒等式、电话会 L1.5 对账、Q1–Q3 实质门、`adapters/` 插件 |
 | `3r-framework` | §一–§八 | 3R v3.0 十项核心骨架（含 B3 提价权检验）、`adapters/` 插件、FCF 滚动基金、归档 |
-| `risk-scan` | 按需 | 66 条信号规则、三位一体 |
+| `risk-scan` | §一–§八 | 统一排雷规则（Layer 0 + M1–M5 + C1–C7 + Layer 2）、8 段 `run_bundle.py`、结论前置 6 节骨架、S2/Q1–Q2/V1 实质门、`adapters/` 插件 |
 
 **冲突时**：来源分级与判断纪律以本 skill 为准；报告交付形态以各自 skill 为准。

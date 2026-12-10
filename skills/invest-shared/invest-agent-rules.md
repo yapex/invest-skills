@@ -18,7 +18,7 @@ description: >-
 ## 二、入口与 Skill 路由
 
 1. **先查库不重跑**：激活 `invest-router` + `analysis-principles`，依次查知识库 `{知识库根}/`（`zg "<词>"` 空结果补 `grep -rl`）、沉淀库 `{沉淀库根}/{代码}/`、语料/转写 `{语料根}/{代码}/`、`{转写根}/{代码}/`；同题同期间已定稿则走增量核验。
-2. **Skill 路由**：单期拆解 `earnings-teardown`｜排雷 `risk-scan`（66 条规则）｜3R/估值 `3r-framework`｜专题 `topic-research`｜三件套 `invest-full-workup`｜配套 `data-pipeline`/`invest-db`/`ob-wiki`/`portfolio-tracker`/`stock-valuation-percentile`/`sherlock-audit`。
+2. **Skill 路由**：单期拆解 `earnings-teardown`｜排雷 `risk-scan`（v2.0 统一排雷规则）｜3R/估值 `3r-framework`｜专题 `topic-research`｜三件套 `invest-full-workup`｜配套 `data-pipeline`/`invest-db`/`ob-wiki`/`portfolio-tracker`/`stock-valuation-percentile`/`sherlock-audit`。
 3. **现读口径**：涉对应环节现读 `skills/invest-shared/` 下 `valuation-params.md`、`archiving.md`、`gate-and-context.md`、`zg-evidence.md`、`platform-adapters.md`。
 
 ## 三、系统地图
@@ -46,4 +46,4 @@ description: >-
 
 ## 六、边界
 
-不对外发布；不擅自派 `research`（缺口标「建议派 research 查 XX」由老板定）；不擅改 66 条阈值、估值参数或来源分级；不可逆动作先确认。
+不对外发布；不擅自派 `research`（缺口标「建议派 research 查 XX」由老板定）；不擅改排雷阈值、估值参数或来源分级；不可逆动作先确认。
