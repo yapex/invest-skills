@@ -366,6 +366,9 @@ def _layer2(bundle, rev, periods, spec=None, bio=None, adj_ocf_map=None):
     return rows
 
 
+_ANNUALIZE_BY_SUB = {"Q1": 4.0, "Q2": 2.0, "H1": 2.0, "Q3": 4.0 / 3.0, "Q4": 1.0, "H2": 1.0, "FY": 1.0}
+
+
 def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_ocf_map=None):
     """[8/8] Layer 1 高危排雷信号固化体检（存贷双高 / 资产背离 / 利润四分法 / 净现比与分红覆盖）。"""
     bio = bio or _get_bundle_io()
@@ -385,6 +388,8 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
     prev_cash_p = fy_periods[-2] if (len(fy_periods) >= 2 and latest_p == fy_periods[-1]) else (
         fy_periods[-1] if (fy_periods and latest_p != fy_periods[-1]) else None
     )
+    parts = bio.period_parts(latest_p) if latest_p else None
+    ann_factor = _ANNUALIZE_BY_SUB.get(parts[1], 1.0) if parts else 1.0
 
     cash_debt = calc_layer1_signals.cash_debt_check(
         cash=_latest_val("cash_and_equivalents", latest_p) if latest_p else None,
@@ -393,6 +398,7 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
         total_assets=_latest_val("total_assets", latest_p) if latest_p else None,
         interest_income=_latest_val("interest_income", latest_p) if latest_p else None,
         prev_cash=_latest_val("cash_and_equivalents", prev_cash_p) if prev_cash_p else None,
+        annualize_factor=ann_factor,
     )
 
     rev_fy_map = {str(k): float(v) for k, v in _fy(rev, bio).items()}
@@ -420,7 +426,11 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
     )
 
     latest_l2 = next((r for r in reversed(layer2_rows) if r["period"] == latest_p), None) if latest_p else None
-    core_profit = (latest_l2.get("core_profit_cash_ratio") or {}).get("core_profit") if latest_l2 else None
+    l2_core = (latest_l2.get("core_profit_cash_ratio") or {}) if latest_l2 else {}
+    if l2_core.get("verdict") == "不判" or l2_core.get("zero_defaults"):
+        core_profit = None
+    else:
+        core_profit = l2_core.get("core_profit")
     profit_struct = calc_layer1_signals.profit_structure_check(
         core_profit=core_profit,
         total_profit=_latest_val("total_profit", latest_p) if latest_p else None,
@@ -454,7 +464,7 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
 
 
 def _solvency(bundle, periods, gaps, spec=None, bio=None, adj_ocf_map=None):
-    """[7/7] Step 4.5 排险·偿债能力分析逐期计算与跨期红灯汇总。"""
+    """[7/8] M5 排险·偿债能力分析逐期计算与跨期红灯汇总。"""
     bio = bio or _get_bundle_io()
     spec = spec or _market_spec(bundle)
     adj_ocf_map = adj_ocf_map or {}
@@ -700,10 +710,11 @@ def _print(r):
     cpd = l1.get("cash_profit_dividend") or {}
     print(f"[8/8] Layer 1 自动体检（最新期 {l1.get('latest_period') or '—'}）:")
     cy = cd.get("cash_yield") or {}
+    ann_tag = "(年化)" if abs((cy.get("annualize_factor") or 1.0) - 1.0) > 1e-9 else ""
     print(
         f"  存贷与现金: 现金/总资产 {_fmt(cd.get('cash_to_assets'), pct=True)} · 有息负债/总资产 {_fmt(cd.get('ibd_to_assets'), pct=True)}"
         f" · 存贷双高={'是' if cd.get('dual_high') else ('否' if cd.get('dual_high') is False else '—')}"
-        f" · 现金收益率 {_fmt(cy.get('value'), pct=True)}（{cy.get('verdict', '—')}）→ {cd.get('verdict', '—')}"
+        f" · 现金收益率 {_fmt(cy.get('value'), pct=True)}{ann_tag}（{cy.get('verdict', '—')}）→ {cd.get('verdict', '—')}"
     )
     bloat = ad.get("bloat") or {}
     trap = ad.get("inventory_trap") or {}
@@ -725,7 +736,7 @@ def _print(r):
     div = cpd.get("dividend") or {}
     print(
         f"  净现比与分红: 净现比(近3年) {ocf_np_tail}（{cpd.get('ocf_np_verdict', '—')}）"
-        f" · 分红率 {_fmt(div.get('payout_ratio'), pct=True)} · FCF覆盖 {_fmt(div.get('fcf_coverage'))}（{div.get('verdict', '—')}）"
+        f" · 分红({div.get('period') or '—'}) 分红率 {_fmt(div.get('payout_ratio'), pct=True)} · FCF覆盖 {_fmt(div.get('fcf_coverage'))}（{div.get('verdict', '—')}）"
     )
     if r.get("warnings"):
         print("异常告警:")

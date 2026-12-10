@@ -330,3 +330,109 @@ def test_f2_recognizes_fy_prefix_quarterly_and_half_year_headers():
     bad = head + asc_table + "## 五、关键证据索引表" + tail
     res = _by_code(RS.check(bad, mode="cloud"))
     assert res["F2"][0] == "FAIL", res["F2"]
+
+
+# ─────────────────────────── v2.0.1 对抗反绕过回归测试（TDD） ───────────────────────────
+
+
+def test_v2_0_1_v1_rejects_rule_id_fake_formula_and_long_local_denial(tmp_path):
+    """P1-4a/b：V1 禁止「L0-1 ... = 39.8%」冒充算式，且 local 否定句超过 16 字也必判 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, _ = text.split("## 五、关键证据索引表", 1)
+    ev_clean = (
+        "## 五、关键证据索引表\n\n"
+        "| 检查项 | 判定 | 关键数字 | 一手出处 |\n| --- | --- | --- | --- |\n"
+        "| L0-1 审计意见 | ✅ 通过 | 标准无保留 | 2025 年报审计报告节 L42 |\n\n"
+    )
+    fake_formula = (
+        head + ev_clean + "## 数据口径\n\n"
+        "- 手算台账（依据 `data-requirements.md`）：L0-1 审计意见，毛利率 = 39.8%，无需其他算式。\n"
+    )
+    p_cloud = tmp_path / "fake_formula.md"
+    p_cloud.write_text(fake_formula, encoding="utf-8")
+    proc_c = run_lint(p_cloud, mode="cloud")
+    assert proc_c.returncode == 1
+    assert "FAIL  V1" in proc_c.stdout
+
+    long_denial = (
+        head + ev_clean + "## 数据口径\n\n"
+        "- 计算声明：本稿未运行任何本机 Python 计算脚本（calculators/run_bundle.py），纯靠人工估算。\n"
+    )
+    p_local = tmp_path / "long_denial.md"
+    p_local.write_text(long_denial, encoding="utf-8")
+    proc_l = run_lint(p_local, mode="local")
+    assert proc_l.returncode == 1
+    assert "FAIL  V1" in proc_l.stdout
+
+
+def test_v2_0_1_s2_rejects_bare_current_value_and_insufficient_time_rows():
+    """P1-4c：S2 禁止仅写「当前净现比 1.07」无阈值方向，且 3 行证伪表仅 1 行写明时点必判 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, rest = text.split("## 四、三大前提判定与判断—证伪对照表", 1)
+    _, tail = rest.split("## 五、关键证据索引表", 1)
+
+    bare_curr = (
+        head
+        + "## 四、三大前提判定与判断—证伪对照表\n\n"
+        + "| 重要判断 | 作废条件 | 观察时点 | 去处 |\n| --- | --- | --- | --- |\n"
+        + "| 利润真实 | 当前净现比 1.07 若未来变差 | 2026 年报 | 重审 |\n\n"
+        + "## 五、关键证据索引表" + tail
+    )
+    res_bare = _by_code(RS.check(bare_curr, mode="cloud"))
+    assert res_bare["S2"][0] == "FAIL", res_bare["S2"]
+
+    few_time = (
+        head
+        + "## 四、三大前提判定与判断—证伪对照表\n\n"
+        + "| 重要判断 | 作废条件 | 观察时点 | 去处 |\n| --- | --- | --- | --- |\n"
+        + "| 判断 1 | 净现比低于 0.80 | 2026 年报 | 重审 |\n"
+        + "| 判断 2 | 毛利率低于 33.0% | 以后再看 | 重审 |\n"
+        + "| 判断 3 | 负债率突破 50.0% | 后续观察 | 重审 |\n\n"
+        + "## 五、关键证据索引表" + tail
+    )
+    res_time = _by_code(RS.check(few_time, mode="cloud"))
+    assert res_time["S2"][0] == "FAIL", res_time["S2"]
+
+
+def test_v2_0_1_q1_q2_block_skipped_scan_empty_l0_and_generic_section_words():
+    """P1-4d：Q1 拦空硬伤节与「暂未做公告扫描」；Q2 禁泛词「年报报表/章节」顶替且要求关键证据索引表有实证行。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+
+    # 1) 硬伤红灯节内容空洞（即使结论里提及关键词）→ Q1 FAIL
+    h, rest = text.split("## 一、硬伤红灯与公告全量扫描", 1)
+    _, t = rest.split("## 二、十年财务速览与高危信号扫描", 1)
+    empty_l0 = h + "## 一、硬伤红灯与公告全量扫描\n\n\n## 二、十年财务速览与高危信号扫描" + t
+    assert _by_code(RS.check(empty_l0, mode="cloud"))["Q1"][0] == "FAIL"
+
+    # 2) 「暂未做公告标题全量扫描」否定声明 → Q1 FAIL
+    skip_scan = text.replace("报告期公告标题全量扫描", "暂未做公告标题全量扫描").replace("报告期全部公告标题全量扫描", "暂未做公告标题全量扫描")
+    assert _by_code(RS.check(skip_scan, mode="cloud"))["Q1"][0] == "FAIL"
+
+    # 3) Q2：全部具体章节替换为泛词「2025年报报表」且清空 L10+ 行号 → Q2 FAIL
+    import re as _re
+    head_s, scope_s = text.split("## 数据口径", 1)
+    generic_q2 = _re.sub(r"2025\s*(?:年报|年度)[^\s）|]*", "2025年报报表", head_s)
+    generic_q2 = generic_q2.replace("及在建工程附注", "").replace("L42", "L1").replace("L318", "L2")
+    assert _by_code(RS.check(generic_q2 + "## 数据口径" + scope_s, mode="cloud"))["Q2"][0] == "FAIL"
+
+    # 4) 关键证据索引表只有表头没有实证行 → Q2 FAIL
+    h_ev, rest_ev = text.split("## 五、关键证据索引表", 1)
+    _, t_ev = rest_ev.split("## 数据口径", 1)
+    empty_ev = (
+        h_ev
+        + "## 五、关键证据索引表\n\n| 检查项 | 判定 | 关键数字 | 一手出处 |\n| --- | --- | --- | --- |\n\n## 数据口径"
+        + t_ev
+    )
+    assert _by_code(RS.check(empty_ev, mode="cloud"))["Q2"][0] == "FAIL"
+
+
+def test_v2_0_1_f1_still_blocks_banned_jargon_in_plain_bullets():
+    """P2-1：无 emoji 的普通正文 bullet 混入 R0xx/【数据计算】/adj 等内部禁词仍须判 F1 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    bad = text.replace(
+        "## 二、十年财务速览与高危信号扫描\n",
+        "## 二、十年财务速览与高危信号扫描\n\n- 补充口径：按 R001 规则及 adj 调整口径复核。\n",
+    )
+    res = _by_code(RS.check(bad, mode="cloud"))
+    assert res["F1"][0] == "FAIL", res["F1"]
+

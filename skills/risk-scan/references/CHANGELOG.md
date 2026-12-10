@@ -2,6 +2,9 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.0.1**（2026-12-10）：**对抗审核加固（P1 计算/边界与 S2/Q1–Q2/V1/F1 反绕过修复）**：
+  ① **Layer 1 算法与口径加固（`calculators/calc_layer1_signals.py` + `run_bundle.py`）**：`profit_structure_check()` 调整为「洗出来的（减值>20%）/ 投出来的 / 补出来的」先于「干出来的」，防止大洗澡压低利润总额后 `core_share>100%` 误判优秀，且 `run_bundle.py` 拒绝把 `verdict=="不判"`（被按 0 计污染）的核心利润喂入四分法；`cash_debt_check()` 增加 `annualize_factor`（`run_bundle.py` 按 Q1×4 / H1×2 / Q3×4/3 自动年化并在终端标 `(年化)`），缺总资产/有息负债但现金收益率通过时标「通过但有保留」；`asset_divergence_check()` 与 `low_ocf_np_streak` 强制校验严格相邻年度（年差==1）与同年对齐；`cash_profit_and_dividend_check()` 缺净利不再强判透支分红不合格，终端明确标注分红所属期次。
+  ② **门禁反绕过（`scripts/report_assertions.py`）**：`V1` 剥离规则编号区间（`L0-1` 等）并将算式限定纯算术字符集、取消否定 `.py` 正则 16 字上限；`S2` 剔除无比较方向现状数值并要求 `>=min(N,2)` 行含明确验证时点；`Q1` 拦截空硬伤节与「暂未做公告扫描」跳过句；`Q2` 从章节正则剔除「报表/章节」及易在正文出现的会计科目词、并要求「关键证据索引表」至少含一行一手锚点；`F1` 全量核验普通非 emoji bullet 的内部禁词；同步对齐 `data-requirements.md` 港美 `other_income` 豁免说明。
 - **v2.0.0**（2026-12-10）：**v2.0 统一自洽规则、Layer 1 固化体检、插件化瘦身与实质门重构（对标 3R v3.0 / 拆解 v2.0）**：
   ① **计算底座加固**：新增纯标准库 `calculators/calc_layer1_signals.py` 并接入 `calculators/run_bundle.py` `[8/8]`（存贷双高与现金收益率 / 存货周转与资产虚胖背离 / 存货陷阱三信号 / 利润结构四分法与扣非占比 / 逐年净现比与 R066 透支分红）；修复港股缺 optional `other_income` 误降级「不判」（`market_specs.py` `core_optional_other_income_absent=True`）、`calc_solvency.py` 标准速动比率 `(current_assets - inventory) / current_liabilities` 口径对齐与负成本/负费用 `warnings` 告警。
   ② **单一规则源与插件化瘦身**：`SKILL.md` 对接 `../invest-shared/analysis-principles/SKILL.md` 并精简为 6 步主干；`references/rules-methodology.md` 建立自洽闭环的 `Layer 0 + M1–M5 + C1–C7 + Layer 2` 规则体系（消除外部 `tutu` 幽灵编号及 `segments/` 阈值冲突）；非制造业排雷、财务子公司还原、主动/被动下滑与可选排优抽离至 `adapters/*.md`（4 插件）；淘汰碎片 `references/segments/`、`DISTILLED.md` 与误留 HTML 模板（说明归档 `references/archive/README.md`）。

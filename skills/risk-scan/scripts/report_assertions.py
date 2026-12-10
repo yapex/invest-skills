@@ -68,7 +68,7 @@ S2_EMPTY_RE = re.compile(r"^[\s\-—–_/·.*]*$")
 S2_THRESHOLD_RE = re.compile(
     r"(?:[<≤>≥]|低于|高于|下破|跌破|突破|大于|小于|超过|下滑超?|下降超?|回撤超?|连续\s*\d+\s*[年季])\s*[+\-−]?\d+(?:\.\d+)?"
     r"|[+\-−]?\d+(?:\.\d+)?\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|元|港元|美元|CNY|HKD|USD|JPY|RMB|倍|x|X|天)"
-    r"|(?:净现比|获现率|收现比|负债率|现金比率|速动比率|流动比率|利息保障|毛利率|ROE)\s*(?:[<≤>≥]|低于|高于|跌破|突破|降[至到]|升[至到])?\s*[+\-−]?\d+(?:\.\d+)?"
+    r"|(?:净现比|获现率|收现比|负债率|现金比率|速动比率|流动比率|利息保障|毛利率|ROE)\s*(?:[<≤>≥]|低于|高于|跌破|突破|降[至到]|升[至到])\s*[+\-−]?\d+(?:\.\d+)?"
 )
 S2_TIME_RE = re.compile(
     r"(?:20\d{2}|FY\s*\d{2,4})(?:H[12]|Q[1-4])?"
@@ -100,28 +100,31 @@ Q1_FIN_NUM_RE = re.compile(
 )
 Q1_AUDIT_RE = re.compile(r"审计意见|标准无保留|保留意见|否定意见|无法表示")
 Q1_ANNOUNCE_RE = re.compile(r"公告标题|公告全表|全量扫描|全量公告|年度公告|报告期公告|缺公告|未取得公告")
+Q1_SKIP_DENIAL_RE = re.compile(r"(?:未|暂未|跳过|不做|未做|未曾|尚未)\s*(?:核查|检查|扫描|查阅|做|对)?[^。；\n]{0,16}(?:审计意见|公告)")
 
-# Q2：一手财报/公告出处溯源实质门（L10+ 防误认 L0/L1/L1.5/L2/L3；载体与章节两正则严格互斥防单词双命中）
+# Q2：一手财报/公告出处溯源实质门（L10+ 防误认 L0/L1/L1.5/L2/L3；剔除「报表/章节」泛词）
 Q2_LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
 Q2_CARRIER_RE = re.compile(r"(?<![下明来])(?:年报|中报|半年报|季报|三季报|一季报|业绩公告|年度公告|报告期公告|10-K|10-Q|20-F|8-K)")
 Q2_SECTION_RE = re.compile(
-    r"利润表|资产负债表|现金流量表|附注|审计报告|公司治理|股本变动|独立董事|公告全表|公告标题"
-    r"|在建工程|存货|货币资金|主营业务|母公司|MD&A|分部|监管报表|报表|章节|收益表|現金流量表|資產負債表"
+    r"利润表|资产负债表|现金流量表|权益变动表|附注|审计报告|公司治理|股本变动|独立董事述职|公告全表"
+    r"|母公司报表|MD&A|分部附注|监管报表|三表|收益表|現金流量表|資產負債表"
 )
 
-# V1：计算留痕反绕过（拦截否定 .py 句式与日期/年份区间冒充算式）
+# V1：计算留痕反绕过（拦截任意长度否定 .py 句式与规则编号/日期/年份区间冒充算式）
 V1_SECTION_TITLE_RE = re.compile(
     r"数据口径|关键证据索引表|判定[—\-–－]证据对照表|证据对照表|附录.*(?:计算|复核|留痕)"
 )
 PYSCRIPT_RE = _RL.PYSCRIPT_RE
-V1_DENIAL_RE = re.compile(r"(?:未|不|无)\s*(?:使用|运行|跑|调用|执行|启用|附)\s*(?:任何)?[^。\n]{0,16}\.py")
+V1_DENIAL_RE = re.compile(r"(?:未|不|无)\s*(?:使用|运行|跑|调用|执行|启用|附)[^。；\n]*\.py")
 V1_LEDGER_MARKER_RE = re.compile(
     r"手算台账|references/|data-requirements\.md|[A-Za-z0-9_./\-]*[A-Za-z0-9_]\.bc\b"
 )
-V1_DATE_OR_RANGE_RE = re.compile(r"\b\d{4}-\d{1,2}(?:-\d{1,2})?\b|\b(?:19|20)\d{2}\s*[—–\-]\s*(?:19|20)\d{2}\b")
+V1_DATE_OR_RANGE_RE = re.compile(
+    r"\b\d{4}-\d{1,2}(?:-\d{1,2})?\b|\b(?:19|20)\d{2}\s*[—–\-]\s*(?:19|20)\d{2}\b|\b[LMCR]\d+\s*[—–\-]\s*[LMCR]?\d+\b"
+)
 V1_FORMULA_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:%|亿|亿元|万|百万|元|USD|HKD|CNY|JPY|倍)?\s*"
-    r"[+\-−×*/÷]\s*[|(（]?\s*\d+(?:\.\d+)?[^\n=]{0,120}=\s*[+\-−]?\d+(?:\.\d+)?"
+    r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?\s*(?:%|亿|亿元|万|百万|元|USD|HKD|CNY|JPY|倍)?\s*"
+    r"[+\-−×*/÷]\s*[|(（]?\s*\d+(?:\.\d+)?[0-9.\s+\-−×*/÷()（）|%亿万元USDHKDCNYJPY倍]{0,80}=\s*[+\-−]?\d+(?:\.\d+)?"
 )
 
 
@@ -252,7 +255,7 @@ def check_table(rows: list, start_no: int, fails: list, warns: list) -> None:
 
 
 def _check_bullets(lines: list):
-    """核验判定条目（`- ✅/❓/❌/➖`）：120 字上限与禁内部黑话；不误杀普通说明 bullet。"""
+    """核验正文 bullet：全部非元信息 bullet 禁内部黑话；判定条目（`- ✅/❓/❌/➖`）强制 120 字上限。"""
     bullets = 0
     fails = []
     in_meta = False
@@ -264,17 +267,17 @@ def _check_bullets(lines: list):
             continue
         if in_meta or not line.startswith("- "):
             continue
+        body = strip_parens(line)
+        hit = BANNED.search(body)
+        if hit:
+            fails.append(f"L{no} 正文含内部编号「{hit.group(0)}」: {line[:40]}")
         if not any(line.startswith("- " + e) for e in EMOJI):
-            # 普通说明性 bullet 不强制要求 emoji，避免误杀；仍要求全文至少存在判定条目
+            # 普通说明性 bullet 不强制要求 emoji 与 120 字，避免误杀；仍拦截内部禁词
             continue
         bullets += 1
         n = len(re.sub(r"\s", "", line))
         if n > 120:
             fails.append(f"L{no} 超 120 字（{n}）: {line[:40]}")
-        body = strip_parens(line)
-        hit = BANNED.search(body)
-        if hit:
-            fails.append(f"L{no} 正文含内部编号「{hit.group(0)}」: {line[:40]}")
     return bullets, fails
 
 
@@ -468,8 +471,8 @@ def check_s2(lines: list, add) -> None:
             problems = []
             if quant_rows < req_quant:
                 problems.append(f"作废条件列含可观测量化阈值的行仅 {quant_rows} 行（须 ≥{req_quant} 行）")
-            if time_rows == 0:
-                problems.append("观察时点列缺少明确披露时点（年报/季报/20XX/Q1-Q4/H1-H2 等）")
+            if time_rows < req_quant:
+                problems.append(f"观察时点列含明确披露时点的行仅 {time_rows} 行（须 ≥{req_quant} 行）")
             if problems:
                 add("FAIL", "S2", "判断—证伪对照表实质证据不足：" + "；".join(problems))
             else:
@@ -512,13 +515,12 @@ def check_q1(lines: list, add) -> None:
     """Q1：结论定量支撑与 Layer 0 硬伤/公告全量扫描实质门。"""
     sections = list(_iter_h2_sections(lines))
     concl_body = ""
-    l0_body = ""
+    l0_lines = []
     for title, start, end in sections:
-        body = "\n".join(lines[start + 1:end])
         if title.startswith("结论") and not concl_body:
-            concl_body = body
-        if "硬伤红灯" in title and not l0_body:
-            l0_body = body
+            concl_body = "\n".join(lines[start + 1:end])
+        if "硬伤红灯" in title and not l0_lines:
+            l0_lines = lines[start + 1:end]
 
     missing = []
     if not Q1_RISK_TIER_RE.search(concl_body):
@@ -527,10 +529,24 @@ def check_q1(lines: list, add) -> None:
     if len(fin_hits) < 2:
         missing.append(f"结论节金融定量支撑不足（仅 {len(fin_hits)} 处，须 ≥2 处带单位或财务比率数值）")
 
-    scan_scope = concl_body + "\n" + l0_body
-    if not Q1_AUDIT_RE.search(scan_scope):
+    l0_content = [
+        l for l in l0_lines
+        if l.strip() and not HEADING_RE.match(l.strip()) and not SEP_ROW_RE.match(l.strip())
+    ]
+    if not l0_content:
+        missing.append("硬伤红灯节内容为空，须逐项给出核查结果")
+
+    raw_scan = concl_body + "\n" + "\n".join(l0_lines)
+    if Q1_SKIP_DENIAL_RE.search(raw_scan):
+        missing.append("不得跳过或声称暂未核查审计意见与报告期公告（缺原件须标「缺公告/未取得公告」）")
+
+    valid_scan = "\n".join(
+        l for l in (concl_body.splitlines() + l0_lines)
+        if not Q1_SKIP_DENIAL_RE.search(l)
+    )
+    if not Q1_AUDIT_RE.search(valid_scan):
         missing.append("硬伤红灯节未明确审计意见核查结论")
-    if not Q1_ANNOUNCE_RE.search(scan_scope):
+    if not Q1_ANNOUNCE_RE.search(valid_scan):
         missing.append("硬伤红灯节未声明报告期公告标题全量扫描（或明确缺公告无法判断）")
 
     if missing:
@@ -540,11 +556,31 @@ def check_q1(lines: list, add) -> None:
 
 
 def check_q2(lines: list, add) -> None:
-    """Q2：一手财报/公告溯源实质门（正文与证据索引须命中 ≥2 处 L10+ 行号或财报载体+章节/公告出处）。"""
+    """Q2：一手财报/公告溯源实质门（正文须命中 ≥2 处 L10+ 或具体章节，且关键证据索引表须有实证行）。"""
+    sections = list(_iter_h2_sections(lines))
     excluded = set()
-    for title, start, end in _iter_h2_sections(lines):
+    ev_sections = []
+    for title, start, end in sections:
         if "证伪" in title or "数据口径" in title or "免责" in title:
             excluded.update(range(start, end))
+        if re.search(r"证据索引|证据对照表", title):
+            ev_sections.append((title, start, end))
+
+    if ev_sections:
+        ev_has_anchor = False
+        for _, s, e in ev_sections:
+            for tbl in _extract_tables(lines[s + 1:e]):
+                for row in tbl[1:]:
+                    if SEP_ROW_RE.match(row):
+                        continue
+                    if Q2_LINE_ANCHOR_RE.search(row) or (Q2_CARRIER_RE.search(row) and Q2_SECTION_RE.search(row)):
+                        ev_has_anchor = True
+                        break
+                if ev_has_anchor:
+                    break
+        if not ev_has_anchor:
+            add("FAIL", "Q2", "关键证据索引表缺少带一手财报/公告/L10+行号锚点的有效数据行")
+            return
 
     hits = 0
     for i, line in _iter_non_fenced(lines):

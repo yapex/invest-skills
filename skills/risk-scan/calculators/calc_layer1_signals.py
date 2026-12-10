@@ -14,7 +14,33 @@
 import argparse
 import json
 import math
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+
+
+_FY_YEAR_RE = re.compile(r"^(?:FY)?(\d{4})(?:FY)?$", re.IGNORECASE)
+
+
+def _fy_year(period: Any) -> Optional[int]:
+    """提取整年期间键的 4 位年份；非整年（如季报/非年份键）返回 None。"""
+    m = _FY_YEAR_RE.match(str(period or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def _is_adjacent_years(*periods: str) -> bool:
+    """校验多个整年期间是否严格连续递增 1 年；含非整年键时放行。"""
+    years = [_fy_year(p) for p in periods]
+    if any(y is None for y in years):
+        return True
+    return all(years[i] == years[i - 1] + 1 for i in range(1, len(years)))
+
+
+def _same_fy(p1: Optional[str], p2: Optional[str]) -> bool:
+    """校验两期是否同属一个财年（兼容 FY2025 与 2025FY）。"""
+    if p1 is None or p2 is None:
+        return False
+    y1, y2 = _fy_year(p1), _fy_year(p2)
+    return (y1 == y2) if (y1 is not None and y2 is not None) else (p1 == p2)
 
 
 def _num(x: Any) -> Optional[float]:
@@ -69,13 +95,14 @@ def cash_debt_check(
     total_assets: Any = None,
     interest_income: Any = None,
     prev_cash: Any = None,
+    annualize_factor: float = 1.0,
 ) -> Dict[str, Any]:
     """存贷双高与现金收益率核验（M2-现金真伪）。
 
     - 存贷双高：cash/total_assets >= 20% 且 ibd/total_assets >= 20%。
     - 短债现金比：short_debt/cash > 1.0 → 关注（叠加存贷双高 → 不合格）。
-    - 现金收益率：interest_income ÷ 平均（或期末）货币资金：
-      >= 0.30% 通过；0.15%–0.30% 关注；< 0.15% 不合格（pitfalls R011 口径）。
+    - 现金收益率：interest_income * annualize_factor ÷ 平均（或期末）货币资金：
+      >= 0.30% 通过；0.15%–0.30% 关注；< 0.15% 不合格（季报/半年报必须传年化系数）。
     """
     c = _num(cash)
     d = _num(ibd)
@@ -83,6 +110,8 @@ def cash_debt_check(
     ta = _num(total_assets)
     ii = _num(interest_income)
     pc = _num(prev_cash)
+    af_raw = _num(annualize_factor)
+    factor = af_raw if (af_raw is not None and af_raw > 0) else 1.0
 
     cash_to_assets = round(c / ta, 4) if (c is not None and ta is not None and ta > 0) else None
     ibd_to_assets = round(d / ta, 4) if (d is not None and ta is not None and ta > 0) else None
@@ -107,8 +136,10 @@ def cash_debt_check(
         else:
             denom = 0.0
         if denom > 0:
-            y = ii / denom
+            y = (ii * factor) / denom
             cash_yield_val = round(y, 6)
+            if abs(factor - 1.0) > 1e-9:
+                cash_yield_basis = f"{cash_yield_basis}_annualized"
             if y >= 0.003:
                 cash_yield_verdict = "通过"
             elif y >= 0.0015:
@@ -132,8 +163,10 @@ def cash_debt_check(
         verdict = "不合格"
     elif dual_high or cash_yield_verdict == "关注" or (short_debt_to_cash is not None and short_debt_to_cash > 1.0):
         verdict = "关注"
-    elif dual_high is False or cash_yield_verdict == "通过":
+    elif dual_high is False and cash_yield_verdict == "通过":
         verdict = "通过"
+    elif dual_high is False or cash_yield_verdict == "通过":
+        verdict = "通过但有保留"
     else:
         verdict = "无法判断"
 
@@ -146,6 +179,7 @@ def cash_debt_check(
             "value": cash_yield_val,
             "verdict": cash_yield_verdict,
             "basis": cash_yield_basis,
+            "annualize_factor": round(factor, 4),
         },
         "signals": signals,
         "verdict": verdict,
@@ -155,8 +189,10 @@ def cash_debt_check(
 def _latest_yoy(series: List[Tuple[str, float]]) -> Tuple[Optional[float], Optional[str]]:
     if len(series) < 2:
         return None, None
-    prev_v = series[-2][1]
+    prev_p, prev_v = series[-2]
     cur_p, cur_v = series[-1]
+    if not _is_adjacent_years(prev_p, cur_p):
+        return None, cur_p
     if prev_v <= 0:
         return None, cur_p
     return (cur_v - prev_v) / prev_v, cur_p
@@ -182,9 +218,7 @@ def asset_divergence_check(
     ar_list = _norm_series(ar_series)
     inv_list = _norm_series(inv_series)
 
-    rev_map = dict(rev_list)
     cost_map = dict(cost_list)
-    inv_map = dict(inv_list)
 
     # 1. 存货周转率（FY 逐年：operating_cost / inventory）
     inv_turnover: List[Dict[str, Any]] = []
@@ -200,12 +234,16 @@ def asset_divergence_check(
         if r_v > 0 and c_v is not None:
             gm_list.append((p, (r_v - c_v) / r_v))
 
-    # 3. 应收 / 存货与营收最新年度增速差
-    rev_yoy, _ = _latest_yoy(rev_list)
-    ar_yoy, _ = _latest_yoy(ar_list)
-    inv_yoy, _ = _latest_yoy(inv_list)
+    # 3. 应收 / 存货与营收最新年度增速差（须严格相邻且同年对齐）
+    rev_yoy, rev_p = _latest_yoy(rev_list)
+    ar_yoy, ar_p = _latest_yoy(ar_list)
+    inv_yoy, inv_p = _latest_yoy(inv_list)
 
-    ar_gap = round(ar_yoy - rev_yoy, 4) if (ar_yoy is not None and rev_yoy is not None) else None
+    ar_gap = (
+        round(ar_yoy - rev_yoy, 4)
+        if (ar_yoy is not None and rev_yoy is not None and _same_fy(ar_p, rev_p))
+        else None
+    )
     if ar_gap is None:
         ar_gap_verdict = "无法判断"
     elif ar_gap > 0.30:
@@ -215,7 +253,11 @@ def asset_divergence_check(
     else:
         ar_gap_verdict = "通过"
 
-    inv_gap = round(inv_yoy - rev_yoy, 4) if (inv_yoy is not None and rev_yoy is not None) else None
+    inv_gap = (
+        round(inv_yoy - rev_yoy, 4)
+        if (inv_yoy is not None and rev_yoy is not None and _same_fy(inv_p, rev_p))
+        else None
+    )
     if inv_gap is None:
         inv_gap_verdict = "无法判断"
     elif inv_gap > 0.20:
@@ -236,10 +278,14 @@ def asset_divergence_check(
         "deferred_exp_to_assets": _ratio_high_bad(_num(deferred_exp), ta, warn_gt=0.05, fail_gt=None),
     }
 
-    # 5. 存货陷阱三信号：① 存货周转连降 2 年或低于近 5 年均值 20%；② 毛利率连升 2 年或单年跳升 >=10pp；③ 最新 OCF < 0
+    # 5. 存货陷阱三信号：① 存货周转连降 2 年(严格相邻)或低于近 5 年均值 20%；② 毛利率连升 2 年(严格相邻)或相邻单年跳升 >=10pp；③ 最新 OCF < 0
     inv_vals = [x["value"] for x in inv_turnover]
     sig_inv_down = False
-    if len(inv_vals) >= 3 and inv_vals[-1] < inv_vals[-2] < inv_vals[-3]:
+    if (
+        len(inv_vals) >= 3
+        and _is_adjacent_years(inv_turnover[-3]["period"], inv_turnover[-2]["period"], inv_turnover[-1]["period"])
+        and inv_vals[-1] < inv_vals[-2] < inv_vals[-3]
+    ):
         sig_inv_down = True
     elif len(inv_vals) >= 3:
         window = inv_vals[-5:]
@@ -249,9 +295,13 @@ def asset_divergence_check(
 
     gm_vals = [v for _, v in gm_list]
     sig_gm_up = False
-    if len(gm_vals) >= 3 and gm_vals[-1] > gm_vals[-2] > gm_vals[-3]:
+    if (
+        len(gm_vals) >= 3
+        and _is_adjacent_years(gm_list[-3][0], gm_list[-2][0], gm_list[-1][0])
+        and gm_vals[-1] > gm_vals[-2] > gm_vals[-3]
+    ):
         sig_gm_up = True
-    elif len(gm_vals) >= 2 and (gm_vals[-1] - gm_vals[-2]) >= 0.10:
+    elif len(gm_vals) >= 2 and _is_adjacent_years(gm_list[-2][0], gm_list[-1][0]) and (gm_vals[-1] - gm_vals[-2]) >= 0.10:
         sig_gm_up = True
 
     ocf_v = _num(ocf_latest)
@@ -325,12 +375,10 @@ def profit_structure_check(
         if ai is not None or ci is not None:
             impair_share = round((abs(ai or 0.0) + abs(ci or 0.0)) / tp, 4)
 
+    # 优先级：高危减值大洗澡（「洗出来的」）/ 投资依赖（「投出来的」）/ 补贴依赖（「补出来的」）必须先于「干出来的」
     if tp is None or tp <= 0:
         quadrant = "无法判断"
         quad_verdict = "无法判断"
-    elif core_share is not None and core_share >= 0.80:
-        quadrant = "干出来的（核心利润≥80%）"
-        quad_verdict = "通过"
     elif impair_share is not None and impair_share > 0.20:
         quadrant = "洗出来的（减值>20%利润总额）"
         quad_verdict = "不合格"
@@ -340,6 +388,9 @@ def profit_structure_check(
     elif other_share is not None and other_share > 0.20 and (core_share is None or core_share < 0.60):
         quadrant = "补出来的（其他收益>20%且核心<60%）"
         quad_verdict = "关注"
+    elif core_share is not None and core_share >= 0.80:
+        quadrant = "干出来的（核心利润≥80%）"
+        quad_verdict = "通过"
     elif core_share is not None:
         quadrant = "混合结构"
         quad_verdict = "通过" if core_share >= 0.60 else "关注"
@@ -390,11 +441,15 @@ def cash_profit_and_dividend_check(
         else:
             ocf_to_np_rows.append({"period": p, "value": round(ocf_v / np_v, 4)})
 
-    # 最近连续净现比 < 0.8 期数
+    # 最近连续净现比 < 0.8 期数（严格校验相邻年度）
     low_streak = 0
+    next_period: Optional[str] = None
     for r in reversed(ocf_to_np_rows):
         if r["value"] is not None and r["value"] < 0.8:
+            if next_period is not None and not _is_adjacent_years(r["period"], next_period):
+                break
             low_streak += 1
+            next_period = r["period"]
         else:
             break
 
@@ -408,7 +463,7 @@ def cash_profit_and_dividend_check(
         latest_val = next((r["value"] for r in reversed(ocf_to_np_rows) if r["value"] is not None), None)
         ocf_np_verdict = "通过" if (latest_val is not None and latest_val >= 0.8) else "关注"
 
-    # 最新期分红与透支分红核验
+    # 最新期分红与透支分红核验（缺失 net_profit 时不得强判透支不合格）
     payout_ratio: Optional[float] = None
     div_fcf_cov: Optional[float] = None
     div_verdict = "无法判断"
@@ -431,12 +486,17 @@ def cash_profit_and_dividend_check(
                     fcf_v = ocf_v - abs(capex_v)
                     div_fcf_cov = round(fcf_v / div_abs, 4)
                 ocf_np_latest = (ocf_v / np_v) if (np_v is not None and np_v > 0) else None
-                if (ocf_v < 0 and (payout_ratio is None or payout_ratio > 0.50)) or (
-                    payout_ratio is not None and payout_ratio > 1.0 and (ocf_np_latest is not None and ocf_np_latest < 0.30)
+                if (
+                    (ocf_v < 0 and np_v is not None and np_v <= 0)
+                    or (ocf_v < 0 and payout_ratio is not None and payout_ratio > 0.50)
+                    or (payout_ratio is not None and payout_ratio > 1.0 and ocf_np_latest is not None and ocf_np_latest < 0.30)
                 ):
                     overdraft = True
                     div_verdict = "不合格"
-                elif div_fcf_cov is not None and div_fcf_cov < 1.0 and (payout_ratio is not None and payout_ratio > 0.50):
+                elif (
+                    (div_fcf_cov is not None and div_fcf_cov < 1.0 and payout_ratio is not None and payout_ratio > 0.50)
+                    or (ocf_v < 0 and np_v is None and div_fcf_cov is not None and div_fcf_cov < 1.0)
+                ):
                     div_verdict = "关注"
                 elif payout_ratio is not None or div_fcf_cov is not None:
                     div_verdict = "通过"

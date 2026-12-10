@@ -1036,3 +1036,115 @@ def test_run_bundle_hk_without_other_income_does_not_downgrade_and_warns_negativ
     assert "operating_cost" in joined and "sell_expense" in joined
 
 
+# ─────────────────────────── 5. v2.0.1 对抗审核回归测试（TDD） ───────────────────────────
+
+
+def test_v2_0_1_profit_structure_big_bath_not_misclassified_as_core():
+    """P1-1：减值大洗澡导致 core_profit/total_profit>100% 时不得反判「干出来的」，必须先判「洗出来的 / 投出来的」。"""
+    l1 = _load_l1()
+    big_bath = l1.profit_structure_check(core_profit=100.0, total_profit=50.0, asset_impairment=-50.0)
+    assert "洗出来的" in big_bath["quadrant"]
+    assert big_bath["verdict"] == "不合格"
+
+    inv_heavy = l1.profit_structure_check(core_profit=90.0, total_profit=100.0, investment_income=50.0)
+    assert "投出来的" in inv_heavy["quadrant"]
+    assert inv_heavy["verdict"] == "关注"
+
+
+def test_v2_0_1_cash_debt_annualizes_interim_yield_and_marks_partial_missing():
+    """P1-2 & P2-3：季报利息收入须按 annualize_factor 年化；缺总资产/有息负债但收益率通过时只标「通过但有保留」。"""
+    l1 = _load_l1()
+    q1_cd = l1.cash_debt_check(
+        cash=1000.0,
+        ibd=100.0,
+        total_assets=5000.0,
+        interest_income=1.0,
+        prev_cash=1000.0,
+        annualize_factor=4.0,
+    )
+    assert q1_cd["cash_yield"]["value"] == pytest.approx(0.004)
+    assert q1_cd["cash_yield"]["verdict"] == "通过"
+    assert q1_cd["cash_yield"]["annualize_factor"] == pytest.approx(4.0)
+    assert "annualized" in (q1_cd["cash_yield"]["basis"] or "")
+    assert q1_cd["verdict"] == "通过"
+
+    partial = l1.cash_debt_check(cash=1000.0, interest_income=10.0)
+    assert partial["dual_high"] is None
+    assert partial["verdict"] == "通过但有保留"
+
+
+def test_v2_0_1_asset_divergence_and_ocf_streak_require_adjacent_same_year():
+    """P1-3a/b：YoY 与连续异常必须校验严格相邻年度（年差==1），增速差必须同年对齐。"""
+    l1 = _load_l1()
+    res_gap = l1.asset_divergence_check(
+        rev_series={"FY2024": 100.0, "FY2025": 105.0},
+        ar_series={"FY2023": 10.0, "FY2025": 20.0},
+    )
+    assert res_gap["ar_rev_growth_gap"] == {"value": None, "verdict": "无法判断"}
+
+    res_mismatch = l1.asset_divergence_check(
+        rev_series={"FY2024": 100.0, "FY2025": 105.0},
+        ar_series={"FY2023": 10.0, "FY2024": 18.0},
+    )
+    assert res_mismatch["ar_rev_growth_gap"] == {"value": None, "verdict": "无法判断"}
+
+    # 跳年 (2021 -> 2023 -> 2025) 轻微降周转（未跌破5年均值20%）不得误触「连续2年下降」
+    res_nonadj = l1.asset_divergence_check(
+        rev_series={"FY2021": 100.0, "FY2023": 100.0, "FY2025": 100.0},
+        cost_series={"FY2021": 50.0, "FY2023": 48.0, "FY2025": 46.0},
+        inv_series={"FY2021": 10.0, "FY2023": 10.0, "FY2025": 10.0},
+    )
+    assert "存货周转下降" not in res_nonadj["inventory_trap"]["hits"]
+
+    s_nonadj = l1.cash_profit_and_dividend_check(
+        ocf_series={"FY2021": 50.0, "FY2023": 50.0, "FY2025": 50.0},
+        np_series={"FY2021": 100.0, "FY2023": 100.0, "FY2025": 100.0},
+    )
+    assert s_nonadj["low_ocf_np_streak"] == 1
+
+
+def test_v2_0_1_dividend_missing_net_profit_not_forced_overdraft_and_loss_is_overdraft():
+    """P1-3c：缺净利时分红透支不得强判不合格；亏损且 OCF<0 派现才判透支分红不合格。"""
+    l1 = _load_l1()
+    miss_np = l1.cash_profit_and_dividend_check(
+        ocf_series={"FY2025": -10.0},
+        np_series={},
+        div_series={"FY2025": 5.0},
+    )
+    assert miss_np["dividend"]["overdraft"] is False
+    assert miss_np["dividend"]["verdict"] == "无法判断"
+
+    loss_div = l1.cash_profit_and_dividend_check(
+        ocf_series={"FY2025": -10.0},
+        np_series={"FY2025": -20.0},
+        capex_series={"FY2025": 5.0},
+        div_series={"FY2025": 5.0},
+    )
+    assert loss_div["dividend"]["overdraft"] is True
+    assert loss_div["dividend"]["verdict"] == "不合格"
+
+
+def test_v2_0_1_run_bundle_annualizes_q3_yield_and_blocks_contaminated_core_profit(tmp_path):
+    """P1-1b & P1-2b & P2-2：run_bundle 对 Q3 现金收益率年化 4/3、打印(年化)与分红期次，且不拿「不判」核心利润算四分法。"""
+    p_json = _run_cli(CALC_DIR / "run_bundle.py", SAMPLE_BUNDLE, "--json")
+    assert p_json.returncode == 0, p_json.stderr
+    r = json.loads(p_json.stdout)
+    cy = r["layer1_signals"]["cash_debt"]["cash_yield"]
+    assert cy["annualize_factor"] == pytest.approx(4.0 / 3.0, abs=1e-4)
+    assert cy["value"] > 0.018  # 年化后应约 1.96% 而非 1.47%
+
+    p_txt = _run_cli(CALC_DIR / "run_bundle.py", SAMPLE_BUNDLE)
+    assert p_txt.returncode == 0, p_txt.stderr
+    assert "(年化)" in p_txt.stdout
+    assert "分红(FY2025)" in p_txt.stdout
+
+    # 缺 tax_surcharge 的 A 股包，layer2 判为不判后，layer1 profit_structure 不得再拿被污染的 core_profit 给「通过」
+    cn_miss_path, _ = _clone_bundle(tmp_path, "cn_miss_tax.json", drop_fields=("tax_surcharge",))
+    proc_miss = _run_cli(CALC_DIR / "run_bundle.py", cn_miss_path, "--skip-validate", "--json")
+    assert proc_miss.returncode == 0, proc_miss.stderr
+    r_miss = json.loads(proc_miss.stdout)
+    ps = r_miss["layer1_signals"]["profit_structure"]
+    assert ps["core_share"] is None
+    assert ps["verdict"] == "无法判断"
+
+
