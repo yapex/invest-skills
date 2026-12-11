@@ -2052,12 +2052,17 @@ def test_calc_verify_blocking_fields_match_requirements():
 
 
 def test_calc_verify_formula_functions_not_duplicated():
-    """硬断言：公式函数在 calc_verify.py 里各只有一份定义（raw 只做形状转换，不复制公式）。"""
-    src = (SCRIPTS / "calc_verify.py").read_text(encoding="utf-8")
+    """硬断言：公式函数在 scripts/*.py 里各只有一份定义，raw 模块只做形状转换不复制公式，且 calc_verify 统一暴露。"""
+    mod = load("calc_verify")
+    all_src = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SCRIPTS.glob("*.py")))
+    raw_src = (SCRIPTS / "_raw_inputs.py").read_text(encoding="utf-8")
     for name in ("calc_gross_margin", "calc_fcf", "calc_segment_metrics", "calc_single_quarter",
                  "calc_core_profit", "extract_period_inputs", "bundle_series_summary"):
-        assert src.count(f"def {name}") == 1, name
-    assert "def raw_to_bundle" in src
+        assert all_src.count(f"def {name}(") == 1, name
+        assert f"def {name}(" not in raw_src, f"_raw_inputs.py 不得复制公式 {name}"
+        assert callable(getattr(mod, name)), f"calc_verify 必须暴露 {name}"
+    assert all_src.count("def raw_to_bundle(") == 1
+    assert callable(getattr(mod, "raw_to_bundle"))
 
 
 # ================================================================ 五条会计恒等式硬闸（阶段2）

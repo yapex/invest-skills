@@ -15,6 +15,10 @@ adapters/deep-interactive.md
 adapters/incremental-check.md
 adapters/retail-chain-media.md
 scripts/_transcript_util.py
+scripts/_calc_core.py
+scripts/_quality_checks.py
+scripts/_raw_inputs.py
+scripts/_identities.py
 scripts/calc_verify.py
 scripts/market_specs.py
 scripts/validate_market.py
