@@ -72,10 +72,16 @@ def test_cloud_sample_substance_gates_catch_tampered_drafts(tmp_path):
     r1 = run(p1)
     assert r1.returncode == 1 and "FAIL  Q1" in r1.stdout
 
+    # 1b) 去掉经营 TTM 尺度（仅留估值节 TTM PE）→ Q1 FAIL
+    body_part, val_part = base.split("## 四、估值快照", 1)
+    no_ttm = re.sub(r"TTM|近\s*4\s*季|滚动", "累计", body_part) + "## 四、估值快照" + val_part
+    p1b = tmp_path / "no_ttm.md"
+    p1b.write_text(no_ttm, encoding="utf-8")
+    r1b = run(p1b)
+    assert r1b.returncode == 1 and "FAIL  Q1" in r1b.stdout and "TTM" in r1b.stdout
+
     # 2) 抽掉一手出处锚点 → Q2 FAIL
-    no_src = (base.replace("三季报经营数据及资产负债表章节", "公开材料")
-                  .replace("2026 年三季报现金流量表", "公开材料")
-                  .replace("示例公司 2026 年第三季度报告（合并利润表、合并现金流量表、合并资产负债表与经营数据章节）", "示例公司材料"))
+    no_src = re.sub(r"第三季度报告|三季报|年报|公告|合并利润表|合并现金流量表|合并资产负债表|利润表|现金流量表|资产负债表|经营数据|成本附注|成本构成附注|产销量表|附注|章节", "公开材料", base)
     p2 = tmp_path / "no_src.md"
     p2.write_text(no_src, encoding="utf-8")
     r2 = run(p2)

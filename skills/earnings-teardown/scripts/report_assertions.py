@@ -69,11 +69,17 @@ H7_TIME_RE = re.compile(
     r"|年报|季报|半年报|中报|年度|季度|(?<![0-9A-Za-z])Q[1-4](?![0-9])|(?<![0-9A-Za-z])H[12](?![0-9])|下期|下次|连续\s*\d+\s*季"
 )
 
-# ---- Q1：双尺度定量实质门 ----
+# ---- Q1：三层滚动定量实质门（1Q 主重 / 4Q TTM 次之 / 同比与前两年年报对照，反估值倍数绕过）----
 FIN_NUM_UNIT_RE = re.compile(
     r"(?<![A-Za-z0-9.])"
     r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?"
     r"\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|倍|x|X|PE|PB|PS|EV)"
+    r"(?![A-Za-z0-9])"
+)
+FIN_OPERATING_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])"
+    r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?"
+    r"\s*(?:%|‰|pp|个百分点|亿元|亿|万元|万|千元|千|元/股|港元/股|美元/股|元|港元|美元|CNY|HKD|USD|RMB|天)"
     r"(?![A-Za-z0-9])"
 )
 FIN_TABLE_NUM_RE = re.compile(r"^[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?$")
@@ -81,9 +87,14 @@ YEAR_ONLY_RE = re.compile(r"^(?:199\d|20[0-3]\d)$")
 SINGLE_QUARTER_KW_RE = re.compile(r"单季|单季度|本季|(?<![0-9A-Za-z])Q[1-4](?![0-9])")
 SINGLE_QUARTER_RIGHT_RE = re.compile(r"^\s*[（(]\s*(?:单季|单季度|本季|Q[1-4])\s*[）)]")
 CUM_SCOPE_KW_RE = re.compile(r"累计|前三季|上半年|全年|年度")
-CUM_YOY_KW_RE = re.compile(r"累计|前三季|上半年|全年|年度|同比|YoY|较上年|较年初")
+CUM_YOY_KW_RE = re.compile(r"累计|前三季|上半年|全年|年度|同比|YoY|较上年|较年初|前两年|(?<![0-9A-Za-z])FY\s*20\d{2}(?![HQhq\d])|20\d{2}\s*年报")
+TTM_KW_RE = re.compile(r"(?<![A-Za-z])TTM(?![A-Za-z])|近\s*4\s*季|近四季|近\s*12\s*个?月|滚动\s*(?:一年|四季|4季|12个?月|全年)")
+SEMI_SCOPE_KW_RE = re.compile(r"上半年|半年度|中期|(?<![0-9A-Za-z])H[12](?![0-9])")
+ANNUAL_SCOPE_KW_RE = re.compile(r"全年|年度|(?<![0-9A-Za-z])FY\s*20\d{2}(?![HQhq\d])|20\d{2}\s*年报")
+VALUATION_ONLY_KW_RE = re.compile(r"市盈率|市销率|市净率|倍数|(?<![A-Za-z])(?:PE|PB|PS|P/S|P/OP|EV/OP|EV/EBITDA)(?![A-Za-z])")
 SEMI_TITLE_KW_RE = re.compile(r"半年报|中报|中期业绩|中期报告")
 QUARTER_TITLE_KW_RE = re.compile(r"一季报|三季报|四季报|季报")
+ANNUAL_TITLE_KW_RE = re.compile(r"(?<!半)年报|年度报告|年度业绩|(?<![0-9A-Za-z])FY\s*20\d{2}(?![HQhq\d])|20\d{2}\s*FY")
 QUALITY_DIM_RES = (
     ("毛利率", re.compile(r"毛利率")),
     ("核心利润/盈利", re.compile(r"核心利润|扣非|经营利润|净利率")),
@@ -522,41 +533,40 @@ def _cell_has_fin_num(cell, is_col_after_first=False):
     return is_col_after_first and bool(FIN_TABLE_NUM_RE.match(stripped)) and not bool(YEAR_ONLY_RE.match(stripped))
 
 
-def _is_semiannual_report(lines, md_path=None):
-    """识别半年报/中报（如港股 H1 / 中期业绩，无法拆单季，仅检累计/同比尺度）。"""
+def _report_period_kind(lines, md_path=None):
+    """识别报告期间类型：'annual'（年报 FY）/ 'semiannual'（半年报 H1/H2）/ 'quarterly'（季报 Q1/Q3 等）。"""
     preamble = []
     for line in lines[:12]:
         if line.startswith("## "):
             break
         preamble.append(line)
     title_line = next((l for l in preamble if l.startswith("# ")), preamble[0] if preamble else "")
-    title_periods = find_periods(title_line)
-    if title_periods:
-        return title_periods[0].endswith(("H1", "H2"))
-    if QUARTER_TITLE_KW_RE.search(title_line):
-        return False
-    if SEMI_TITLE_KW_RE.search(title_line):
-        return True
-
     preamble_txt = "\n".join(preamble)
-    pre_periods = find_periods(preamble_txt)
-    if pre_periods:
-        return pre_periods[0].endswith(("H1", "H2"))
-    if QUARTER_TITLE_KW_RE.search(preamble_txt):
-        return False
-    if SEMI_TITLE_KW_RE.search(preamble_txt):
-        return True
-
+    sources = [title_line, preamble_txt]
     if md_path:
-        fname = Path(md_path).name
-        fperiods = find_periods(fname)
-        if fperiods:
-            return fperiods[0].endswith(("H1", "H2"))
-        if QUARTER_TITLE_KW_RE.search(fname):
-            return False
-        if SEMI_TITLE_KW_RE.search(fname):
-            return True
-    return False
+        sources.append(Path(md_path).name)
+
+    for txt in sources:
+        periods = find_periods(txt)
+        if periods:
+            p0 = periods[0]
+            if p0.endswith(("H1", "H2")):
+                return "semiannual"
+            if p0.endswith("FY"):
+                return "annual"
+            return "quarterly"
+        if QUARTER_TITLE_KW_RE.search(txt):
+            return "quarterly"
+        if SEMI_TITLE_KW_RE.search(txt):
+            return "semiannual"
+        if ANNUAL_TITLE_KW_RE.search(txt):
+            return "annual"
+    return "quarterly"
+
+
+def _is_semiannual_report(lines, md_path=None):
+    """识别半年报/中报（兼容既有调用方）。"""
+    return _report_period_kind(lines, md_path=md_path) == "semiannual"
 
 
 def _prose_num_scopes(line):
@@ -577,11 +587,41 @@ def _prose_num_scopes(line):
     return sq, cum
 
 
+def _prose_has_operating_scope(line, scope_re, reject_valuation=False):
+    """正文行中 scope_re 是否紧邻真实经营/财务数值（剔除仅出现在 PE/市盈率等估值倍数处的绕过）。"""
+    for m in FIN_OPERATING_UNIT_RE.finditer(line):
+        clause = re.split(r"[。；;！？\n]", line[:m.start()])[-1]
+        left = clause[-24:]
+        right = line[m.end():m.end() + 14]
+        window = left + " " + right
+        if scope_re.search(window):
+            if reject_valuation and VALUATION_ONLY_KW_RE.search(left[-14:]):
+                continue
+            return True
+    return False
+
+
+def _cell_has_operating_num(cell, is_col_after_first=False):
+    if FIN_OPERATING_UNIT_RE.search(cell):
+        return True
+    stripped = cell.strip()
+    return is_col_after_first and bool(FIN_TABLE_NUM_RE.match(stripped)) and not bool(YEAR_ONLY_RE.match(stripped))
+
+
 def check_q1(lines, add, md_path=None):
-    """Q1：双尺度定量实质门（正文须含单季尺度定量〔半年报/中报免检单季〕+ 累计/同比尺度定量 + ≥2 组核心质量维度数值）。"""
-    semi_annual = _is_semiannual_report(lines, md_path=md_path)
+    """Q1：三层滚动定量实质门（v3.0.0）。
+
+    - 季报（Q1/Q3）：须含 1Q 单季定量 + 近 4 季滚动（TTM）经营定量 + 同比/前两年对照 + ≥2 组核心质量维度；
+    - 半年报（H1/中报）：豁免拆单季，须含半年度定量 + 拼接去年下半年 TTM 经营定量 + 同比/前两年对照 + ≥2 组质量维度；
+    - 年报（FY）：全年本身天然是 12 个月 TTM，须含全年定量 + 同比/前两年对照 + ≥2 组核心质量维度。
+    估值倍数（如「市盈率（TTM）15 倍」）不计入经营 TTM 定量。
+    """
+    period_kind = _report_period_kind(lines, md_path=md_path)
     body_lines = _body_lines_for_q1(lines)
     has_sq = False
+    has_semi = False
+    has_annual = False
+    has_ttm = False
     has_cum_yoy = False
     hit_groups = set()
     table_headers = []
@@ -601,6 +641,7 @@ def check_q1(lines, add, md_path=None):
                 continue
             cells = [c.strip() for c in stripped.strip("|").split("|")]
             row_label = cells[0] if cells else ""
+            row_is_val_only = bool(VALUATION_ONLY_KW_RE.search(row_label))
             for idx, cell in enumerate(cells):
                 if not _cell_has_fin_num(cell, is_col_after_first=(idx > 0)):
                     continue
@@ -618,6 +659,17 @@ def check_q1(lines, add, md_path=None):
                     has_sq = True
                 if CUM_YOY_KW_RE.search(ctx):
                     has_cum_yoy = True
+                if _cell_has_operating_num(cell, is_col_after_first=(idx > 0)):
+                    hdr_is_val_only = bool(VALUATION_ONLY_KW_RE.search(hdr))
+                    if not row_is_val_only and not hdr_is_val_only:
+                        if TTM_KW_RE.search(hdr) or TTM_KW_RE.search(row_label) or (
+                            TTM_KW_RE.search(cell) and not VALUATION_ONLY_KW_RE.search(cell)
+                        ):
+                            has_ttm = True
+                    if SEMI_SCOPE_KW_RE.search(ctx):
+                        has_semi = True
+                    if ANNUAL_SCOPE_KW_RE.search(ctx):
+                        has_annual = True
                 for gname, gre in QUALITY_DIM_RES:
                     if gre.search(ctx):
                         hit_groups.add(gname)
@@ -630,23 +682,45 @@ def check_q1(lines, add, md_path=None):
                 has_sq = True
             if cum:
                 has_cum_yoy = True
+            if _prose_has_operating_scope(line, TTM_KW_RE, reject_valuation=True):
+                has_ttm = True
+            if _prose_has_operating_scope(line, SEMI_SCOPE_KW_RE):
+                has_semi = True
+            if _prose_has_operating_scope(line, ANNUAL_SCOPE_KW_RE):
+                has_annual = True
             for gname, gre in QUALITY_DIM_RES:
                 if gre.search(line):
                     hit_groups.add(gname)
 
     missing = []
-    if not has_sq and not semi_annual:
-        missing.append("单季尺度定量实证（单季/本季/Q1-Q4 + 数值）")
+    if period_kind == "quarterly":
+        if not has_sq:
+            missing.append("单季尺度定量实证（单季/本季/Q1-Q4 + 数值）")
+        if not has_ttm:
+            missing.append("近 4 季滚动（TTM）经营定量实证（TTM/近4季/近12月 + 营收/利润/现金流等经营数值，估值倍数不计）")
+    elif period_kind == "semiannual":
+        if not has_semi and not has_sq:
+            missing.append("半年度尺度定量实证（上半年/半年度/H1 + 数值）")
+        if not has_ttm:
+            missing.append("拼接去年下半年 TTM 经营定量实证（TTM/近12月/近4季 + 经营数值，估值倍数不计）")
+    else:  # annual
+        if not has_annual:
+            missing.append("年报全年尺度定量实证（全年/年度/FY20xx + 数值）")
+
     if not has_cum_yoy:
-        missing.append("累计/同比尺度定量实证（累计/前三季/上半年/全年/同比 + 数值）")
+        missing.append("同比/前两年年报对照定量实证（同比/YoY/前两年年报/累计 + 数值）")
     if len(hit_groups) < 2:
         missing.append(f"核心质量维度定量不足（仅命中 {len(hit_groups)} 组，须 ≥2 组：毛利率/核心利润/经营现金流/自由现金流）")
+
+    dims_str = "/".join(sorted(hit_groups))
     if missing:
-        add("FAIL", "Q1", "双尺度定量实证不足：" + "；".join(missing))
-    elif semi_annual and not has_sq:
-        add("PASS", "Q1", f"半年报/中报口径（累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
+        add("FAIL", "Q1", "三层滚动定量实证不足：" + "；".join(missing))
+    elif period_kind == "semiannual":
+        add("PASS", "Q1", f"半年报/中报口径（半年度 + 拼接 TTM + 同比对照）定量实证齐备（覆盖 {dims_str}）")
+    elif period_kind == "annual":
+        add("PASS", "Q1", f"年报口径（全年 FY 即 TTM + 同比/前两年对照）定量实证齐备（覆盖 {dims_str}）")
     else:
-        add("PASS", "Q1", f"双尺度（单季 + 累计/同比）定量实证齐备（覆盖 {'/'.join(sorted(hit_groups))}）")
+        add("PASS", "Q1", f"三层滚动（1Q 单季 + 4Q TTM + 同比/前两年对照）定量实证齐备（覆盖 {dims_str}）")
 
 
 def _iter_non_fenced(lines):

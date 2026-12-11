@@ -34,7 +34,9 @@ bundle.json: ../invest-shared/data-bundle.md 契约的数据包（传了输出�
 （`N/A（缺 6M 累计，无法倒算单季；需补半年报）`），不许只写 N/A；raw 与 bundle 两个入口走同一套。
 核心计算已拆为纯函数（calc_gross_margin / calc_fcf / calc_segment_metrics /
 calc_single_quarter / bundle_series_summary / extract_period_inputs / calc_core_profit /
-calc_margin_bridge / calc_attribution_check / calc_capex_asset_check），可被单测与其他脚本直接 import。
+calc_margin_bridge / calc_attribution_check / calc_capex_asset_check /
+calc_full_single_quarter / calc_ttm / calc_annual_comparison / calc_rolling_summary），
+可被单测与其他脚本直接 import。
 """
 import argparse
 import json
@@ -155,6 +157,13 @@ from _identities import (  # noqa: E402
     identity_line,
     print_identities,
 )
+from _rolling_window import (  # noqa: E402
+    calc_annual_comparison,
+    calc_full_single_quarter,
+    calc_rolling_summary,
+    calc_ttm,
+    print_rolling_summary,
+)
 
 def _print_bundle(bundle, show_financing=False):
     """序列/单季/近 3 期速览。show_financing：需求单要融资净现金流时把 `fin=` 一并打出来（默认不打）。"""
@@ -242,8 +251,10 @@ def main():
                     help="跳过五条会计恒等式硬闸（输出首行打 WARNING: 恒等式未校验）")
     ap.add_argument("--show-financing", dest="show_financing", action="store_true",
                     help="单季倒算一行额外打出融资净现金流（fin=；需求单要这项时才用，默认不打）")
+    ap.add_argument("--json", dest="as_json", action="store_true",
+                    help="以结构化 JSON 输出三层滚动窗口、质量穿透与五恒等式结果（便于程序/Agent 直接消费）")
     a = ap.parse_args()
-    if a.no_strict:
+    if a.no_strict and not a.as_json:
         print("WARNING: 恒等式未校验")   # 必须是首行输出（--no-strict 的硬要求）
     a.shares_wa = None       # 加权平均股数（亿股）；只有包里取到才有值
     a.shares_basis = None    # 勾稽分母口径：weighted_avg / period_end / None
@@ -276,7 +287,7 @@ def main():
             print("  blocking 口径见 data-requirements.md §零；缺任一不许出结论，先回补数据。", file=sys.stderr)
             sys.exit(1)
         undisclosed = hk_quarter_undisclosed_fields(doc, raw_period)
-        if undisclosed:
+        if undisclosed and not a.as_json:
             print(f"港股季报未披露项（{raw_period}）：{'、'.join(undisclosed)}")
             if SHARES_FIELD in undisclosed:
                 print(f"降级提示：{raw_period}（港股季报）缺期末 total_shares（期末已发行股本）——"
@@ -284,7 +295,8 @@ def main():
         bundle = raw_to_bundle(doc)          # 只换形状；以下所有公式函数与 bundle 路径完全同一份
         if a.seg is None:
             a.seg = raw_segments_arg(doc, raw_period)
-        print(f"== 原始输入取数 == 期间 {raw_period}（raw_inputs；与数据包共用同一套公式）")
+        if not a.as_json:
+            print(f"== 原始输入取数 == 期间 {raw_period}（raw_inputs；与数据包共用同一套公式）")
     elif kind == "bundle":
         bundle = doc
     if kind == "bundle":
@@ -311,10 +323,11 @@ def main():
             a.shares_basis = "period_end"
         rev_hint = "" if explicit_rev else ("；收入口径=" + (getattr(a, "rev_field", None) or "N/A"))
         period_label = a.period or bundle["meta"].get("data_through")
-        if kind == "raw":
-            print(f"  期间 {period_label}（显式 CLI 参数优先{rev_hint}）")
-        else:
-            print(f"== 数据包取数 == 期间 {period_label}（--period；显式 CLI 参数优先{rev_hint}）")
+        if not a.as_json:
+            if kind == "raw":
+                print(f"  期间 {period_label}（显式 CLI 参数优先{rev_hint}）")
+            else:
+                print(f"== 数据包取数 == 期间 {period_label}（--period；显式 CLI 参数优先{rev_hint}）")
     if a.shares_basis is None and a.shares is not None:
         a.shares_basis = "period_end"  # 没走包取数（纯 CLI / 显式 --shares）：按期末已发行口径
 
@@ -326,9 +339,28 @@ def main():
         failed = [r for r in identities if r["status"] == "FAIL"]
         if failed:
             for r in failed:
-                print(identity_line(r))
+                print(identity_line(r), file=sys.stderr if a.as_json else sys.stdout)
             print(f"恒等式失败 {len(failed)} 条（期间 {identity_period}）→ 不出报告，exit 1", file=sys.stderr)
             sys.exit(1)
+
+    if a.as_json:
+        rolling = calc_rolling_summary(bundle, identity_period) if bundle else None
+        payload = {
+            "period": canonical_period(identity_period or "") or identity_period,
+            "strict_identities_checked": not a.no_strict,
+            "rolling_window": rolling,
+            "quality_checks": (
+                {
+                    "margin_bridge": calc_margin_bridge(bundle, identity_period),
+                    "attribution": calc_attribution_check(bundle, identity_period),
+                    "capex_assets": calc_capex_asset_check(bundle, n=3),
+                }
+                if bundle else None
+            ),
+            "identities": identities if not a.no_strict else [],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
 
     print("== 拆解核验 ==")
     rev_field = getattr(a, "rev_field", None)
@@ -415,6 +447,7 @@ def main():
     if bundle:
         _print_bundle(bundle, show_financing=a.show_financing)
         _print_quality_checks(bundle, identity_period)
+        print_rolling_summary(calc_rolling_summary(bundle, identity_period), bundle)
 
     if identities and not a.no_strict:
         print_identities(identities, identity_period)

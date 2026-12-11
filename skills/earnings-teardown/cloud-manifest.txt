@@ -19,6 +19,7 @@ scripts/_calc_core.py
 scripts/_quality_checks.py
 scripts/_raw_inputs.py
 scripts/_identities.py
+scripts/_rolling_window.py
 scripts/calc_verify.py
 scripts/market_specs.py
 scripts/validate_market.py

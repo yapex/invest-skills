@@ -91,6 +91,7 @@ def make_report(
     sec5_extra="",
     single_quarter=True,
     cum_yoy=True,
+    ttm=True,
     quality_dims=2,
     primary_source=True,
     silence_section=True,
@@ -121,6 +122,8 @@ def make_report(
     sec1 = ["## 一、基本盘与经营质量：核心业务稳健", "**判断：一般——基本盘稳定。**", ""]
     if cum_yoy:
         sec1 += ["前三季累计营业收入 100.00 亿（同比 +2.0%），营业成本 62.00 亿。"]
+    if ttm:
+        sec1 += ["近 4 季滚动（TTM）营业收入 132.00 亿，对照 FY2025 年报 120.00 亿。" if cum_yoy else "近 4 季滚动（TTM）营业收入 132.00 亿。"]
     if single_quarter:
         sec1 += ["单季营业收入 33.00 亿（环比 +1.5%），单季毛利率 36.36%。"]
     if primary_source:

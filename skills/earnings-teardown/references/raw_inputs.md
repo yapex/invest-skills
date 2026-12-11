@@ -29,7 +29,8 @@
 
 ## 4. 退出码与最小示例
 
-- **退出码**：`0` 合规输出｜`1` 形态/locator/blocking 错｜`2` JSON 读入错。CLI：`python3 scripts/calc_verify.py raw_inputs.json [--period FY2026Q3] [--rev 100]`。
+- **退出码**：`0` 合规输出｜`1` 形态/locator/blocking 错｜`2` JSON 读入错。CLI：`python3 scripts/calc_verify.py raw_inputs.json [--period FY2026Q3] [--json]`。
+- **三层滚动窗口取期建议（v3.0.0）**：只需在 `periods` 中补齐「当期累计 + 同财年上期累计（Q2/Q3/FY 倒算单季用）+ 上年同期累计 + 上年年报 `FY₋₁` + 前年年报 `FY₋₂`」，`calc_verify.py` 即可自动完成 1Q 全科单季、4Q TTM（`YTD + FY₋₁ − YTD_prev`）与前两年年报对照；缺历史期时明确标出所缺期键不阻断。
 
 ```json
 {

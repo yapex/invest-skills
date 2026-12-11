@@ -57,7 +57,7 @@
 }
 ```
 
-- **期数**：20 期 = A 股 5 年季度累计（`total_revenue` 等）；12 期 = 港美 3 年同期 + 单季倒算；3 期 = 资产负债表期末/上季末/年初（含 `rd_expense` 及港股季报 `capital_expenditure_accrual`）。
+- **期数**：20 期 = A 股 5 年季度累计（`total_revenue` 等）；12 期 = 港美 3 年同期 + 单季倒算 + TTM（`YTD + FY₋₁ − YTD_prev`）与前两年年报（`FY₋₂ / FY₋₁`）对照；3 期 = 资产负债表期末/上季末/年初（含 `rd_expense`、`sga_expense`、`interest_expense` 及港股季报 `capital_expenditure_accrual` 保底当期；若需完整核心利润 TTM 与前两年年报对照，建议覆盖 `FY₋₂ / FY₋₁ / 上年同期 / 当期`，缺早期费用时核心利润 TTM 降级标 N/A 不阻断）。
 - **市场分工**：`sell_expense`/`admin_expense`/`finance_expense` 限 `["cn","hk"]`，美股用 `sga_expense`（禁混填双扣）；`any_of(contract_liab|deferred_revenue)` 组三市场选一填齐 3 期；`deduct_profit` 港美无、A 股必取。
 
 ## 零、严重度分档（`severity`）
