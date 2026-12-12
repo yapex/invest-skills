@@ -6,6 +6,7 @@
 - `format_lint_results`：统一输出格式化（PASS 只打编号，FAIL/SKIP/WARN 展开说明，--json）
 - `run_lint_cli`：统一 CLI 驱动（支持 `--mode cloud|local`、`--html` 与 `--charts`/`--skip-fieldwork` 参数）
 - `check_w1_abbreviations`：共用的 MD/HTML 英文缩写与内部编号首现释义扫描告警（`W1` / `W1-HTML`）
+- `scan_ste_violations` / `check_w2_ste`：共用的 MD/HTML 中文 STE 100% 简洁主动表达扫描告警（`W2` / `W2-HTML`）
 - Markdown 解析工具：`HEADING_RE`、`SEP_ROW_RE`、`PYSCRIPT_RE`、`strip_parens`、
   `find_heading_section`、`count_table_data_rows`
 """
@@ -16,7 +17,7 @@ import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -121,6 +122,7 @@ def run_lint_cli(
     with_mode: bool = True,
     with_charts: bool = False,
     with_html: bool = False,
+    with_ste: bool = False,
     md_help: str = "待 lint 的报告 md",
     mode_help: str = "验收模式：cloud（默认，云端手算台账正证据制且禁 *.py）或 local（本机脚本留痕）",
     html_help: str = "可选：待检查英文缩写/内部编号首现释义的 HTML 文件（可单独使用或与 --md 同用）",
@@ -177,6 +179,13 @@ def run_lint_cli(
             results = list(check_fn(md_text, mode=args.mode))
         else:
             results = list(check_fn(md_text))
+        if with_ste and not any(c == "W2" for c, _, _ in results):
+            check_w2_ste(
+                md_text,
+                lambda st, c, d: results.append((c, st, d)),
+                is_html=False,
+                code="W2",
+            )
 
     if with_html and args.html:
         html_text = Path(args.html).expanduser().resolve().read_text(encoding="utf-8")
@@ -186,8 +195,15 @@ def run_lint_cli(
             is_html=True,
             code="W1-HTML" if args.md else "W1",
         )
+        if with_ste:
+            check_w2_ste(
+                html_text,
+                lambda st, c, d: results.append((c, st, d)),
+                is_html=True,
+                code="W2-HTML" if args.md else "W2",
+            )
 
-    text, code = format_lint_results(results, as_json=args.json)
+    text, code = _RL.format_lint_results(results, as_json=args.json) if False else format_lint_results(results, as_json=args.json)
     print(text)
     return code
 
@@ -515,15 +531,34 @@ def check_w1_abbreviations(
 
 
 def _main_abbr_cli(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="扫描 MD/HTML 报告中首现未附中文释义的英文缩写与内部编号")
-    ap.add_argument("--check-abbr", required=True, help="待检查的 Markdown 或 HTML 文件路径")
+    ap = argparse.ArgumentParser(description="扫描 MD/HTML 报告中术语缩写首现释义（W1）或中文 STE 100% 表达规范（W2）")
+    grp = ap.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--check-abbr", default=None, help="待检查缩写与内部编号首现释义（W1）的 Markdown 或 HTML 文件路径")
+    grp.add_argument("--check-ste", default=None, help="待检查中文 STE 100% 表达规范（W2）的 Markdown 或 HTML 文件路径")
     ap.add_argument("--html", action="store_true", help="显式按 HTML 解析（.html/.htm 后缀自动识别）")
-    ap.add_argument("--json", action="store_true", help="输出 JSON 数组")
+    ap.add_argument("--json", action="store_true", help="输出 JSON 结果")
     args = ap.parse_args(argv)
 
-    target = Path(args.check_abbr).expanduser().resolve()
+    target_arg = args.check_abbr or args.check_ste
+    target = Path(target_arg).expanduser().resolve()
     content = target.read_text(encoding="utf-8")
     is_html = args.html or target.suffix.lower() in (".html", ".htm")
+
+    if args.check_ste:
+        res = scan_ste_violations(content, is_html=is_html)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif not res["has_violations"]:
+            print(
+                f"PASS  W2 STE 100% 简洁主动表达规范"
+                f"（长句>60字 {len(res['long_sents'])}/{res['total_sents']}={res['long_ratio']*100:.1f}%，0 违例）"
+            )
+        else:
+            events: List[Tuple[str, str, str]] = []
+            check_w2_ste(content, lambda st, c, d: events.append((c, st, d)), is_html=is_html, code="W2")
+            print(f"{events[0][1]}  {events[0][0]} {events[0][2]}")
+        return 0
+
     hits = scan_unexplained_abbreviations(content, is_html=is_html)
     if args.json:
         print(json.dumps(hits, ensure_ascii=False, indent=2))
@@ -534,6 +569,374 @@ def _main_abbr_cli(argv=None) -> int:
             kind_lbl = "内部编号" if h["kind"] == "internal_id" else "英文缩写"
             print(f"WARN  L{h['line']} [{kind_lbl}] {h['token']} -> {h['snippet']}")
     return 0
+
+
+# ─────────────────────── 中文 STE 100% 简洁主动表达扫描（W2，MD / HTML） ───────────────────────
+
+STE_WEAK_VERB_RE = re.compile(r"进行|作出|呈现|录得|予以|加以")
+STE_BLACKLIST_RE = re.compile(
+    r"现金牛|冷热分化|冲出|砸钱|砸重|重金砸|扛两千|撑住|画饼|铁与电|烧钱|踩过坑|踩坑|火车头|裂痕|断崖|"
+    r"军备竞赛|跑赢|跑出|跑通|起量|走平|零轴|夹击|阵痛|造血|止血|黑箱|天花板|防线|老本事|拓荒|崩塌|击穿|瓦解|"
+    r"见顶|失速|内卷|完好无损|一模一样|罕见|空前|极其|极度|极低|极厚|严苛|强悍|厚实|显著|大幅|剧烈|飙升|"
+    r"暴涨|暴跌|骤降|激增|锐减|跳增|跳升|缩水|耗空|花光|老主业|实打实|余钱|门槛|本钱|押注|吞噬|反超|逆势|"
+    r"资本密度|结构性上移|制度性收敛|稳态复利|利润率中枢|盈利中枢|斜率|换挡|抓手|势能|赋能|闭环|摩擦|赔率|"
+    r"物理规律|心智|降维|锚点|坐标|硬闸|留痕|勾稽|晴雨表|剪刀差|安全垫|托底|买量|退坡|放量|失血|顺延|挂账|双尺子|穿透"
+)
+STE_PROSE_STOP_HEADING_RE = re.compile(
+    r"(?:^|[\s、：:])(?:3\.2|3\.3|完整财务|资料链接|手算台账|自算留痕|数据引用|免责声明)"
+)
+STE_FULL_STOP_HEADING_RE = re.compile(
+    r"(?:^|[\s、：:])(?:3\.3|6\.1|6\.2|资料链接|手算台账|自算留痕|数据引用索引|数据引用与原文定位|免责声明)"
+)
+_STE_MD_META_QUOTE_RE = re.compile(
+    r"^\s*>\s*(?:市场|准则|口径|报告期|报告类型|本期分析重点|行情与汇率截至|数据截至|数据来源|运行环境)[：:\s]"
+)
+_STE_DISCLAIMER_LINE_RE = re.compile(r"^\s*\*?\s*免责声明[：:]")
+_STE_SENT_SPLIT_RE = re.compile(r"[。！？]+")
+_STE_CLEAN_MARKERS_RE = re.compile(r"\*\*|\*|`")
+_STE_MD_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_STE_LIST_PREFIX_RE = re.compile(r"^\s*(?:>\s*)?(?:[-*+]|\d+\.)\s*")
+_STE_REF_TAG_RE = re.compile(r"\[\d+\]")
+_STE_DIV_NON_PROSE_CLASS_RE = re.compile(r"(?:^|\s)(?:kpi-grid|disclaimer)(?:\s|$)", re.I)
+
+
+class _STEHtmlExtractor(HTMLParser):
+    """提取 HTML 报告的正文句行与全文本可见行，分别用于 STE 句长与用词审计。"""
+
+    _SKIP_TAGS = frozenset({"head", "style", "script", "noscript", "template"})
+    _NON_PROSE_TAGS = frozenset({"header", "table", "svg", "h1", "h2", "h3", "h4", "h5", "h6"})
+    _BLOCK_TAGS = frozenset({
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section",
+        "article", "header", "footer", "li", "tr", "br", "hr", "text", "tspan",
+    })
+    _CELL_TAGS = frozenset({"td", "th"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._sup_depth = 0
+        self._non_prose_depth = 0
+        self._div_stack: List[Tuple[bool, bool]] = []  # (is_non_prose, is_disclaimer)
+        self._disclaimer_depth = 0
+        self._heading_tag: Optional[str] = None
+        self._heading_parts: List[str] = []
+        self._prose_stop_level: Optional[int] = None
+        self._full_stop_level: Optional[int] = None
+        self._buf: List[str] = []
+        self._buf_line: Optional[int] = None
+        self._buf_is_prose = False
+        self.visible_lines: List[Tuple[int, str]] = []
+        self.prose_lines: List[Tuple[int, str]] = []
+
+    def _current_is_prose(self) -> bool:
+        return (
+            self._prose_stop_level is None
+            and self._full_stop_level is None
+            and self._non_prose_depth == 0
+            and self._disclaimer_depth == 0
+        )
+
+    def _flush(self) -> None:
+        if self._buf:
+            text = re.sub(r"[ \t\r\n]+", " ", "".join(self._buf).replace("\xa0", " ")).strip()
+            if (
+                text
+                and self._buf_line is not None
+                and self._full_stop_level is None
+                and self._disclaimer_depth == 0
+                and not _STE_DISCLAIMER_LINE_RE.match(text)
+            ):
+                self.visible_lines.append((self._buf_line, text))
+                if self._buf_is_prose:
+                    self.prose_lines.append((self._buf_line, text))
+            self._buf = []
+            self._buf_line = None
+            self._buf_is_prose = False
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._flush()
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "sup":
+            self._sup_depth += 1
+            return
+        if t in ("h2", "h3"):
+            self._flush()
+            self._heading_tag = t
+            self._heading_parts = []
+            self._non_prose_depth += 1
+            return
+        if t in self._BLOCK_TAGS:
+            self._flush()
+        elif t in self._CELL_TAGS and self._buf:
+            self._buf.append(" | ")
+        if t in self._NON_PROSE_TAGS:
+            self._non_prose_depth += 1
+        elif t == "div":
+            cls = ""
+            for k, v in attrs:
+                if k.lower() == "class" and v:
+                    cls = v
+                    break
+            is_disc = bool(re.search(r"(?:^|\s)disclaimer(?:\s|$)", cls, re.I))
+            is_np = bool(_STE_DIV_NON_PROSE_CLASS_RE.search(cls))
+            self._div_stack.append((is_np, is_disc))
+            if is_np:
+                self._non_prose_depth += 1
+            if is_disc:
+                self._disclaimer_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "sup":
+            if self._sup_depth > 0:
+                self._sup_depth -= 1
+            return
+        if t in ("h2", "h3") and self._heading_tag == t:
+            htext = re.sub(r"[ \t\r\n]+", " ", "".join(self._heading_parts)).strip()
+            lvl = 2 if t == "h2" else 3
+            self._heading_tag = None
+            self._heading_parts = []
+            if self._full_stop_level is not None and lvl <= self._full_stop_level:
+                self._full_stop_level = None
+            if self._prose_stop_level is not None and lvl <= self._prose_stop_level:
+                self._prose_stop_level = None
+            if STE_FULL_STOP_HEADING_RE.search(htext):
+                self._full_stop_level = lvl
+                self._prose_stop_level = lvl
+            elif STE_PROSE_STOP_HEADING_RE.search(htext):
+                self._prose_stop_level = lvl
+            self._flush()
+            if self._non_prose_depth > 0:
+                self._non_prose_depth -= 1
+            return
+        if t in self._BLOCK_TAGS:
+            self._flush()
+        elif t in self._CELL_TAGS and self._buf:
+            self._buf.append(" | ")
+        if t in self._NON_PROSE_TAGS and self._non_prose_depth > 0:
+            self._non_prose_depth -= 1
+        elif t == "div" and self._div_stack:
+            is_np, is_disc = self._div_stack.pop()
+            if is_np and self._non_prose_depth > 0:
+                self._non_prose_depth -= 1
+            if is_disc and self._disclaimer_depth > 0:
+                self._disclaimer_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or self._sup_depth > 0:
+            return
+        if self._heading_tag is not None:
+            self._heading_parts.append(data)
+        if self._full_stop_level is not None or self._disclaimer_depth > 0:
+            return
+        if self._buf_line is None:
+            stripped = data.lstrip(" \t\r\n\xa0")
+            if not stripped:
+                return
+            lead_newlines = data[: len(data) - len(stripped)].count("\n")
+            self._buf_line = self.getpos()[0] + lead_newlines
+            self._buf_is_prose = self._current_is_prose()
+        self._buf.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._flush()
+
+
+def _extract_md_ste_lines(md_text: str) -> Tuple[List[Tuple[int, str]], List[Tuple[int, str]]]:
+    """提取 Markdown 的 (全篇可见行含标题表格, 正文纯散文行)，均在 ### 3.3 / ## 六、处止步。"""
+    cleaned = _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), md_text)
+    raw_lines = cleaned.splitlines()
+    visible_lines: List[Tuple[int, str]] = []
+    prose_lines: List[Tuple[int, str]] = []
+    fence: Optional[str] = None
+    prose_stop_level: Optional[int] = None
+    full_stop_level: Optional[int] = None
+
+    for idx, line in enumerate(raw_lines, start=1):
+        fm = _FENCE_RE.match(line.lstrip())
+        if fm:
+            marker = fm.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is not None:
+            continue
+
+        hm = HEADING_RE.match(line)
+        if hm:
+            lvl = len(hm.group(1))
+            htext = hm.group(2).strip()
+            if full_stop_level is not None and lvl <= full_stop_level:
+                full_stop_level = None
+            if prose_stop_level is not None and lvl <= prose_stop_level:
+                prose_stop_level = None
+            if STE_FULL_STOP_HEADING_RE.search(htext):
+                full_stop_level = lvl
+                prose_stop_level = lvl
+            elif STE_PROSE_STOP_HEADING_RE.search(htext):
+                prose_stop_level = lvl
+
+        if full_stop_level is not None or _STE_DISCLAIMER_LINE_RE.match(line):
+            continue
+
+        visible_lines.append((idx, line))
+        stripped = line.strip()
+        if prose_stop_level is not None or not stripped:
+            continue
+        if stripped.startswith(("|", "---", "#")) or _STE_MD_META_QUOTE_RE.match(line):
+            continue
+        prose_lines.append((idx, line))
+
+    return visible_lines, prose_lines
+
+
+def _extract_html_ste_lines(html_text: str) -> Tuple[List[Tuple[int, str]], List[Tuple[int, str]]]:
+    parser = _STEHtmlExtractor()
+    parser.feed(html_text)
+    parser.close()
+    return parser.visible_lines, parser.prose_lines
+
+
+def scan_ste_violations(
+    text: str,
+    *,
+    is_html: bool = False,
+    max_long_ratio: float = 0.05,
+) -> Dict[str, Any]:
+    """扫描 MD 或 HTML 是否符合中文 STE 100% 表达规范。"""
+    if is_html:
+        visible_lines, prose_lines = _extract_html_ste_lines(text)
+    else:
+        visible_lines, prose_lines = _extract_md_ste_lines(text)
+
+    total_sents = 0
+    long_sents: List[Dict[str, Any]] = []
+    ge3_commas: List[Dict[str, Any]] = []
+
+    for lineno, raw_line in prose_lines:
+        if _STE_MD_META_QUOTE_RE.match(raw_line) or _STE_DISCLAIMER_LINE_RE.match(raw_line):
+            continue
+        line = _STE_MD_INLINE_LINK_RE.sub(r"\1", raw_line)
+        for seg in _STE_SENT_SPLIT_RE.split(line):
+            s = _STE_LIST_PREFIX_RE.sub("", seg).strip()
+            s = _STE_REF_TAG_RE.sub("", s)
+            s = _STE_CLEAN_MARKERS_RE.sub("", s)
+            s = strip_parens(s).strip()
+            if len(s) < 8:
+                continue
+            total_sents += 1
+            if len(s) > 60:
+                long_sents.append({"line": lineno, "length": len(s), "text": s[:80]})
+            commas = s.count("，") + s.count("；")
+            if commas >= 3:
+                ge3_commas.append({"line": lineno, "commas": commas, "text": s[:80]})
+
+    long_ratio = (len(long_sents) / total_sents) if total_sents else 0.0
+    long_ratio_exceeded = len(long_sents) >= 2 and long_ratio > max_long_ratio
+
+    passive_bei: List[Dict[str, Any]] = []
+    weak_verbs: List[Dict[str, Any]] = []
+    blacklist: List[Dict[str, Any]] = []
+
+    for lineno, raw_line in visible_lines:
+        line = _sanitize_for_abbr_scan(raw_line)
+        if not line.strip():
+            continue
+        for m in re.finditer(r"被", line):
+            s_i = max(0, m.start() - 8)
+            e_i = min(len(line), m.end() + 8)
+            passive_bei.append({"line": lineno, "token": "被", "snippet": line[s_i:e_i].strip()})
+        for m in STE_WEAK_VERB_RE.finditer(line):
+            s_i = max(0, m.start() - 6)
+            e_i = min(len(line), m.end() + 6)
+            weak_verbs.append({"line": lineno, "token": m.group(0), "snippet": line[s_i:e_i].strip()})
+        for m in STE_BLACKLIST_RE.finditer(line):
+            s_i = max(0, m.start() - 6)
+            e_i = min(len(line), m.end() + 6)
+            blacklist.append({"line": lineno, "token": m.group(0), "snippet": line[s_i:e_i].strip()})
+
+    has_violations = bool(
+        long_ratio_exceeded or ge3_commas or passive_bei or weak_verbs or blacklist
+    )
+    return {
+        "total_sents": total_sents,
+        "long_sents": long_sents,
+        "long_ratio": long_ratio,
+        "long_ratio_exceeded": long_ratio_exceeded,
+        "ge3_commas": ge3_commas,
+        "passive_bei": passive_bei,
+        "weak_verbs": weak_verbs,
+        "blacklist": blacklist,
+        "has_violations": has_violations,
+    }
+
+
+def check_w2_ste(
+    text: str,
+    add,
+    *,
+    is_html: bool = False,
+    code: str = "W2",
+    max_long_ratio: float = 0.05,
+) -> None:
+    """W2：扫描 MD 或 HTML 是否符合中文 STE 100% 简洁主动表达规范（非阻断 PASS/WARN）。"""
+    res = scan_ste_violations(text, is_html=is_html, max_long_ratio=max_long_ratio)
+    prefix = "HTML " if is_html else ""
+    if not res["has_violations"]:
+        add(
+            "PASS",
+            code,
+            f"{prefix}STE 100% 简洁主动表达规范（长句>60字 {len(res['long_sents'])}/{res['total_sents']}={res['long_ratio']*100:.1f}%，逗号链/被字/弱动词/黑话均 0）",
+        )
+        return
+
+    parts: List[str] = []
+    if res["long_ratio_exceeded"]:
+        first_l = res["long_sents"][0]["line"]
+        parts.append(
+            f"超60字长句 {len(res['long_sents'])}/{res['total_sents']}={res['long_ratio']*100:.1f}%"
+            f"（上限 {max_long_ratio*100:.0f}%，首处@L{first_l}）"
+        )
+    if res["ge3_commas"]:
+        first_c = res["ge3_commas"][0]["line"]
+        parts.append(f"≥3逗号/分号句 {len(res['ge3_commas'])} 处（首处@L{first_c}）")
+    if res["passive_bei"]:
+        first_b = res["passive_bei"][0]["line"]
+        parts.append(f"「被」字 {len(res['passive_bei'])} 处（首处@L{first_b}）")
+    if res["weak_verbs"]:
+        uniq_w: List[str] = []
+        seen_w = set()
+        for h in res["weak_verbs"]:
+            lbl = f"{h['token']}@L{h['line']}"
+            if h["token"] not in seen_w:
+                seen_w.add(h["token"])
+                uniq_w.append(lbl)
+        parts.append(f"弱动词 {len(res['weak_verbs'])} 处（{'、'.join(uniq_w[:4])}）")
+    if res["blacklist"]:
+        uniq_bl: List[str] = []
+        seen_bl = set()
+        for h in res["blacklist"]:
+            lbl = f"{h['token']}@L{h['line']}"
+            if h["token"] not in seen_bl:
+                seen_bl.add(h["token"])
+                uniq_bl.append(lbl)
+        parts.append(f"黑话/比喻/夸张词 {len(res['blacklist'])} 处（{'、'.join(uniq_bl[:6])}）")
+
+    add("WARN", code, f"{prefix}检出 STE 100% 表达待改项：{'；'.join(parts)}")
 
 
 if __name__ == "__main__":

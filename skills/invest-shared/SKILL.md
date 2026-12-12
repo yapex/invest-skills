@@ -1,6 +1,6 @@
 ---
 name: invest-shared
-version: 1.2.5
+version: 1.3.0
 description: >
   投资业务 skill（财报拆解 / 排雷 / 3R / G3）的基础共享层：标准字段字典、数据包契约与校验器、
   判断准则、估值口径。业务 skill 只声明需要哪些标准字段，不关心数据从哪来；
@@ -28,7 +28,7 @@ metadata:
 | `scripts/validate_bundle.py` | 校验数据包结构、字段、累计/单位、来源层级、需求单、`issues`、`market_series` |
 | `scripts/bundle_io.py` | 读写、合并数据包（只填 `null` 不覆盖有值）、取排序 `series` / `market_series` |
 | `scripts/market_base.py` | 三市场（CN/HK/US）辅助与 `validate_market.py` 路由引擎 |
-| `scripts/report_lint.py` | 报告 lint CLI（支持 `--html`）、通用 Markdown 解析、共用 `W1` 告警（`check_w1_abbreviations`）与术语首现释义扫描（`--check-abbr`） |
+| `scripts/report_lint.py` | 报告 lint CLI（支持 `--html` 与可选 `with_ste`）、通用 Markdown 解析、共用 `W1` 告警（`check_w1_abbreviations`/`--check-abbr`）与 `W2` 中文 STE 100% 表达扫描告警（`scan_ste_violations`/`check_w2_ste`/`--check-ste`） |
 | `scripts/path_checker.py` | 文档相对路径指针巡检引擎 |
 | `scripts/requirements_diff.py` | 跨 skill / 跨市场需求单差集核查 |
 | `analysis-principles/` | 共通判断准则（L1/L2/L3 权威定义） |

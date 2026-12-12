@@ -505,3 +505,146 @@ def test_run_lint_cli_with_html_standalone_combined_and_missing_args(tmp_path, c
     assert exc.value.code == 2
 
 
+def test_scan_ste_violations_md_clean_vs_violations(tmp_path):
+    """STE 扫描器：合规短句主动稿返回零违规；长句/逗号链/被字/弱动词/黑话精准检出，且忽略 ### 3.3/## 六、资料区与代码块。"""
+    import subprocess
+
+    clean_md = "\n".join([
+        "# 示例公司 2026Q3 财报拆解",
+        "",
+        "> 市场：A股（中国企业会计准则）｜报告期：2026Q3｜币种：CNY",
+        "> 本期分析重点：核心业务盈利与现金流质量（这是超长但属于顶部元数据标签的说明字段，不应计入正文句长）",
+        "",
+        "## 核心结论",
+        "公司第三季度营收为 100.00 亿元。毛利率为 40.00%。核心业务保持稳健。",
+        "",
+        "## 六、资料链接与自算留痕",
+        "- 自算：`python3 scripts/calc_verify.py bundle.json --period 2026Q3`",
+        "- [1] 报告被审计机构出具无保留意见，并进行核验，呈现在附录，录得现金流，现金牛与黑箱也在附录出现。",
+        "```python",
+        "# 进行 呈现 录得 被 现金牛",
+        "```",
+    ])
+    clean_res = report_lint.scan_ste_violations(clean_md, is_html=False)
+    assert clean_res["has_violations"] is False, clean_res
+    assert clean_res["long_sents"] == []
+    assert clean_res["ge3_commas"] == []
+    assert clean_res["passive_bei"] == []
+    assert clean_res["weak_verbs"] == []
+    assert clean_res["blacklist"] == []
+
+    # 同样验证 ## 三、研究附录 下的 ### 3.3 也完全豁免
+    clean_v4_tail = "\n".join([
+        "# 示例公司 2026Q3 财报拆解",
+        "",
+        "## 核心结论",
+        "公司第三季度营收为 100.00 亿元。毛利率为 40.00%。",
+        "",
+        "### 3.3 数据引用索引与验算记录",
+        "- [1] 报告被审计，录得收益。",
+    ])
+    assert report_lint.scan_ste_violations(clean_v4_tail, is_html=False)["has_violations"] is False
+
+    bad_md = "\n".join([
+        "# 测试公司 2026Q3 财报拆解",
+        "",
+        "## 核心结论",
+        "尽管公司第三季度面临宏观压力，但管理层通过降本增效实现了利润率的短期回升，然而这种回升是否具备长期可持续性仍待下个季度观察。",
+        "与此同时，核心产品在海外市场遇到了激烈的价格竞争压力，并导致渠道库存明显积压，如果明年第一季度需求不能回暖就会继续拖累整体盈利。",
+        "公司核心产品毛利率大幅下滑，因为原材料价格暴跌后库存出现减值，导致利润率被进一步压缩，目前整体基本盘呈现出一定的阵痛。",
+        "这一现象需要进一步进行拆解，并作出解释，虽然现金牛业务仍在，但内部披露存在黑箱。",
+        "",
+        "### 3.3 数据引用索引与验算记录",
+        "- [1] `demo.txt` L10：录得营收，被审计。",
+    ])
+    bad_res = report_lint.scan_ste_violations(bad_md, is_html=False)
+    assert bad_res["has_violations"] is True
+    assert bad_res["long_ratio_exceeded"] is True
+    assert len(bad_res["long_sents"]) >= 2
+    assert len(bad_res["ge3_commas"]) >= 2
+    assert any(h["line"] == 6 for h in bad_res["passive_bei"])
+    weak_tokens = {h["token"] for h in bad_res["weak_verbs"]}
+    assert {"进行", "作出", "呈现"}.issubset(weak_tokens)
+    bl_tokens = {h["token"] for h in bad_res["blacklist"]}
+    assert {"大幅", "暴跌", "阵痛", "现金牛", "黑箱"}.issubset(bl_tokens)
+    assert not any(h["line"] >= 9 for h in bad_res["weak_verbs"])
+
+    bad_file = tmp_path / "bad_ste.md"
+    bad_file.write_text(bad_md, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_lint.py"), "--check-ste", str(bad_file), "--json"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["has_violations"] is True
+    assert payload["long_ratio_exceeded"] is True
+
+
+def test_check_w2_ste_html_and_cli_integration(tmp_path, capsys):
+    """STE W2 扫描 HTML 正文、表格与 SVG（跳过 style/script 与 ### 3.3），并验证 run_lint_cli(with_ste=True) 输出。"""
+    clean_html = "\n".join([
+        "<!DOCTYPE html><html><head><style>.x{content:'现金牛 被 进行'}</style>",
+        "<script>const x='暴跌 呈现';</script></head><body>",
+        "<header class='head'><div>市场：A股（这是元信息栏）</div></header>",
+        "<section id='summary'><h2>核心结论</h2>",
+        "<p>第三季度营收为 100 亿元。营业利润为 20 亿元。</p>",
+        "<svg><text>营收增长 10%</text></svg></section>",
+        "<section id='appendix'><h3>3.3 数据引用索引与验算记录</h3>",
+        "<p>报告录得收益并被审计，这里不受正文限制。</p></section>",
+        "</body></html>",
+    ])
+    clean_events = []
+    report_lint.check_w2_ste(
+        clean_html,
+        lambda st, code, desc: clean_events.append((code, st, desc)),
+        is_html=True,
+        code="W2",
+    )
+    assert len(clean_events) == 1
+    assert clean_events[0][0] == "W2" and clean_events[0][1] == "PASS"
+
+    bad_html = "\n".join([
+        "<!DOCTYPE html><html><head><style>.ok{}</style></head><body>",
+        "<section id='summary'><h2>核心结论</h2>",
+        "<p>本季度收入呈现大幅下滑，利润率被压缩，目前处于明显的阵痛期<sup>[1]</sup>。</p>",
+        "<svg><text>现金牛业务被挤压</text></svg>",
+        "</section></body></html>",
+    ])
+    warn_events = []
+    report_lint.check_w2_ste(
+        bad_html,
+        lambda st, code, desc: warn_events.append((code, st, desc)),
+        is_html=True,
+        code="W2-HTML",
+    )
+    assert len(warn_events) == 1
+    code, st, desc = warn_events[0]
+    assert code == "W2-HTML" and st == "WARN"
+    assert "被" in desc and "呈现" in desc and "现金牛" in desc
+
+    # run_lint_cli 默认 with_ste=False 保持兼容，显式传 with_ste=True 时额外产出 W2 / W2-HTML
+    md = tmp_path / "r.md"
+    md.write_text("# 报告\n\n自由现金流（FCF）为 20 亿元。主业稳健。\n", encoding="utf-8")
+    bad_hp = tmp_path / "bad_ste.html"
+    bad_hp.write_text(bad_html, encoding="utf-8")
+
+    def fake_check(txt, mode="cloud"):
+        return [("H1", "PASS", "ok")]
+
+    rc = report_lint.run_lint_cli(
+        fake_check,
+        "demo",
+        with_mode=True,
+        with_html=True,
+        with_ste=True,
+        argv=["--md", str(md), "--html", str(bad_hp), "--json"],
+    )
+    assert rc == 0
+    rows = {(r["code"], r["status"]) for r in json.loads(capsys.readouterr().out)}
+    assert ("H1", "PASS") in rows
+    assert ("W1-HTML", "PASS") in rows
+    assert ("W2-HTML", "WARN") in rows
+
+
+
