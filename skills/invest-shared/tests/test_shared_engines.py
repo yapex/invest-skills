@@ -422,3 +422,86 @@ def test_scan_unexplained_abbreviations_html_and_cli(tmp_path):
     payload = json.loads(proc.stdout)
     assert {row["token"] for row in payload} == {"DSO", "CT-03"}
 
+
+def test_check_w1_abbreviations_pass_warn_and_html_mode():
+    clean_events = []
+    report_lint.check_w1_abbreviations(
+        "# 报告\n\n应收账款周转天数（DSO）106 天。\n",
+        lambda st, code, desc: clean_events.append((code, st, desc)),
+        is_html=False,
+        code="W1",
+    )
+    assert clean_events == [("W1", "PASS", "常见英文缩写与内部编号首现释义规范（0 处裸现）")]
+
+    # HTML PASS 带 HTML 前缀；超过 12 处命中附 "等共 N 处" 截断提示
+    html_clean = []
+    report_lint.check_w1_abbreviations(
+        "<html><body><p>自由现金流（FCF）稳定。</p></body></html>",
+        lambda st, code, desc: html_clean.append((code, st, desc)),
+        is_html=True,
+        code="W1-HTML",
+    )
+    assert html_clean == [("W1-HTML", "PASS", "HTML 常见英文缩写与内部编号首现释义规范（0 处裸现）")]
+
+    many_tokens = " ".join([
+        "DSO", "DIO", "DPO", "TTM", "OCF", "FCF", "SBC",
+        "HTM", "RevPAR", "SAMR", "EBITDA", "EBIT", "CapEx", "CT-03",
+    ])
+    warn_events = []
+    report_lint.check_w1_abbreviations(
+        f"<p>{many_tokens}</p>",
+        lambda st, code, desc: warn_events.append((code, st, desc)),
+        is_html=True,
+        code="W1",
+    )
+    assert len(warn_events) == 1
+    code, st, desc = warn_events[0]
+    assert code == "W1" and st == "WARN"
+    assert "检出 14 处" in desc
+    assert "等共 14 处" in desc
+
+
+def test_run_lint_cli_with_html_standalone_combined_and_missing_args(tmp_path, capsys):
+    md = tmp_path / "r.md"
+    md.write_text("# 报告\n\n自由现金流（FCF）健康。\n", encoding="utf-8")
+    bad_html = tmp_path / "bad.html"
+    bad_html.write_text(
+        "<html><body><div class='kpi'>DSO 88 天</div><svg><text>CT-03 指标</text></svg></body></html>",
+        encoding="utf-8",
+    )
+
+    def fake_check(txt, mode="cloud"):
+        return [("S1", "PASS", f"ok:{mode}")]
+
+    # 1) 独立 --html -> W1 WARN, exit 0
+    rc_only_html = report_lint.run_lint_cli(
+        fake_check,
+        "demo",
+        with_mode=True,
+        with_html=True,
+        argv=["--html", str(bad_html), "--json"],
+    )
+    assert rc_only_html == 0
+    rows_only = json.loads(capsys.readouterr().out)
+    assert [r["code"] for r in rows_only] == ["W1"]
+    assert rows_only[0]["status"] == "WARN"
+    assert "DSO@L1" in rows_only[0]["desc"] and "CT-03@L1" in rows_only[0]["desc"]
+
+    # 2) --md + --html -> 业务断言 + W1-HTML
+    rc_both = report_lint.run_lint_cli(
+        fake_check,
+        "demo",
+        with_mode=True,
+        with_html=True,
+        argv=["--md", str(md), "--html", str(bad_html), "--mode", "local", "--json"],
+    )
+    assert rc_both == 0
+    rows_both = json.loads(capsys.readouterr().out)
+    assert [(r["code"], r["status"]) for r in rows_both] == [("S1", "PASS"), ("W1-HTML", "WARN")]
+
+    # 3) 既无 --md 也无 --html -> argparse 退出码 2
+    with pytest.raises(SystemExit) as exc:
+        report_lint.run_lint_cli(fake_check, "demo", with_mode=True, with_html=True, argv=[])
+    assert exc.value.code == 2
+
+

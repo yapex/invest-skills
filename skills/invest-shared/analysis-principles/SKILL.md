@@ -1,6 +1,6 @@
 ---
 name: analysis-principles
-version: 1.1.1
+version: 1.1.2
 description: Use when 做财报拆解、3R 分析、排雷等投资分析。判断方法共通层。
 author: YaPEX % AI
 license: MIT
@@ -94,7 +94,7 @@ metadata:
 | skill | 继承部分 | 各自保留部分 |
 |---|---|---|
 | `earnings-teardown` | §一–§八 | 7 节结论前置骨架、三层滚动窗口（1Q/TTM/前两年年报）、侦探式三阶六向雷达、固化计算器与五恒等式、电话会 L1.5 对账、Q1–Q3 实质门与 W1 术语首现告警、`adapters/` 插件 |
-| `3r-framework` | §一–§八 | 3R v3.0 十项核心骨架（含 B3 提价权检验）、`adapters/` 插件、FCF 滚动基金、归档 |
-| `risk-scan` | §一–§八 | 统一排雷规则（Layer 0 + M1–M5 + C1–C7 + Layer 2）、8 段 `run_bundle.py`、结论前置 6 节骨架、S2/Q1–Q2/V1 实质门、`adapters/` 插件 |
+| `3r-framework` | §一–§八 | 3R v3.0 十项核心骨架（含 B3 提价权检验）、反易得性偏差竞品对照与黑箱归因边界、W1 术语首现告警、`adapters/` 插件、FCF 滚动基金、归档 |
+| `risk-scan` | §一–§八 | 统一排雷规则（Layer 0 + M1–M5 + C1–C7 + Layer 2）、8 段 `run_bundle.py`、结论前置 6 节骨架、S2/Q1–Q2/V1 实质门与 W1 术语首现告警、反易得性偏差与黑箱归因边界、`adapters/` 插件 |
 
 **冲突时**：来源分级与判断纪律以本 skill 为准；报告交付形态以各自 skill 为准。

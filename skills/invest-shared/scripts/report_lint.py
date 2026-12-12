@@ -4,7 +4,8 @@
 供各业务 skill 的 `scripts/lint_report.py` 与 `scripts/report_assertions.py` 复用：
 - `load_assertions_module`：按路径以独立别名加载同目录断言模块，避免跨 skill 同名冲突
 - `format_lint_results`：统一输出格式化（PASS 只打编号，FAIL/SKIP/WARN 展开说明，--json）
-- `run_lint_cli`：统一 CLI 驱动（支持 `--mode cloud|local` 与 `--charts`/`--skip-fieldwork` 两类参数）
+- `run_lint_cli`：统一 CLI 驱动（支持 `--mode cloud|local`、`--html` 与 `--charts`/`--skip-fieldwork` 参数）
+- `check_w1_abbreviations`：共用的 MD/HTML 英文缩写与内部编号首现释义扫描告警（`W1` / `W1-HTML`）
 - Markdown 解析工具：`HEADING_RE`、`SEP_ROW_RE`、`PYSCRIPT_RE`、`strip_parens`、
   `find_heading_section`、`count_table_data_rows`
 """
@@ -119,14 +120,18 @@ def run_lint_cli(
     *,
     with_mode: bool = True,
     with_charts: bool = False,
+    with_html: bool = False,
     md_help: str = "待 lint 的报告 md",
     mode_help: str = "验收模式：cloud（默认，云端手算台账正证据制且禁 *.py）或 local（本机脚本留痕）",
+    html_help: str = "可选：待检查英文缩写/内部编号首现释义的 HTML 文件（可单独使用或与 --md 同用）",
     json_help: str = "输出 JSON 结果数组（code / status / desc）",
     argv=None,
 ) -> int:
-    """统一报告 lint CLI 入口，返回退出码（0 / 1）。"""
+    """统一报告 lint CLI 入口，返回退出码（0 / 1；参数不足退出 2）。"""
     ap = argparse.ArgumentParser(description=description)
-    ap.add_argument("--md", required=True, help=md_help)
+    ap.add_argument("--md", required=not with_html, default=None, help=md_help)
+    if with_html:
+        ap.add_argument("--html", default=None, help=html_help)
     if with_mode:
         ap.add_argument(
             "--mode",
@@ -140,33 +145,47 @@ def run_lint_cli(
     ap.add_argument("--json", action="store_true", help=json_help)
     args = ap.parse_args(argv)
 
-    md = Path(args.md).expanduser().resolve()
-    md_text = md.read_text(encoding="utf-8")
+    if with_html and not args.md and not getattr(args, "html", None):
+        ap.error("请至少提供 --md 或 --html 之一")
 
-    if with_charts:
-        if args.charts:
-            c = Path(args.charts).expanduser()
-            charts_exists = c.is_file() and c.stat().st_size > 0
-            charts_optional = False
+    results = []
+    if args.md:
+        md = Path(args.md).expanduser().resolve()
+        md_text = md.read_text(encoding="utf-8")
+
+        if with_charts:
+            if args.charts:
+                c = Path(args.charts).expanduser()
+                charts_exists = c.is_file() and c.stat().st_size > 0
+                charts_optional = False
+            else:
+                charts_exists = any(
+                    f.is_file() and f.stat().st_size > 0
+                    for f in md.parent.glob("CHARTS-*.md")
+                )
+                charts_optional = True
+            results = list(check_fn(
+                md_text,
+                charts_exists,
+                skip_fieldwork=args.skip_fieldwork,
+                md_path=None,
+                transcripts_dir=None,
+                h8_mode="skip",
+                charts_optional=charts_optional,
+            ))
+        elif with_mode:
+            results = list(check_fn(md_text, mode=args.mode))
         else:
-            charts_exists = any(
-                f.is_file() and f.stat().st_size > 0
-                for f in md.parent.glob("CHARTS-*.md")
-            )
-            charts_optional = True
-        results = check_fn(
-            md_text,
-            charts_exists,
-            skip_fieldwork=args.skip_fieldwork,
-            md_path=None,
-            transcripts_dir=None,
-            h8_mode="skip",
-            charts_optional=charts_optional,
+            results = list(check_fn(md_text))
+
+    if with_html and args.html:
+        html_text = Path(args.html).expanduser().resolve().read_text(encoding="utf-8")
+        check_w1_abbreviations(
+            html_text,
+            lambda st, c, d: results.append((c, st, d)),
+            is_html=True,
+            code="W1-HTML" if args.md else "W1",
         )
-    elif with_mode:
-        results = check_fn(md_text, mode=args.mode)
-    else:
-        results = check_fn(md_text)
 
     text, code = format_lint_results(results, as_json=args.json)
     print(text)
@@ -466,6 +485,33 @@ def scan_unexplained_abbreviations(
 
     findings.sort(key=lambda item: (item["line"], item["token"]))
     return findings
+
+
+def check_w1_abbreviations(
+    text: str,
+    add,
+    *,
+    is_html: bool = False,
+    code: str = "W1",
+) -> None:
+    """W1：扫描 MD 或 HTML 正文英文缩写与内部编号首现释义（非阻断 PASS/WARN）。"""
+    hits = scan_unexplained_abbreviations(text, is_html=is_html)
+    prefix = "HTML " if is_html else ""
+    if not hits:
+        add("PASS", code, f"{prefix}常见英文缩写与内部编号首现释义规范（0 处裸现）")
+        return
+    parts = []
+    for h in hits[:12]:
+        suffix = "·内部编号" if h["kind"] == "internal_id" else ""
+        parts.append(f"{h['token']}@L{h['line']}{suffix}")
+    if len(hits) > 12:
+        parts.append(f"等共 {len(hits)} 处")
+    preview = "、".join(parts)
+    add(
+        "WARN",
+        code,
+        f"检出 {len(hits)} 处首现未释义英文缩写/内部编号（{preview}），请于全文首次出现处补中文全称与简明释义",
+    )
 
 
 def _main_abbr_cli(argv=None) -> int:
