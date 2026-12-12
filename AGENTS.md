@@ -10,7 +10,7 @@
 ```
 skills/
 ├── invest-shared/       字段字典、数据包契约、校验器、判断准则（基础层，纯标准库，必须与其余 skill 同级安装）
-├── earnings-teardown/   财报拆解 v3.0（侦探式三阶六向雷达 + 1Q/4Q TTM/前两年年报三层滚动引擎 + 7 节骨架 + adapters/ 插件 + Q1–Q3 实质门与 W1 术语告警，纯标准库）
+├── earnings-teardown/   财报拆解 v4.0（议题优先级推进 + 动态分析透镜 + 4 段论文式骨架 + 1Q/4Q TTM/2Y 三层滚动引擎 + adapters/ 硬触发器 + Q1–Q3/W1/W2(STE 100%) 验收，纯标准库）
 ├── risk-scan/           财报排雷 v2.0（统一自洽规则 + 8 段 run_bundle + 结论前置 6 节骨架 + adapters/ 插件，纯标准库兼容）
 ├── 3r-framework/        3R v3.0 十项核心 + B3 提价权检验 + adapters/ 触发插件（标准库 + 可选 matplotlib）
 └── data-pipeline/       联网数据生产者（V2 Filings-First：L1 财报核心 → L1.5 电话会 → L2 兜底与行情；独立 pyproject.toml + uv 管理第三方依赖，零 acorn 依赖）
@@ -130,7 +130,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 230 / earnings-teardown 294 / risk-scan 164 / 3r-framework 185**（4 个核心 skill 合计 **873 passed**）+ **data-pipeline 151 passed**（全仓合计 **1024 passed**）。
+当前基线：**invest-shared 232 / earnings-teardown 301 / risk-scan 164 / 3r-framework 185**（4 个核心 skill 合计 **882 passed**）+ **data-pipeline 151 passed**（全仓合计 **1033 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
@@ -159,6 +159,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | `earnings-teardown` v3.0 三层滚动窗口与侦探式三阶六向雷达重构 | 已完成并验证（2026-12-11 `v3.0.0`；2026-12-12 `v3.0.1` 携程伴读 3 条整改）：`v3.0.0` 拆分 `calc_verify.py`、新增 `_rolling_window.py`（1Q/TTM/2Y-FY 三层滚动）、确立侦探式三阶六向破案法并升级 `Q1` 实质门；`v3.0.1` 落地反数据易得性偏差同行雷达、披露黑箱禁打包单因归因（严格隔离 L1 实锤与 L3 推论）及 `W1` MD/HTML 英文缩写与内部编号首现释义告警（协同 `invest-shared v1.2.4` + `analysis-principles v1.1.1`）；全仓核心 4 skill **867 passed**（含 `data-pipeline` 合计 **1018 passed**） |
 | `risk-scan` v2.0 统一规则、Layer 1 固化体检与实质门重构 | 已完成并验证（2026-12-10，v2.0.0 → v2.0.2）：新增纯标准库 `calculators/calc_layer1_signals.py` 接入 `run_bundle.py` `[8/8]`（存贷双高与季报自动年化现金收益率 / 严格相邻年度与同年对齐的存货周转与资产背离 / 存货陷阱三信号 / 减值优先利润四分法与扣非占比 / 严格相邻净现比与 R066 透支分红）；修补港股 `core_optional_other_income_absent=True`、`calc_solvency.py` 标准速动 `(current_assets - inventory) / current_liabilities` 口径对齐与负成本/费用 `warnings` 告警；`SKILL.md` 并行加载 `analysis-principles` 并精简为 6 步主干，`rules-methodology.md` 建立自洽闭环 `Layer 0 + M1–M5 + C1–C7 + Layer 2` 规则表（废除冲突的 `segments/01–10`、`DISTILLED.md` 与误留 HTML，说明归档 `references/archive/README.md`），非制造业/财务子公司/主动被动下滑/可选排优抽离至 `adapters/` 4 插件；新建结论前置 6 节模板 `templates/report-template.md`，`report_assertions.py` 放宽普通说明 bullet 误杀但全量拦截内部禁词、升级结论置顶 `S1` 与反绕过 `S2`/`Q1`/`Q2`/`V1`（10 项全绿）；移除固定 HTML 转换脚本绑定；全仓合计 **994 passed**（沙箱 4 skill `843` + `data-pipeline` `151`） |
 | 携程伴读 3 条反馈推广至 `3r-framework` 与 `risk-scan` | 已完成并验证（2026-12-12）：① `invest-shared v1.2.5` 下沉共用 `check_w1_abbreviations` 与 `run_lint_cli(..., with_html=True)`，`analysis-principles v1.1.2` 同步分工表；② `3r-framework v3.0.4` 与 `risk-scan v2.0.4` 接入 `W1` / `--html`（`W1-HTML`）非阻断告警、补齐样例与模板首现中文释义，并落地反数据易得性偏差（必纳全球透明上市龙头、综合巨头 L1+定性互证、上游供给查上市上游 L1）与披露黑箱禁打包单因归因规则；核心 4 skill **873 passed**，全仓合计 **1024 passed** |
+| `earnings-teardown` v4.0.0 议题优先架构重构与 STE 100% 升级 | 已完成并验证（2026-12-12）：① `invest-shared v1.3.0` + `analysis-principles v1.2.0` 新增 `check_w2_ste`（MD/HTML 含 SVG 中文 STE 100% 简洁主动无黑话告警，`W2` / `W2-HTML`）；② `earnings-teardown v4.0.0` 重构为「核心结论 → 一、核心议题拆解 → 二、基本盘与财务状况核查 → 三、研究附录（3.1/3.2/3.3）」论文式 4 段骨架与「动态分析透镜」，去除隐喻化表达与三行样板，`adapters/` 收敛为硬会计与行业防坑触发器（不固化公司档案/竞品清单）；③ `report_assertions.py` 与 `lint_report.py` / `accept_report.py` 双向兼容 v4/v3 骨架并接入 `W2`，新增 `test_report_gates_v4.py`（+7 单测）；核心 4 skill **882 passed**，全仓合计 **1033 passed** |
 
 ## 十、常见坑
 

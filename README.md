@@ -5,7 +5,7 @@
 | skill | 做什么 | 运行环境 | 需求单（必需 / 可选字段） | `market_series` 行情序列 |
 |---|---|---|---|---|
 | [`skills/invest-shared`](skills/invest-shared/SKILL.md) | **基础层**：标准字段字典、数据包契约与校验器（含 `market_series` 日 / 周 / 月序列段）、判断准则、估值口径。纯 Python 标准库 | 通用（Python 3.10+，轻量依赖） | —（定义契约） | 定义契约 |
-| [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解（v2.0.2）**：对已发布的季报 / 中报 / 年报做结论前置、7 节精简骨架逐项拆解（单季+累计双看、扣非底色、五恒等式硬闸+比率桥/归属/转固穿透、`adapters/` 按需插件、电话会 L1.5 原文对账与 Q1–Q3 实质门） | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
+| [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解（v4.0.0）**：议题优先级推进（核心结论→核心议题拆解→基本盘核查→论文式附录 3.1–3.3）+ 动态分析透镜 + 三层滚动窗口（1Q/TTM/2Y）+ 五恒等式硬闸/比率桥穿透、`adapters/` 硬触发器、L1.5 原文对账与 Q1–Q3/W1/W2（STE 100%）验收 | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
 | [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷（v2.0.2）**：统一自洽规则体系（Layer 0 硬伤+公告全量扫描 / M1–M5 五模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），8 段 `run_bundle.py` 自动体检、`adapters/` 按需插件、结论前置 6 节骨架与 Q1–Q2/S2 实质门 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
 | [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R v3.0 穿透与估值**：M0 + B1–B6（含 `pricing_power.py` B3 提价权检验）+ P1–P2 + V1（DCF + Reverse DCF）十年序列判卷，输出买入区间 + 卖出三线 + H1–H5 证伪表；行业/场景插件在 `adapters/`（含按需触发的 G3 `scripts/g3_valuation.py`）+ **可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 22 / 33 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
 | [`skills/data-pipeline`](skills/data-pipeline/SKILL.md) | **联网数据生产者（V2 Filings-First）**：L1 财报核心（CNINFO/HKEX 全三大表解析 + SEC XBRL L1 + 港股原币归位防 HKD 污染 + L1/L2 对账告警）→ L1.5 电话会索引 → L2 行情与兜底，支持 `--symbols` 并发构建与延迟基准，按契约产出 `bundle.json` + `manifest.json`，零 `acorn` 依赖 | **联网环境**（自带 `pyproject.toml` 由 `uv` 独立管理） | —（上游生产者） | 生产 `close`（不复权增量拼接）与 `pe_ttm` |
@@ -27,23 +27,23 @@ invest-skills/
     │   ├── data-bundle.md     数据包契约（人读）：fields + market_series + issues + 需求单格式 + 校验器退出码
     │   ├── scripts/           validate_bundle.py、bundle_io.py、shared_locator.py、market_base.py、path_checker.py、report_lint.py …
     │   ├── analysis-principles/  判断准则（来源等级 L1/L2/L3 的权威定义）、valuation-params.md 估值口径
-    │   ├── tests/             225 单测（含契约、底座定位、三大引擎、联合云端清单、Docker 打包、仓内卫生）
+    │   ├── tests/             232 单测（含契约、底座定位、三大引擎、联合云端清单、Docker 打包、仓内卫生）
     │   └── paths.py, platform.toml, archiving.md, charting.md …  本机工作流适配，第三方可忽略
-    ├── earnings-teardown/     财报拆解（v2.0 精简主干 + 7 节骨架 + adapters/ 插件）
+    ├── earnings-teardown/     财报拆解（v4.0 议题优先 4 段骨架 + 动态透镜 + adapters/ 硬触发器）
     │   ├── SKILL.md           方法论与流程（路径相对本目录；跨 skill 写 ../invest-shared/…）
     │   ├── data-requirements.md 需求单：35 必需 / 25 可选 + 非标量材料 + 缺失处置（分市场见 markets/）
-    │   ├── adapters/          6 个按需触发插件（us-megacap / financial-subsidiary / cyclical-and-liquor / deep-interactive / incremental-check / retail-chain-media）
-    │   ├── scripts/           calc_verify.py（--period 自算+五恒等式+质量穿透）、lint_report.py（--mode cloud|local）、accept_report.py、validate_market.py、check_paths.py …
+    │   ├── adapters/          6 个硬会计与行业防坑触发插件（us-megacap / financial-subsidiary / cyclical-and-liquor / deep-interactive / incremental-check / retail-chain-media）
+    │   ├── scripts/           calc_verify.py（1Q/TTM/2Y 三层滚动+五恒等式+质量穿透）、lint_report.py（含 Q1–Q3 / W1 / W2 STE 100% 验收）、accept_report.py、validate_market.py、check_paths.py …
     │   ├── examples/          sample-bundle.json、cloud-report-sample.md
-    │   ├── references/        rules-methodology.md、rules-numeric.md、report-narrative.md、local-orchestration.md、archive/（含历史判例与公司画像样例）… ；templates/ report-template.md
-    │   └── tests/             275 单测（pytest）
+    │   ├── references/        rules-methodology.md、rules-numeric.md、report-narrative.md、local-orchestration.md、archive/（含历史判例与归档案例）… ；templates/ report-template.md
+    │   └── tests/             301 单测（pytest）
     ├── risk-scan/             财报排雷（v2.0 统一规则 + 8 段固化体检 + 结论前置 6 节骨架 + adapters/ 插件）
     │   ├── SKILL.md  data-requirements.md（42 必需 / 36 可选 + market_series.close；分市场见 markets/）
     │   ├── adapters/          4 个按需触发插件（industry-red-flags / financial-subsidiary / strategic-decline / long-term-scoring）
     │   ├── calculators/       run_bundle.py 统一入口：8 类固化指标（CAGR / 周转率 / 收现比 / Layer 2 / 波动率 / 偿债 / Layer 1 自动体检 / 财务子公司 OCF，纯标准库兼容）
     │   ├── scripts/           validate_market.py、lint_report.py、check_report.py、check_paths.py
     │   ├── references/        rules-methodology.md、output-format.md、pitfalls-full.md、local-orchestration.md、archive/；templates/ report-template.md；examples/
-    │   └── tests/             161 单测（pytest）
+    │   └── tests/             164 单测（pytest）
     ├── 3r-framework/          3R v3.0 穿透与估值（十项核心骨架 + 提价权量化 + adapters/ 插件）
     │   ├── SKILL.md  data-requirements.md（22 必需含 5 项 degraded / 33 可选 + market_series.close / pe_ttm；分市场见 markets/）
     │   ├── adapters/          6 个按需触发插件（heavy-asset-g3 / bidding-2g2b / regulated-utility / cigar-butt / quick-screen / triage-refresh）
@@ -51,7 +51,7 @@ invest-skills/
     │   │                      roiic / market_position / consistency / dcf_scenario / implied_growth_revalue / g3_valuation / validate_market / lint_report / check_paths …
     │   ├── templates/charts/  render_charts.py、build_pe_series.py：可选离线出图（matplotlib + numpy）
     │   ├── references/        pricing-power-crisis-test.md、report-narrative.md、pitfalls-full.md、local-orchestration.md、archive/ …；cases/ examples/
-    │   └── tests/             182 单测（pytest）
+    │   └── tests/             185 单测（pytest）
     └── data-pipeline/         联网数据生产者（V2 Filings-First；自带 pyproject.toml 由 uv 独立管理，零 acorn 依赖）
         ├── SKILL.md  pyproject.toml  uv.lock
         ├── scripts/           data_pipeline.py（9 子命令 CLI）、bench_pipeline.py（延迟基准）、core/、providers/（14 源）、builders/、storage/、tools/、check_paths.py
@@ -199,7 +199,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 ## 快速上手 / 验收命令
 
 ```bash
-# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 994 单测；验完可用 docker rmi invest-skills:local 清理镜像）
+# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 1033 单测；验完可用 docker rmi invest-skills:local 清理镜像）
 ./invest-docker test
 
 # 1) 校验示例包：拿各自的需求单校验各自的示例包，三个都应 "0 ERROR, 0 WARN, 0 缺口"（exit 0）
@@ -222,12 +222,12 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（225 + 275 + 161 + 182 = 843）
+# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（232 + 301 + 164 + 185 = 882）
 uv run --isolated --no-project --python 3.10 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
   python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
 
-# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 994 passed）
+# 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 1033 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/data_pipeline.py doctor
 uv run --project skills/data-pipeline python skills/data-pipeline/scripts/bench_pipeline.py sh600519 hk00700 usAAPL --no-cache

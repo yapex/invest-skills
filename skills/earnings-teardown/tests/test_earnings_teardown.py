@@ -2716,18 +2716,26 @@ def test_f3_supports_14_section_template_and_rejects_sec10_silence_only(tmp_path
 
 
 def test_report_template_aligned_with_assertions():
-    """templates/report-template.md 与 7 节精简骨架及实质门对齐，不含隐藏勘查注释或过时节号。"""
+    """templates/report-template.md 与 v4 四段骨架及实质门对齐，不含隐藏勘查注释或过时节号。"""
     tpl = (SKILL_DIR / "templates" / "report-template.md").read_text(encoding="utf-8")
     for expected in (
-        "## 结论",
-        "## 一、基本盘与经营质量",
-        "## 二、盈利与现金质量",
-        "### 5.1 判断—证伪对照表",
-        "### 5.2 沉默登记与未答之问",
-        "## 六、资料链接与自算留痕",
+        "## 核心结论",
+        "## 一、核心议题拆解",
+        "## 二、基本盘与财务状况核查",
+        "### 3.1 判断—证伪对照表",
+        "**管理层沉默登记",
+        "### 3.2 完整财务与对标底表",
+        "### 3.3 数据引用索引与验算记录",
     ):
         assert expected in tpl, f"report-template.md 缺少 {expected}"
-    for stale in ("SKILL.md §7.10", "SKILL.md §六", "### 勘查记录·"):
+    for stale in (
+        "SKILL.md §7.10",
+        "SKILL.md §六",
+        "### 勘查记录·",
+        "### 5.1",
+        "### 5.2",
+        "## 六、资料链接",
+    ):
         assert stale not in tpl, f"report-template.md 残留过时引用或隐藏勘查块 {stale}"
 
 
