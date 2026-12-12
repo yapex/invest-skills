@@ -23,7 +23,7 @@
    cd <ob-wiki 根> && uv run python scripts/wiki.py page --type entity --name <公司名> --file $INVEST_TMP/scratch/entity_update.md
    ```
    快照须含逐节全文（v2.0 精简骨架含 `## 结论` + 5 个正文节 + `## 数据口径`）；`page` 只写新增/解除雷点与风险等级变化增量；交付文末附归档路径。
-2. **HTML 呈现自由化**：Markdown 为归档与门禁验收真源；不再绑定固定转换脚本或 HTML 模板，如需交付 HTML，由 Agent 根据自身审美基于成稿 MD 直接生成独立单文件 HTML（与 MD 同主名 `{公司名}_{期间}排雷报告.html`，含图时做好内嵌与视觉自查；Hermes 推送，桌面工作区置于会话工作区后展示）；配图见 `../invest-shared/charting.md`。
+2. **HTML 呈现自由化**：Markdown 为归档与门禁验收真源；不再绑定固定转换脚本或 HTML 模板，如需交付 HTML，由 Agent 根据自身审美基于成稿 MD 直接生成独立单文件 HTML（与 MD 同主名 `{公司名}_{期间}排雷报告.html`，正文字号 `≥16px`、适配浅深色模式高对比度、含图时做好内嵌与视觉自查，并用 `python3 scripts/lint_report.py --html <报告.html>` 复核无首现未释义英文缩写/内部编号；Hermes 推送，桌面工作区置于会话工作区后展示）；配图见 `../invest-shared/charting.md`。
 3. **自检与 track.py**：改 skill 必跑 `python3 scripts/check_paths.py --all-docs`（MISS=0）；收尾按 `../invest-shared/archiving.md` §五入账并核销 `track.py`。
 
 ## 四、平台适配

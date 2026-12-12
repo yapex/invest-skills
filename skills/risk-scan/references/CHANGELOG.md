@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.0.4**（2026-12-12）：**伴读三项共性反馈推广**——① `scripts/report_assertions.py` 接入 `W1`（调用 `../invest-shared/scripts/report_lint.py` `check_w1_abbreviations`）检测 MD 正文首现未附中文全称的英文缩写与内部编号（非阻断 `WARN`），`scripts/lint_report.py` 启用 `with_html=True` 支持 `--html` 单独及 `--md --html` 联合扫描（`W1-HTML`）；② 补齐 `examples/cloud-report-sample.md`（`OCF`）与 `templates/report-template.md`（`CAGR`/`FCF`/`OCF`）首现释义，样例过 11 项 lint 且 `check_report.py` 维持 `FAIL 0 · WARN 0`；③ 更新 `SKILL.md`、`references/rules-methodology.md`、`references/output-format.md` 与 `references/local-orchestration.md`，落实异常排查反数据易得性偏差（必纳全球透明上市龙头、综合体巨头 L1+定性互证、上游供给查上市上游 L1）、披露黑箱禁打包单因归因与 L1/L3 隔离、全格式首现中文释义及 HTML `≥16px`/明暗对比自检规范。
 - **v2.0.3**（2026-12-11）：**引用定位文末集中（正文零裸定位）**——`scripts/report_assertions.py` `check_q2()` 新增正文拦截（在「关键证据索引表」「数据口径」「免责」之外的正文出现 `L10+`/`第N行` 或 `*.txt/*.htm/*.html/*.pdf` 即判 `Q2 FAIL` 并提示移至文末）；同步更新 `SKILL.md`、`references/output-format.md`、`templates/report-template.md` 与 `examples/cloud-report-sample.md`。
 - **v2.0.2**（2026-12-10）：移除固定 `tools/build_report_html.py` 转换绑定（归档 HTML 模板已于 v2.0.0 移除），更新 `references/local-orchestration.md`、`references/output-format.md` 与 `references/archive/README.md`——Markdown 仍为归档与门禁验收真源，如需交付 HTML 由 Agent 根据自身审美自由生成。
 - **v2.0.1**（2026-12-10）：**对抗审核加固（P1 计算/边界与 S2/Q1–Q2/V1/F1 反绕过修复）**：

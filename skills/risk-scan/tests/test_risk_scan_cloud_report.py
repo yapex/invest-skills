@@ -58,13 +58,13 @@ def _replace_scope_section(text, new_body):
 
 
 def test_cloud_sample_passes_lint_and_check_report():
-    """合规云端样例同时通过 lint_report.py --mode cloud（10 项全 PASS）与 check_report.py（0 FAIL / 0 WARN）。"""
+    """合规云端样例同时通过 lint_report.py --mode cloud（11 项全 PASS）与 check_report.py（0 FAIL / 0 WARN）。"""
     proc = run_lint(SAMPLE, mode="cloud")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "FAIL=0" in proc.stdout
     assert "WARN=" not in proc.stdout
     assert "exit=0" in proc.stdout
-    for code in ("F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1"):
+    for code in ("F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1", "W1"):
         assert f"PASS  {code}" in proc.stdout
 
     chk = run_check_report(SAMPLE)
@@ -73,12 +73,12 @@ def test_cloud_sample_passes_lint_and_check_report():
 
 
 def test_cloud_sample_json_output_structure_and_no_py():
-    """--json 输出 10 项标准结构（code/status/desc）且全 PASS，样例全文零 *.py 引用。"""
+    """--json 输出 11 项标准结构（code/status/desc）且全 PASS，样例全文零 *.py 引用。"""
     proc = run_lint(SAMPLE, mode="cloud", as_json=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(proc.stdout)
-    assert isinstance(data, list) and len(data) == 10
-    assert [item["code"] for item in data] == ["F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1"]
+    assert isinstance(data, list) and len(data) == 11
+    assert [item["code"] for item in data] == ["F1", "F2", "F3", "F4", "S1", "S2", "S3", "Q1", "Q2", "V1", "W1"]
     for item in data:
         assert set(item.keys()) == {"code", "status", "desc"}
         assert item["status"] == "PASS"
@@ -456,5 +456,69 @@ def test_q2_v2_0_3_forbids_inline_line_or_filename_in_body_and_accepts_evidence_
         res = _by_code(RS.check(bad, mode="cloud"))
         assert res["Q2"][0] == "FAIL", f"{tag} 应判 Q2 FAIL：{res['Q2']}"
         assert "关键证据索引表" in res["Q2"][1]
+
+
+def test_w1_warns_nonblocking_on_unexplained_abbr_and_internal_id(tmp_path):
+    """W1：正文出现未首现释义的英文缩写（如 DSO）或内部编号（如 CT-03）→ 非阻断 WARN，exit 0。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    dirty = text.replace(
+        "硬伤层全部通过，具备进入全面量化排雷与深度穿透核验的前提。",
+        "本期应收款 DSO 为 45 天，核查项 CT-03 待续；硬伤层全部通过，具备进入全面量化排雷与深度穿透核验的前提。",
+    )
+    res = _by_code(RS.check(dirty, mode="cloud"))
+    assert res["W1"][0] == "WARN", res["W1"]
+    assert "DSO@L" in res["W1"][1] and "CT-03@L" in res["W1"][1]
+
+    p = tmp_path / "dirty_w1.md"
+    p.write_text(dirty, encoding="utf-8")
+    proc = run_lint(p, mode="cloud")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "FAIL=0" in proc.stdout
+    assert "WARN  W1" in proc.stdout
+    assert "WARN=1" in proc.stdout
+
+
+def test_lint_cli_html_standalone_and_combined_w1_html(tmp_path):
+    """lint_report.py 支持 --html 独立扫描（W1）及 --md + --html 联合扫描（W1-HTML）。"""
+    bad_html = tmp_path / "bad.html"
+    bad_html.write_text(
+        "<html><body><div class='kpi'>DSO 45 天</div><svg><text>CT-03</text></svg></body></html>",
+        encoding="utf-8",
+    )
+    clean_html = tmp_path / "clean.html"
+    clean_html.write_text(
+        "<html><body><div class='kpi'>应收账款周转天数（DSO）45 天</div>"
+        "<svg><text>跟踪编号 CT-03</text></svg></body></html>",
+        encoding="utf-8",
+    )
+
+    r_bad = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), "--html", str(bad_html)],
+        capture_output=True, text=True,
+    )
+    assert r_bad.returncode == 0, r_bad.stdout + r_bad.stderr
+    assert "WARN  W1" in r_bad.stdout and "WARN=1" in r_bad.stdout
+    assert "DSO@L1" in r_bad.stdout and "CT-03@L1" in r_bad.stdout
+
+    r_clean = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), "--html", str(clean_html)],
+        capture_output=True, text=True,
+    )
+    assert r_clean.returncode == 0, r_clean.stdout + r_clean.stderr
+    assert "PASS  W1" in r_clean.stdout and "WARN=" not in r_clean.stdout
+
+    r_both = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), "--md", str(SAMPLE), "--html", str(bad_html), "--json"],
+        capture_output=True, text=True,
+    )
+    assert r_both.returncode == 0, r_both.stdout + r_both.stderr
+    by_code = {item["code"]: item for item in json.loads(r_both.stdout)}
+    assert by_code["W1"]["status"] == "PASS"
+    assert by_code["W1-HTML"]["status"] == "WARN"
+    assert "DSO@L1" in by_code["W1-HTML"]["desc"]
+
+    r_empty = subprocess.run([sys.executable, str(LINT_SCRIPT)], capture_output=True, text=True)
+    assert r_empty.returncode == 2
+
 
 

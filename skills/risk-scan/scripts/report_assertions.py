@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""risk-scan 报告断言共用层（v2.0）：格式门（F1–F4）+ 结构/红线（S1–S3）+ 实质门（Q1–Q2）+ 计算留痕（V1）。
+"""risk-scan 报告断言共用层（v2.0）：格式门（F1–F4）+ 结构/红线（S1–S3）+ 实质门（Q1–Q2）+ 计算留痕（V1）+ 术语首现（W1）。
 
 纯标准库，Python 3.10+ 兼容。供 `check_report.py`（格式薄壳）、`lint_report.py`（全套 CLI）
 与测试直接调用。
@@ -11,7 +11,7 @@
     check(md_text, mode="cloud") -> [(code, status, desc), ...]
         - mode: "cloud"（手算台账正证据制且禁 *.py）或 "local"（有效 *.py 留痕或手算台账）
         - status: "PASS" | "FAIL" | "SKIP" | "WARN"
-        - 输出 10 项：F1–F4 / S1–S3 / Q1–Q2 / V1
+        - 输出 11 项：F1–F4 / S1–S3 / Q1–Q2 / V1 / W1
 """
 import argparse
 import importlib.util
@@ -695,6 +695,11 @@ def check_v1(lines: list, add, mode: str = "cloud") -> None:
     raise ValueError(f"unsupported mode: {mode!r} (expected 'cloud' or 'local')")
 
 
+def check_w1(md_text: str, add) -> None:
+    """W1：英文缩写与内部编号首现释义非阻断告警（PASS/WARN）。"""
+    _RL.check_w1_abbreviations(md_text, add, is_html=False, code="W1")
+
+
 def check(md_text: str, mode: str = "cloud") -> list:
     """运行全部 risk-scan 报告断言，返回 [(code, status, desc), ...]。"""
     if mode not in ("cloud", "local"):
@@ -716,12 +721,13 @@ def check(md_text: str, mode: str = "cloud") -> list:
     check_q1(lines, add)
     check_q2(lines, add)
     check_v1(lines, add, mode=mode)
+    check_w1(md_text, add)
     return results
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description="risk-scan 报告断言共用层（F1–F4 / S1–S3 / Q1–Q2 / V1）；推荐通过 lint_report.py 调用"
+        description="risk-scan 报告断言共用层（F1–F4 / S1–S3 / Q1–Q2 / V1 / W1）；推荐通过 lint_report.py 调用"
     )
     ap.add_argument("--md", default=None, help="可选：直接验收指定 Markdown 报告")
     ap.add_argument("--mode", choices=("cloud", "local"), default="cloud", help="验收模式（默认 cloud）")

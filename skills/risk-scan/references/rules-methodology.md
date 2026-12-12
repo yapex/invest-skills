@@ -142,4 +142,5 @@
 2. **口径与缺口透明**：`run_bundle.py` 输出的 `gaps`、`zero_defaults`（`⚠按0计`）与 `warnings` 必须原样在报告中呈现，严禁隐匿或填 0 冒充。
 3. **跨市场与财务子公司必先还原**：含财务子公司集团先加载 `adapters/financial-subsidiary.md` 跑 `--fin-sub-file` 还原主业 OCF 再做归因。
 4. **十年视角**：核心判断句必答「十年常态 vs 拐点」，单期异常须标「单期信号，待下期确认」。
-5. **双门验收**：交付前必过 `scripts/lint_report.py --mode local` 与 `scripts/check_report.py`，并核对「判断—证伪对照表」量化阈值与一手出处。
+5. **双门验收**：交付前必过 `scripts/lint_report.py --mode local`（含 `W1` 术语首现检查；交付 HTML 时追跑 `--html`）与 `scripts/check_report.py`，并核对「判断—证伪对照表」量化阈值与一手出处。
+6. **反易得性偏差与披露黑箱边界**（遵循 `../invest-shared/attribution-protocol.md`）：做毛利率/应收/周转异常的同行排查与上游供给归因时，① 涉及海外或跨区业务必纳全球透明上市龙头对比，综合体巨头对手不得因未单拆子业务财报而跳过，须用母公司分部 L1 + 电话会经营指标互证；② 涉及上游供给或成本变化归因须核上市上游企业 L1 财报；③ 披露黑箱下存在多项不可拆竞争解释时，严禁打包归因于单一诱因，L1 财报实锤与 L3 电话会基调/黑箱推论必须分层标明。

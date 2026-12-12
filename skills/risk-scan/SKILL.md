@@ -1,6 +1,6 @@
 ---
 name: risk-scan
-version: 2.0.3
+version: 2.0.4
 license: MIT
 description: >
   财报排雷/风险扫描 v2.0（证伪排雷+排险偿债）：统一自洽规则体系（Layer 0 硬伤一票否决+全量公告扫描 / Layer 1 五大模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），
@@ -8,7 +8,7 @@ description: >
   输出结论前置 6 节精简报告 + 一手证据索引 + 量化证伪对照表（不选股、不估值、不荐股）。触发词：财报排雷、排雷、排险、排优、财务造假排查、财报体检、风险扫描、利润为真吗、利润含金量、偿债、这家公司财报有没有雷、能不能信。
 ---
 
-# risk-scan — 财报排雷（风险扫描）v2.0.3
+# risk-scan — 财报排雷（风险扫描）v2.0.4
 
 > **路径约定**：相对本目录（`markets/…`、`scripts/…`、`calculators/…`、`references/…`、`adapters/…`、`templates/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（异地用 `INVEST_SHARED_HOME`）。
 > **定位与原则**：① **证伪排雷工具，不选股、不估值、不给买卖建议**；② **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默）；③ **程序算死、结论前置、特例插件化**（先跑 8 段 `calculators/run_bundle.py`，再按 6 节骨架成文，行业/财务公司/下滑/排优按需加载 `adapters/*.md`）。
@@ -40,11 +40,11 @@ description: >
 5. **Step 5 结论前置成文**：按 `templates/report-template.md` 与 `references/output-format.md` 输出唯一真源 Markdown（`## 结论` 置顶 + 6 节主体 + 文末 `## 数据口径`），触发行业/财务公司/下滑/排优场景时按需加载下表插件。
 6. **Step 6 实质门验收与交付**：
    ```bash
-   python3 scripts/lint_report.py --md <报告.md> --mode local
+   python3 scripts/lint_report.py --md <报告.md> --mode local [--html <报告.html>]
    python3 scripts/check_report.py <报告.md>
    python3 scripts/check_paths.py --all-docs
    ```
-   全量 0 FAIL 后交付（Checkpoint 2）；本机归档与 HTML 交付见 `references/local-orchestration.md`。
+   全量 0 FAIL 后交付（Checkpoint 2；同时关注 `W1`/`W1-HTML` 术语首现非阻断告警清零）；本机归档与 HTML 交付见 `references/local-orchestration.md`。
 
 ## 行业与场景触发插件（`adapters/`）
 
@@ -57,4 +57,4 @@ description: >
 
 ---
 
-> **版本记录**：`references/CHANGELOG.md`（当前 v2.0.3）。
+> **版本记录**：`references/CHANGELOG.md`（当前 v2.0.4）。
