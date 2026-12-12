@@ -13,8 +13,9 @@ import importlib.util
 import json
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -170,3 +171,324 @@ def run_lint_cli(
     text, code = format_lint_results(results, as_json=args.json)
     print(text)
     return code
+
+
+# ─────────────────────── 术语缩写与内部编号首现扫描（MD / HTML） ───────────────────────
+
+TAIL_EXCLUDE_HEADING_RE = re.compile(
+    r"(?:资料链接|手算台账|自算留痕|关键证据索引|证据索引|附录|免责声明)"
+)
+_FENCE_RE = re.compile(r"^(```+|~~~+)")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_URL_RE = re.compile(r"https?://\S+")
+_MD_LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")
+_FILENAME_RE = re.compile(
+    r"[A-Za-z0-9_\-\u4e00-\u9fff]+\.(?:py|md|json|txt|htm|html|pdf|png|jpg|jpeg|svg|csv)\b",
+    re.IGNORECASE,
+)
+
+ABBR_GLOSS_SPECS: Tuple[Tuple[str, re.Pattern, re.Pattern], ...] = (
+    ("DSO", re.compile(r"(?<![A-Za-z0-9])DSO(?![A-Za-z0-9])"), re.compile(r"应收[^。\n|]{0,10}(?:周转|天数|账期)")),
+    ("DIO", re.compile(r"(?<![A-Za-z0-9])DIO(?![A-Za-z0-9])"), re.compile(r"存货[^。\n|]{0,10}(?:周转|天数)")),
+    ("DPO", re.compile(r"(?<![A-Za-z0-9])DPO(?![A-Za-z0-9])"), re.compile(r"应付[^。\n|]{0,10}(?:周转|天数|账期)")),
+    (
+        "TTM",
+        re.compile(r"(?<![A-Za-z0-9])TTM(?![A-Za-z0-9])"),
+        re.compile(r"近\s*[4四]\s*季|近\s*12\s*个?月|滚动\s*(?:一年|四季|4季|12个?月|全年|年化)|过去\s*(?:4|四)\s*季|过去\s*(?:12|十二)\s*个?月"),
+    ),
+    ("OCF", re.compile(r"(?<![A-Za-z0-9])OCF(?![A-Za-z0-9])"), re.compile(r"经营(?:性|活动)?(?:产生的)?现金流")),
+    ("FCF", re.compile(r"(?<![A-Za-z0-9])FCF(?![A-Za-z0-9])"), re.compile(r"自由现金流")),
+    ("SBC", re.compile(r"(?<![A-Za-z0-9])SBC(?![A-Za-z0-9])"), re.compile(r"股权激励|股份支付|以股份为基础")),
+    ("HTM", re.compile(r"(?<![A-Za-z0-9])HTM(?![A-Za-z0-9])"), re.compile(r"持有至到期")),
+    (
+        "RevPAR",
+        re.compile(r"(?<![A-Za-z0-9])RevPAR(?![A-Za-z0-9])"),
+        re.compile(r"每间可供出租客房|单房收益|平均客房收入|每间房收入|平均每间客房"),
+    ),
+    ("SAMR", re.compile(r"(?<![A-Za-z0-9])SAMR(?![A-Za-z0-9])"), re.compile(r"国家市场监督管理总局|市场监管总局|市监总局")),
+    ("EBITDA", re.compile(r"(?<![A-Za-z0-9])EBITDA(?![A-Za-z0-9])"), re.compile(r"息税折旧摊销前")),
+    ("EBIT", re.compile(r"(?<![A-Za-z0-9])EBIT(?![A-Za-z0-9])"), re.compile(r"息税前利润")),
+    ("CapEx", re.compile(r"(?<![A-Za-z0-9])(?:CapEx|CAPEX)(?![A-Za-z0-9])"), re.compile(r"资本开支|资本性支出|购建固定资产")),
+    ("OpEx", re.compile(r"(?<![A-Za-z0-9])(?:OpEx|OPEX)(?![A-Za-z0-9])"), re.compile(r"营业费用|运营费用|经营费用")),
+    ("SG&A", re.compile(r"(?<![A-Za-z0-9])(?:SG&A|SGA)(?![A-Za-z0-9])"), re.compile(r"销售及?管理|销售与管理|销售及行政|销管费用")),
+    (
+        "Non-GAAP",
+        re.compile(r"(?<![A-Za-z0-9\-])(?:Non-GAAP|non-GAAP)(?![A-Za-z0-9])"),
+        re.compile(r"非通用会计准则|非公认会计准则|经调整|剔除|剔"),
+    ),
+    (
+        "GAAP",
+        re.compile(r"(?<![A-Za-z0-9\-])GAAP(?![A-Za-z0-9])"),
+        re.compile(r"通用会计准则|公认会计准则|美国会计准则|法定准则"),
+    ),
+    (
+        "Non-IFRS",
+        re.compile(r"(?<![A-Za-z0-9\-])(?:Non-IFRS|non-IFRS)(?![A-Za-z0-9])"),
+        re.compile(r"非国际财务报告准则|经调整|剔除|剔"),
+    ),
+    (
+        "IFRS",
+        re.compile(r"(?<![A-Za-z0-9\-])IFRS(?![A-Za-z0-9]|\-\d)"),
+        re.compile(r"国际财务报告准则|国际会计准则"),
+    ),
+    ("GMV", re.compile(r"(?<![A-Za-z0-9])GMV(?![A-Za-z0-9])"), re.compile(r"交易总额|商品交易总额|成交总额|总交易额")),
+    ("ARPU", re.compile(r"(?<![A-Za-z0-9])ARPU(?![A-Za-z0-9])"), re.compile(r"每用户平均收入|单用户平均收入|户均收入|客单价")),
+    ("DAU", re.compile(r"(?<![A-Za-z0-9])DAU(?![A-Za-z0-9])"), re.compile(r"日活|日活跃用户")),
+    ("MAU", re.compile(r"(?<![A-Za-z0-9])MAU(?![A-Za-z0-9])"), re.compile(r"月活|月活跃用户")),
+    ("CAGR", re.compile(r"(?<![A-Za-z0-9])CAGR(?![A-Za-z0-9])"), re.compile(r"复合年?增长率|年均复合|年化复合|复合增速")),
+    ("YoY", re.compile(r"(?<![A-Za-z0-9])YoY(?![A-Za-z0-9])"), re.compile(r"同比")),
+    ("QoQ", re.compile(r"(?<![A-Za-z0-9])QoQ(?![A-Za-z0-9])"), re.compile(r"环比")),
+    ("ROIC", re.compile(r"(?<![A-Za-z0-9])ROIC(?![A-Za-z0-9])"), re.compile(r"投入资本回报率|资本回报率")),
+    ("WACC", re.compile(r"(?<![A-Za-z0-9])WACC(?![A-Za-z0-9])"), re.compile(r"加权平均资本成本")),
+    ("DCF", re.compile(r"(?<![A-Za-z0-9])DCF(?![A-Za-z0-9])"), re.compile(r"现金流折现|自由现金流折现")),
+)
+
+INTERNAL_ID_RE = re.compile(r"(?<![A-Za-z0-9/._\-])(?:([A-Z]{2,4})-(\d{2,4})|(R0\d{2}))(?![A-Za-z0-9\-])")
+EXEMPT_ID_PREFIXES = frozenset({
+    "FY", "ASC", "IAS", "CAS", "IFRS", "HKAS", "HKFRS", "US", "CN", "HK",
+    "ISO", "GB", "COVID", "SARS", "FORM", "SEC", "ITEM", "NOTE",
+})
+INTERNAL_ID_EXPLAIN_RE = re.compile(r"台账|跟踪编号|追踪编号|内部编号|跟踪项|追踪项")
+
+
+class _VisibleTextExtractor(HTMLParser):
+    """提取 HTML 正文可见行及对应源码行号，跳过 head/style/script 及文末资料定位节。"""
+
+    _SKIP_TAGS = frozenset({"head", "style", "script", "noscript", "template"})
+    _BLOCK_TAGS = frozenset({
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section",
+        "article", "header", "footer", "li", "tr", "br", "hr", "text", "tspan",
+    })
+    _CELL_TAGS = frozenset({"td", "th"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._in_h2 = False
+        self._h2_parts: List[str] = []
+        self._in_tail = False
+        self._buf: List[str] = []
+        self._buf_line: Optional[int] = None
+        self.lines: List[Tuple[int, str]] = []
+
+    def _flush(self) -> None:
+        if self._buf:
+            text = re.sub(r"[ \t\r\n]+", " ", "".join(self._buf).replace("\xa0", " ")).strip()
+            if text and self._buf_line is not None and not self._in_tail:
+                self.lines.append((self._buf_line, text))
+            self._buf = []
+            self._buf_line = None
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._flush()
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "h2":
+            self._flush()
+            self._in_h2 = True
+            self._h2_parts = []
+            self._in_tail = False
+            return
+        if t in self._BLOCK_TAGS:
+            self._flush()
+        elif t in self._CELL_TAGS and self._buf:
+            self._buf.append(" | ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "h2":
+            h2_text = "".join(self._h2_parts).strip()
+            self._in_h2 = False
+            self._h2_parts = []
+            if TAIL_EXCLUDE_HEADING_RE.search(h2_text):
+                self._buf = []
+                self._buf_line = None
+                self._in_tail = True
+                return
+            self._flush()
+            return
+        if t in self._BLOCK_TAGS:
+            self._flush()
+        elif t in self._CELL_TAGS and self._buf:
+            self._buf.append(" | ")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_h2:
+            self._h2_parts.append(data)
+        if self._in_tail:
+            return
+        if self._buf_line is None:
+            stripped = data.lstrip(" \t\r\n\xa0")
+            if not stripped:
+                return
+            lead_newlines = data[: len(data) - len(stripped)].count("\n")
+            self._buf_line = self.getpos()[0] + lead_newlines
+        self._buf.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._flush()
+
+
+def strip_html_to_text(html_text: str) -> List[Tuple[int, str]]:
+    """提取 HTML 可见正文行列表 [(源码行号, 文本), ...]。"""
+    parser = _VisibleTextExtractor()
+    parser.feed(html_text)
+    parser.close()
+    return parser.lines
+
+
+def _iter_markdown_body_lines(md_text: str) -> List[Tuple[int, str]]:
+    """遍历 Markdown 正文有效行（保留原行号，跳过注释、围栏代码块及文末资料/免责节）。"""
+    cleaned = _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), md_text)
+    raw_lines = cleaned.splitlines()
+    out: List[Tuple[int, str]] = []
+    fence: Optional[str] = None
+    tail_level: Optional[int] = None
+
+    for idx, line in enumerate(raw_lines, start=1):
+        fm = _FENCE_RE.match(line.lstrip())
+        if fm:
+            marker = fm.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is not None:
+            continue
+
+        hm = HEADING_RE.match(line)
+        if hm:
+            lvl = len(hm.group(1))
+            if tail_level is not None and lvl <= tail_level:
+                tail_level = None
+            if lvl == 2 and TAIL_EXCLUDE_HEADING_RE.search(hm.group(2)):
+                tail_level = lvl
+                continue
+
+        if tail_level is not None:
+            continue
+        out.append((idx, line))
+    return out
+
+
+def _sanitize_for_abbr_scan(line: str) -> str:
+    s = _URL_RE.sub(" ", line)
+    s = _MD_LINK_TARGET_RE.sub("]()", s)
+    s = _FILENAME_RE.sub(" ", s)
+    return s
+
+
+def _clause_around(line: str, start: int, end: int) -> Tuple[str, int, int]:
+    """按 。！？；| 切分出命中位置的子句，并返回 (子句文本, 命中的子句内起止)。"""
+    left_sep = -1
+    for ch in ("。", "！", "？", "；", "|"):
+        pos = line.rfind(ch, 0, start)
+        if pos > left_sep:
+            left_sep = pos
+    right_sep = len(line)
+    for ch in ("。", "！", "？", "；", "|"):
+        pos = line.find(ch, end)
+        if pos != -1 and pos < right_sep:
+            right_sep = pos
+    c_start = left_sep + 1
+    return line[c_start:right_sep], start - c_start, end - c_start
+
+
+def scan_unexplained_abbreviations(
+    text: str,
+    *,
+    is_html: bool = False,
+    extra_watchlist: Optional[Tuple[Tuple[str, re.Pattern, re.Pattern], ...]] = None,
+) -> List[dict]:
+    """扫描 MD 或 HTML 正文中首次出现却未附中文释义的英文缩写与内部编号。"""
+    visible_lines = strip_html_to_text(text) if is_html else _iter_markdown_body_lines(text)
+    specs = list(ABBR_GLOSS_SPECS) + (list(extra_watchlist) if extra_watchlist else [])
+    seen_abbr = set()
+    seen_ids = set()
+    findings: List[dict] = []
+
+    for lineno, raw_line in visible_lines:
+        line = _sanitize_for_abbr_scan(raw_line)
+        if not line.strip():
+            continue
+
+        for name, tok_re, gloss_re in specs:
+            if name in seen_abbr:
+                continue
+            m = tok_re.search(line)
+            if not m:
+                continue
+            seen_abbr.add(name)
+            clause, rel_s, rel_e = _clause_around(line, m.start(), m.end())
+            win = clause[max(0, rel_s - 45) : min(len(clause), rel_e + 45)]
+            if not gloss_re.search(win):
+                findings.append({
+                    "token": name,
+                    "kind": "abbr",
+                    "line": lineno,
+                    "snippet": clause.strip()[:80],
+                })
+
+        for im in INTERNAL_ID_RE.finditer(line):
+            prefix, digits, rcode = im.group(1), im.group(2), im.group(3)
+            if prefix is not None:
+                if prefix in EXEMPT_ID_PREFIXES:
+                    continue
+                if len(digits) == 4 and digits[:2] in ("19", "20"):
+                    continue
+            tok = im.group(0)
+            if tok in seen_ids:
+                continue
+            seen_ids.add(tok)
+            clause, rel_s, rel_e = _clause_around(line, im.start(), im.end())
+            win = clause[max(0, rel_s - 45) : min(len(clause), rel_e + 45)]
+            if not INTERNAL_ID_EXPLAIN_RE.search(win):
+                findings.append({
+                    "token": tok,
+                    "kind": "internal_id",
+                    "line": lineno,
+                    "snippet": clause.strip()[:80],
+                })
+
+    findings.sort(key=lambda item: (item["line"], item["token"]))
+    return findings
+
+
+def _main_abbr_cli(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="扫描 MD/HTML 报告中首现未附中文释义的英文缩写与内部编号")
+    ap.add_argument("--check-abbr", required=True, help="待检查的 Markdown 或 HTML 文件路径")
+    ap.add_argument("--html", action="store_true", help="显式按 HTML 解析（.html/.htm 后缀自动识别）")
+    ap.add_argument("--json", action="store_true", help="输出 JSON 数组")
+    args = ap.parse_args(argv)
+
+    target = Path(args.check_abbr).expanduser().resolve()
+    content = target.read_text(encoding="utf-8")
+    is_html = args.html or target.suffix.lower() in (".html", ".htm")
+    hits = scan_unexplained_abbreviations(content, is_html=is_html)
+    if args.json:
+        print(json.dumps(hits, ensure_ascii=False, indent=2))
+    elif not hits:
+        print("PASS  W1 常见英文缩写与内部编号首现释义规范（0 处裸现）")
+    else:
+        for h in hits:
+            kind_lbl = "内部编号" if h["kind"] == "internal_id" else "英文缩写"
+            print(f"WARN  L{h['line']} [{kind_lbl}] {h['token']} -> {h['snippet']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main_abbr_cli())

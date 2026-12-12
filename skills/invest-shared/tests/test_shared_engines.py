@@ -338,3 +338,87 @@ def test_triage_check_exit_code_escalates_on_two_doubts():
         [("硬伤", "R1", 1, "x")],
         [("疑点", "R2", 1, "x"), ("疑点", "R4", 2, "y")],
     ) == 3
+
+
+# ─────────────────────────── 术语缩写与内部编号首现扫描 ───────────────────────────
+
+def test_scan_unexplained_abbreviations_catches_bare_delayed_unpaired_and_ids():
+    md = "\n".join([
+        "# 测试公司 2026Q3 拆解",
+        "",
+        "核心指标：DSO 106.1 天，SAMR 调查，HTM 理财，RevPAR 承压，TTM 利润 100 亿，OCF 80 亿，FCF 60 亿，YoY +5%，QoQ +2%。",
+        "前文写股权激励费用 12 亿元（未配缩写）。后面突然出现 9M SBC 为 12 亿元。",
+        "图1 副标题：CT-03 与 CT-007 及 R066 指标表现。",
+        "后续第 40 行才补写应收账款周转天数（DSO）106.1 天。",
+    ])
+    hits = report_lint.scan_unexplained_abbreviations(md, is_html=False)
+    tokens = {h["token"]: h for h in hits}
+    for tok in ("DSO", "SAMR", "HTM", "RevPAR", "TTM", "OCF", "FCF", "YoY", "QoQ", "SBC"):
+        assert tok in tokens, f"未检出裸缩写 {tok}: {hits}"
+        assert tokens[tok]["kind"] == "abbr"
+    assert tokens["DSO"]["line"] == 3  # 延后在第 6 行补释义仍必须报错在第 3 行
+    assert tokens["SBC"]["line"] == 4
+    for tid in ("CT-03", "CT-007", "R066"):
+        assert tid in tokens, f"未检出内部编号 {tid}: {hits}"
+        assert tokens[tid]["kind"] == "internal_id"
+        assert tokens[tid]["line"] == 5
+
+
+def test_scan_unexplained_abbreviations_allows_glossed_and_exempt_tokens():
+    md = "\n".join([
+        "# 测试公司 2026Q3 拆解",
+        "",
+        "应收账款周转天数（DSO）为 106.1 天；后续正文再次提及 DSO 回落不重复告警。",
+        "近 4 季滚动（TTM）营业收入 132 亿元；此后 TTM 水位保持稳健。",
+        "非通用会计准则（Non-GAAP）净利润 20 亿元，股权激励费用（SBC）12 亿元。",
+        "遵循 ASC-606 与 IFRS-16 准则，参考 FY-2026、20-F、10-Q；币种 CNY/HKD/USD；来源【L1】【L3-核】。",
+        "台账跟踪编号 CT-03 用于跟踪后续兑现。",
+        "详见 https://example.com/DSO/CT-03 或 report_DSO.txt。",
+        "```python",
+        "DSO = 100  # CT-99 inside fenced code",
+        "```",
+        "",
+        "## 六、资料链接与自算留痕",
+        "- 原文文件：09961_SAMR_RevPAR.txt，含 HTM 与 CT-08。",
+        "",
+        "## 免责声明",
+        "- 注：FCF 与 OCF 仅为口径缩写。",
+    ])
+    hits = report_lint.scan_unexplained_abbreviations(md, is_html=False)
+    assert hits == [], f"合法首现释义或豁免场景出现误报: {hits}"
+
+
+def test_scan_unexplained_abbreviations_html_and_cli(tmp_path):
+    import subprocess
+
+    html = "\n".join([
+        "<!DOCTYPE html><html><head><title>DSO</title>",
+        "<style>.dso { content: \"DSO\"; } /* CT-99 */</style>",
+        "<script>const sbc = 'SBC';</script>",
+        "</head><body>",
+        "<div class='kpi'>DSO 106.1 天</div>",
+        "<table><tr><td>应收账款周转天数（DSO）</td><td>106.1</td></tr></table>",
+        "<svg><text>CT-03 趋势图</text></svg>",
+        "<h2>六、资料链接与自算留痕</h2>",
+        "<p>SAMR_2026Q3.txt 中的 HTM 与 RevPAR 记录。</p>",
+        "</body></html>",
+    ])
+    hits = report_lint.scan_unexplained_abbreviations(html, is_html=True)
+    by_tok = {h["token"]: h for h in hits}
+    assert "DSO" in by_tok and by_tok["DSO"]["line"] == 5
+    assert "CT-03" in by_tok and by_tok["CT-03"]["line"] == 7
+    assert "SAMR" not in by_tok
+    assert "HTM" not in by_tok
+    assert "SBC" not in by_tok
+
+    html_file = tmp_path / "sample.html"
+    html_file.write_text(html, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_lint.py"), "--check-abbr", str(html_file), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert {row["token"] for row in payload} == {"DSO", "CT-03"}
+
