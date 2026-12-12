@@ -33,6 +33,7 @@ from report_assertions import (  # noqa: E402,F401
     _call_periods,
     _check_transcript_archive,
     _company_dir,
+    _conclusion_section,
     _falsify_section,
     _report_period,
     _section,
@@ -50,6 +51,7 @@ from report_assertions import (  # noqa: E402,F401
     check_q2,
     check_q3,
     check_w1,
+    check_w2,
 )
 
 SKILL_DIR = Path(__file__).resolve().parents[1]

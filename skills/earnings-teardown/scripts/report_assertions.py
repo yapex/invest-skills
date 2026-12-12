@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""报告断言共用层：H1/H3/H4/H5/H7/H8 + Q1–Q3 实质门 + W1 非阻断术语首现告警 + F2/F3 的唯一一份判据实现。
+"""报告断言共用层：H1/H3/H4/H5/H7/H8 + Q1–Q3 实质门 + W1 缩写首现 / W2 STE 表达告警 + F2/F3 的唯一一份判据实现。
 
 `lint_report.py`（统一入口，支持 `--mode cloud|local` 与 `--html` 扫描）与
 `accept_report.py`（本机执行器，含 ACCEPT 落盘与侧车 JSON）共用本模块的 `check()`。
@@ -45,7 +45,10 @@ from _transcript_util import (  # noqa: E402
 # ---- H5：精准拦截自我修正过程语（不误杀「此前公司指引」「协议变更为」「系统升级为」）----
 FORBIDDEN_RE = re.compile(r"改判|修正为|原判断|上期认为|此前判断|此前认为|此前定性|原定性|此前结论")
 EXEMPT_MARKS = ("✓兑现", "✗未兑现", "上期判据核销")
+CONCL_HEADING_RE = re.compile(r"^##\s+(?:核心结论|结论)(?:\s|$)")
+V4_CONCL_HEADING_RE = re.compile(r"^##\s+核心结论(?:\s|$)")
 FALSIFY_SECTION_H2_RE = re.compile(r"^##\s+.*(?:判断与证伪|证伪条件)")
+FALSIFY_HDR_RE = re.compile(r"作废|证伪|阈值|条件")
 SEP_ROW_RE = _RL.SEP_ROW_RE
 HEADING_RE = _RL.HEADING_RE
 HEADING2_RE = re.compile(r"^#{2,4}\s")
@@ -114,10 +117,13 @@ FILING_SECTION_RE = re.compile(
 
 # ---- Q3：沉默与未解闭环门 ----
 SILENCE_HEADING_RE = re.compile(r"沉默登记|未答之问|没答完")
+BOLD_SILENCE_RE = re.compile(r"^\s*\*\*[^*\n]*(?:沉默登记|沉默与未答|口径变化与沉默|关键沉默区|未答之问)[^*\n]*\*\*")
 DASH_EMPTY_CELL_RE = re.compile(r"^[\s—–\-/·.*]*$")
 
 # ---- F3 双正证据制（cloud 模式）与 .py 留痕（local 模式）----
-SOURCES_HEADING_RE = re.compile(r"^##\s+.*(?:资料链接|手算台账|自算留痕)")
+SOURCES_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:资料链接|手算台账|自算留痕|数据引用索引|数据引用与原文定位|验算记录)"
+)
 CLOUD_ALLOWED_SCRIPTS = frozenset({"calc_verify.py"})
 F3_LEDGER_RES = (
     re.compile(r"rules-[A-Za-z0-9_\-]*\.md"),
@@ -156,14 +162,23 @@ def _section(lines, startswith):
     return "", -1, -1
 
 
-def _sources_section(lines):
-    """定位「资料链接 / 手算台账 / 自算留痕」节（兼容 ## 六、/ ## 十、/ ## 十三、）。"""
-    for i, line in enumerate(lines):
-        if SOURCES_HEADING_RE.match(line):
+def _conclusion_section(lines):
+    """定位「## 核心结论」或「## 结论」节，返回 (文本, 起行, 止行, 是否v4核心结论)。"""
+    for i, line in _iter_non_fenced(lines):
+        if CONCL_HEADING_RE.match(line):
             j = i + 1
             while j < len(lines) and not lines[j].startswith("## "):
                 j += 1
-            return "\n".join(lines[i:j]), i, j
+            return "\n".join(lines[i:j]), i, j, bool(V4_CONCL_HEADING_RE.match(line))
+    return "", -1, -1, False
+
+
+def _sources_section(lines):
+    """定位文末资料定位/自算留痕节（兼容 v3 `## 六、` 与 v4 `### 3.3 数据引用索引与验算记录`）。"""
+    for i, line in enumerate(lines):
+        if SOURCES_HEADING_RE.match(line):
+            _, end_j = _heading_section_range(lines, i)
+            return "\n".join(lines[i:end_j]), i, end_j
     return "", -1, -1
 
 
@@ -394,22 +409,22 @@ def _iter_non_fenced(lines):
 
 
 def check_h1(lines, add):
-    """H1：结论前置（`## 结论` 存在且是文档首个 `## ` 节，忽略围栏代码块内的 `##` 行）。"""
+    """H1：结论前置（`## 结论` 或 `## 核心结论` 存在且是文档首个 `## ` 节，忽略围栏代码块内的 `##` 行）。"""
     non_fenced = list(_iter_non_fenced(lines))
-    concl_idx = next((i for i, l in non_fenced if l.startswith("## 结论")), -1)
+    concl_idx = next((i for i, l in non_fenced if CONCL_HEADING_RE.match(l)), -1)
     first_h2 = next((i for i, l in non_fenced if l.startswith("## ")), -1)
     if concl_idx == -1:
-        add("FAIL", "H1", "缺少「## 结论」节")
+        add("FAIL", "H1", "缺少「## 结论」或「## 核心结论」节")
     elif concl_idx != first_h2:
         add("FAIL", "H1", f"结论节在第 {concl_idx + 1} 行，未置于首个二级节（第 {first_h2 + 1} 行）之前")
     else:
         add("PASS", "H1", f"结论节置于全篇首位（第 {concl_idx + 1} 行）")
 
 
-def check_h3(judged, add):
-    """H3：结论节编号判断 ≥3 条，且至少 2 条含定量数字支撑。"""
-    if len(judged) < 3:
-        add("FAIL", "H3", f"结论节编号判断仅 {len(judged)} 条（<3）")
+def check_h3(judged, add, min_items=3):
+    """H3：结论节编号判断 ≥min_items 条（v3 为 3 条，v4 核心结论议题为 2 条），且至少 2 条含定量数字支撑。"""
+    if len(judged) < min_items:
+        add("FAIL", "H3", f"结论节编号判断仅 {len(judged)} 条（<{min_items}）")
         return
     quant = sum(1 for l in judged if H3_NUM_RE.search(re.sub(r"^\s*\d+\.\s*", "", l)))
     if quant < 2:
@@ -419,11 +434,11 @@ def check_h3(judged, add):
 
 
 def check_h4(concl, add):
-    """H4：结论节含「未答之问」。"""
-    if "未答之问" in concl:
-        add("PASS", "H4", "结论节含「未答之问」")
+    """H4：结论节含「未答之问」或「核心未决事项 / 未决事项」。"""
+    if re.search(r"未答之问|核心未决事项|未决事项", concl):
+        add("PASS", "H4", "结论节含未答/未决事项提示")
     else:
-        add("FAIL", "H4", "结论节未见「未答之问」")
+        add("FAIL", "H4", "结论节未见「未答之问」或「未决事项」")
 
 
 def check_h5(lines, add):
@@ -459,6 +474,11 @@ def check_h7(lines, judged, add):
         return
 
     table_rows = _table_headers_and_rows(falsify)
+    if any(hdrs and any(FALSIFY_HDR_RE.search(h) for h in hdrs) for hdrs, _ in table_rows):
+        table_rows = [
+            (hdrs, cells) for hdrs, cells in table_rows
+            if hdrs and any(FALSIFY_HDR_RE.search(h) for h in hdrs)
+        ]
     m = len(table_rows)
     if m < len(judged):
         add("FAIL", "H7", f"证伪表仅 {m} 行 < 判断 {len(judged)} 条")
@@ -472,9 +492,9 @@ def check_h7(lines, judged, add):
         time_idx = None
         if hdrs:
             for idx, h in enumerate(hdrs):
-                if cond_idx is None and re.search(r"作废|证伪|阈值|条件", h):
+                if cond_idx is None and FALSIFY_HDR_RE.search(h):
                     cond_idx = idx
-                if time_idx is None and re.search(r"时点|验证|复核|窗口|期限", h):
+                if time_idx is None and re.search(r"时点|验证|复核|窗口|期限|核验", h):
                     time_idx = idx
         if cond_idx is not None and cond_idx < len(cells):
             cond_txt = cells[cond_idx]
@@ -773,11 +793,9 @@ def check_q2(lines, add):
 
     excluded = set()
     for i, line in enumerate(lines):
-        if re.match(r"^##\s+.*(?:判断与证伪|证伪条件|接下来要盯|沉默登记|没答完)", line):
-            j = i + 1
-            while j < len(lines) and not lines[j].startswith("## "):
-                j += 1
-            excluded.update(range(i, j))
+        if re.match(r"^#{2,3}\s+.*(?:判断[—\-与]证伪|证伪条件|接下来要盯|沉默登记|没答完)", line):
+            _, end_j = _heading_section_range(lines, i)
+            excluded.update(range(i, end_j))
 
     hits = 0
     for idx, line in _iter_non_fenced(lines):
@@ -796,7 +814,7 @@ def check_q2(lines, add):
 
 
 def _extract_silence_blocks(lines):
-    """提取所有沉默/未答跟踪段落（优先专用小节，不让 5.1 证伪表顶包空的 5.2）。"""
+    """提取所有沉默/未答跟踪段落（优先专用小节或粗体沉默块，不让证伪表顶包沉默登记）。"""
     dedicated = []
     for i, line in enumerate(lines):
         if HEADING_RE.match(line) and SILENCE_HEADING_RE.search(line) and "证伪" not in line:
@@ -805,18 +823,56 @@ def _extract_silence_blocks(lines):
     if dedicated:
         return dedicated
 
+    bold_blocks = []
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        if BOLD_SILENCE_RE.match(line):
+            blk = []
+            tail = re.sub(r"^\s*\*\*[^*\n]+\*\*\s*[：:]?\s*", "", line).strip()
+            if tail:
+                blk.append(tail)
+            k = i + 1
+            while k < n:
+                nxt = lines[k]
+                if HEADING_RE.match(nxt) or re.match(r"^\s*---+\s*$", nxt):
+                    break
+                if re.match(r"^\s*\*\*[^*\n]+\*\*", nxt):
+                    break
+                blk.append(nxt)
+                k += 1
+            bold_blocks.append(blk)
+            i = k
+            continue
+        i += 1
+    if bold_blocks:
+        return bold_blocks
+
     combined = []
     for i, line in enumerate(lines):
         if HEADING_RE.match(line) and SILENCE_HEADING_RE.search(line):
             a, b = _heading_section_range(lines, i)
-            # 跳过内嵌的「证伪」子节
+            # 跳过内嵌的「证伪」子节与证伪表格
             filtered = []
             k = a
+            in_falsify_table = False
             while k < b:
                 if HEADING_RE.match(lines[k]) and "证伪" in lines[k]:
                     _, sub_b = _heading_section_range(lines, k)
                     k = sub_b
+                    in_falsify_table = False
                     continue
+                cur = lines[k].lstrip()
+                if cur.startswith("|"):
+                    nxt_line = lines[k + 1] if k + 1 < b else ""
+                    if SEP_ROW_RE.match(nxt_line):
+                        hdrs = [c.strip() for c in cur.strip().strip("|").split("|")]
+                        in_falsify_table = any(FALSIFY_HDR_RE.search(h) for h in hdrs)
+                    if in_falsify_table:
+                        k += 1
+                        continue
+                else:
+                    in_falsify_table = False
                 filtered.append(lines[k])
                 k += 1
             combined.append(filtered)
@@ -947,6 +1003,11 @@ def check_w1(text, add, *, is_html=False, code="W1"):
     )
 
 
+def check_w2(text, add, *, is_html=False, code="W2"):
+    """W2：中文 STE 100% 简洁主动表达非阻断告警（PASS/WARN）。"""
+    _RL.check_w2_ste(text, add, is_html=is_html, code=code)
+
+
 def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, transcripts_dir=None,
           skip_h8=False, h8_mode="local", charts_optional=True):
     """跑全部断言，返回 [(编号, 状态, 说明)]，状态 ∈ PASS/FAIL/SKIP/WARN。"""
@@ -957,12 +1018,12 @@ def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, tran
     def add(status, code, desc):
         results.append((code, status, desc))
 
-    concl, ci, cj = _section(lines, "## 结论")
+    concl, ci, cj, is_v4_concl = _conclusion_section(lines)
     sec_lines = lines[ci + 1:cj] if ci != -1 else []
     judged = [l for l in sec_lines if re.match(r"^\s*\d+\.\s", l)]
 
     check_h1(lines, add)
-    check_h3(judged, add)
+    check_h3(judged, add, min_items=2 if is_v4_concl else 3)
     check_h4(concl, add)
     check_h5(lines, add)
     check_h7(lines, judged, add)
@@ -971,6 +1032,7 @@ def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, tran
     check_q2(lines, add)
     check_q3(lines, add)
     check_w1(md_text, add)
+    check_w2(md_text, add)
 
     if skip_fieldwork:
         for code in ("F2", "F3"):

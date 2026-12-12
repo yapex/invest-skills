@@ -101,6 +101,12 @@ def main(argv=None):
             is_html=True,
             code=html_code,
         )
+        _ASSERTIONS.check_w2(
+            html_text,
+            lambda status, code, desc: results.append((code, status, desc)),
+            is_html=True,
+            code="W2-HTML" if args.md else "W2",
+        )
 
     text, code = _RL.format_lint_results(results, as_json=args.json)
     print(text)
