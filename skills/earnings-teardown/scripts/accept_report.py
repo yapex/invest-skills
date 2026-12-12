@@ -49,6 +49,7 @@ from report_assertions import (  # noqa: E402,F401
     check_q1,
     check_q2,
     check_q3,
+    check_w1,
 )
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -56,7 +57,7 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 
 def check_report(md_text, charts_exists=False, skip_fieldwork=False, md_path=None,
                  transcripts_dir=None, skip_h8=False, charts_optional=True):
-    """返回 [(状态, 编号, 说明)]，状态 ∈ PASS/FAIL/SKIP。"""
+    """返回 [(状态, 编号, 说明)]，状态 ∈ PASS/FAIL/SKIP/WARN。"""
     return [(st, code, desc) for code, st, desc in check(
         md_text, charts_exists, skip_fieldwork=skip_fieldwork, md_path=md_path,
         transcripts_dir=transcripts_dir, skip_h8=skip_h8, charts_optional=charts_optional)]
@@ -122,8 +123,12 @@ def main():
     npass = sum(1 for r in results if r[0] == "PASS")
     nfail = sum(1 for r in results if r[0] == "FAIL")
     nskip = sum(1 for r in results if r[0] == "SKIP")
+    nwarn = sum(1 for r in results if r[0] == "WARN")
     code = 1 if nfail else 0
-    out_lines.append(f"SUMMARY: PASS={npass} FAIL={nfail} SKIP={nskip} exit={code}")
+    summary = f"SUMMARY: PASS={npass} FAIL={nfail} SKIP={nskip}"
+    if nwarn:
+        summary += f" WARN={nwarn}"
+    out_lines.append(summary + f" exit={code}")
     print("\n".join(out_lines))
 
     if a.out:

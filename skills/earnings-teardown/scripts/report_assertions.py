@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""报告断言共用层：H1/H3/H4/H5/H7/H8 + Q1–Q3 实质门 + F2/F3 的唯一一份判据实现。
+"""报告断言共用层：H1/H3/H4/H5/H7/H8 + Q1–Q3 实质门 + W1 非阻断术语首现告警 + F2/F3 的唯一一份判据实现。
 
-`lint_report.py`（统一入口，支持 `--mode cloud|local`）与
+`lint_report.py`（统一入口，支持 `--mode cloud|local` 与 `--html` 扫描）与
 `accept_report.py`（本机执行器，含 ACCEPT 落盘与侧车 JSON）共用本模块的 `check()`。
 
 对外契约：
     check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None,
           transcripts_dir=None, skip_h8=False, h8_mode="local", charts_optional=True)
-        -> [(编号, "PASS"|"FAIL"|"SKIP", 说明), ...]
+        -> [(编号, "PASS"|"FAIL"|"SKIP"|"WARN", 说明), ...]
 """
 import importlib.util
 import re
@@ -927,9 +927,29 @@ def check_f3(lines, add, h8_mode="local"):
         add("FAIL", "F3", "资料链接节未见有效 .py 路径或 calc_verify.py 自算留痕")
 
 
+def check_w1(text, add, *, is_html=False, code="W1"):
+    """W1：英文缩写与内部编号首现释义非阻断告警（PASS/WARN）。"""
+    hits = _RL.scan_unexplained_abbreviations(text, is_html=is_html)
+    if not hits:
+        add("PASS", code, "常见英文缩写与内部编号首现释义规范（0 处裸现）")
+        return
+    parts = []
+    for h in hits[:12]:
+        suffix = "·内部编号" if h["kind"] == "internal_id" else ""
+        parts.append(f"{h['token']}@L{h['line']}{suffix}")
+    if len(hits) > 12:
+        parts.append(f"等共 {len(hits)} 处")
+    preview = "、".join(parts)
+    add(
+        "WARN",
+        code,
+        f"检出 {len(hits)} 处首现未释义英文缩写/内部编号（{preview}），请于全文首次出现处补中文全称与简明释义",
+    )
+
+
 def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, transcripts_dir=None,
           skip_h8=False, h8_mode="local", charts_optional=True):
-    """跑全部断言，返回 [(编号, 状态, 说明)]，状态 ∈ PASS/FAIL/SKIP。"""
+    """跑全部断言，返回 [(编号, 状态, 说明)]，状态 ∈ PASS/FAIL/SKIP/WARN。"""
     clean_text = _strip_html_comments(md_text)
     lines = clean_text.splitlines()
     results = []
@@ -950,6 +970,7 @@ def check(md_text, charts_exists=False, skip_fieldwork=False, md_path=None, tran
     check_q1(lines, add, md_path=md_path)
     check_q2(lines, add)
     check_q3(lines, add)
+    check_w1(md_text, add)
 
     if skip_fieldwork:
         for code in ("F2", "F3"):

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -135,3 +138,114 @@ def test_q1_v3_annual_report_naturally_satisfies_12m_window_without_literal_ttm(
     )
     st_ok, desc_ok = _check(fy_ok, "test_2025FY.md")["Q1"]
     assert st_ok == "PASS", desc_ok
+
+
+def test_w1_passes_when_abbreviations_explained_on_first_mention():
+    """首现均附中文全称与释义，后文复用裸缩写 → W1 PASS。"""
+    md = _v3_draft(
+        body_lines=[
+            "单季营业收入 33.00 亿（同比 +5.0%），单季毛利率 38.00%，单季核心利润 6.80 亿。",
+            "近 4 季滚动（TTM）营业收入 132.00 亿，TTM 核心利润 28.00 亿，对照 FY2025 年报 120.00 亿与 FY2024 年报 100.00 亿。",
+            "应收账款周转天数（DSO）106.1 天，后续正文 DSO 回落不误报。",
+            "经营现金流（OCF）35.00 亿，自由现金流（FCF）27.30 亿，股权激励费用（SBC）2.10 亿；后文 SBC 占收比平稳。",
+        ],
+    )
+    st, desc = _check(md, "test_2026Q3.md")["W1"]
+    assert st == "PASS", desc
+
+
+def test_w1_warns_nonblocking_on_unexplained_abbreviations_and_internal_ids(tmp_path):
+    """复现携程伴读 6 类缩写/内部编号未首现释义场景 → W1 精确告警但不阻断（exit 0）。"""
+    md = _v3_draft(
+        concl_lines=[
+            "**判断：一般，单季增速 +5.0%，期末 DSO 升至 106.1 天。**",
+            "1. **判断1。** 单季营收 +5.0%。",
+            "2. **判断2。** 毛利率 38.00%，9M SBC 增至 12 亿。",
+            "3. **判断3。** 自由现金流 27.30 亿。",
+        ],
+        body_lines=[
+            "单季营业收入 33.00 亿（同比 +5.0%），单季毛利率 38.00%，单季核心利润 6.80 亿。",
+            "近 4 季滚动（TTM）营业收入 132.00 亿，TTM 核心利润 28.00 亿，对照 FY2025 年报 120.00 亿与 FY2024 年报 100.00 亿。",
+            "受 SAMR 整改与 HTM 理财配置及酒店 RevPAR 走弱影响，前文写股权激励费用 12 亿。后文另见 CT-03 与 CT-007 跟踪指标。",
+            "直到第二节末尾才写应收账款周转天数（DSO）106.1 天。",
+            "经营现金流 35.00 亿，自由现金流 27.30 亿。",
+        ],
+    )
+    rows = _check(md, "test_2026Q3.md")
+    st, desc = rows["W1"]
+    assert st == "WARN", f"期望 WARN W1，实际 {st}: {desc}"
+    for tok in ("DSO", "SAMR", "HTM", "RevPAR", "SBC", "CT-03"):
+        assert tok in desc, f"W1 告警漏点名 {tok}: {desc}"
+
+    md_file = tmp_path / "warn_report_2026Q3.md"
+    md_with_py = md + "\n- 自算留痕：`python3 scripts/calc_verify.py bundle.json --period 2026Q3`\n"
+    md_file.write_text(md_with_py, encoding="utf-8")
+    lint_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "lint_report.py"), "--md", str(md_file)],
+        capture_output=True, text=True,
+    )
+    assert lint_proc.returncode == 0, lint_proc.stdout + lint_proc.stderr
+    assert "WARN  W1" in lint_proc.stdout
+    assert "WARN=1" in lint_proc.stdout and "exit=0" in lint_proc.stdout
+
+    accept_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "accept_report.py"), "--md", str(md_file)],
+        capture_output=True, text=True,
+    )
+    assert accept_proc.returncode == 0, accept_proc.stdout + accept_proc.stderr
+    assert "WARN  W1" in accept_proc.stdout
+    assert "WARN=1" in accept_proc.stdout and "exit=0" in accept_proc.stdout
+
+
+def test_lint_report_html_standalone_and_combined_mode(tmp_path):
+    """lint_report 支持独立 --html 及 --md + --html 联合扫描 KPI 卡片与图表副标题（非阻断 WARN）。"""
+    bad_html = "\n".join([
+        "<!DOCTYPE html><html><head><style>.kpi{content:'DSO'}</style></head><body>",
+        "<div class='kpi-card'><div class='kpi'>DSO 106.1 天</div></div>",
+        "<svg><text>CT-03 核心指标</text></svg>",
+        "<h2>六、资料链接与自算留痕</h2><p>SAMR.txt</p>",
+        "</body></html>",
+    ])
+    clean_html = "\n".join([
+        "<!DOCTYPE html><html><body>",
+        "<div class='kpi-card'><div class='kpi'>应收账款周转天数（DSO）106.1 天</div></div>",
+        "<p>近 4 季滚动（TTM）营收 132 亿元；此后 TTM 保持平稳。</p>",
+        "</body></html>",
+    ])
+    bad_hp = tmp_path / "bad.html"
+    clean_hp = tmp_path / "clean.html"
+    bad_hp.write_text(bad_html, encoding="utf-8")
+    clean_hp.write_text(clean_html, encoding="utf-8")
+
+    # 1) 独立 --html 检出 WARN W1
+    r_bad = subprocess.run(
+        [sys.executable, str(SCRIPTS / "lint_report.py"), "--html", str(bad_hp), "--json"],
+        capture_output=True, text=True,
+    )
+    assert r_bad.returncode == 0, r_bad.stderr
+    rows_bad = {r["code"]: r for r in json.loads(r_bad.stdout)}
+    assert rows_bad["W1"]["status"] == "WARN"
+    assert "DSO" in rows_bad["W1"]["desc"] and "CT-03" in rows_bad["W1"]["desc"]
+
+    # 2) 独立 --html 合规稿 PASS W1
+    r_clean = subprocess.run(
+        [sys.executable, str(SCRIPTS / "lint_report.py"), "--html", str(clean_hp), "--json"],
+        capture_output=True, text=True,
+    )
+    assert r_clean.returncode == 0, r_clean.stderr
+    rows_clean = {r["code"]: r for r in json.loads(r_clean.stdout)}
+    assert rows_clean["W1"]["status"] == "PASS"
+
+    # 3) --md + --html 联合模式：MD PASS + 追加 W1-HTML 告警
+    clean_md = tmp_path / "clean_2026Q3.md"
+    clean_md.write_text(_v3_draft(), encoding="utf-8")
+    r_both = subprocess.run(
+        [sys.executable, str(SCRIPTS / "lint_report.py"), "--md", str(clean_md), "--html", str(bad_hp), "--json"],
+        capture_output=True, text=True,
+    )
+    assert r_both.returncode == 0, r_both.stderr
+    rows_both = {r["code"]: r for r in json.loads(r_both.stdout)}
+    assert rows_both["W1"]["status"] == "PASS"
+    assert rows_both["W1-HTML"]["status"] == "WARN"
+    assert "DSO" in rows_both["W1-HTML"]["desc"]
+

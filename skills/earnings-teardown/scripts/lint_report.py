@@ -2,8 +2,9 @@
 """拆解报告 lint（统一报告实质门执行器，委托 invest-shared/scripts/report_lint.py）。
 
 用法：
-    python3 lint_report.py --md 报告.md [--mode cloud|local] [--charts CHARTS-XX.md] \
+    python3 lint_report.py --md 报告.md [--html 报告.html] [--mode cloud|local] [--charts CHARTS-XX.md] \
         [--skip-fieldwork] [--transcripts-dir DIR] [--skip-h8] [--json]
+    python3 lint_report.py --html 报告.html [--json]
 """
 import argparse
 import importlib.util
@@ -32,8 +33,9 @@ check = _ASSERTIONS.check
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="拆解报告 lint（支持 --mode cloud|local 与 Q1–Q3 实质门）")
-    ap.add_argument("--md", required=True, help="待 lint 的报告 md")
+    ap = argparse.ArgumentParser(description="拆解报告 lint（支持 --mode cloud|local、Q1–Q3 实质门与 --html 术语首现扫描）")
+    ap.add_argument("--md", default=None, help="待 lint 的报告 md")
+    ap.add_argument("--html", default=None, help="待检查术语首现释义的独立 HTML 报告（可单跑或与 --md 联用）")
     ap.add_argument(
         "--mode",
         choices=("cloud", "local"),
@@ -47,41 +49,57 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="输出 JSON 结果数组（编号/状态/说明）")
     args = ap.parse_args(argv)
 
-    md = Path(args.md).expanduser().resolve()
-    md_text = md.read_text(encoding="utf-8")
+    if not args.md and not args.html:
+        ap.error("必须指定 --md 或 --html 至少一项")
 
-    if args.charts:
-        c = Path(args.charts).expanduser()
-        charts_exists = c.is_file() and c.stat().st_size > 0
-        charts_optional = False
-    else:
-        charts_exists = any(
-            f.is_file() and f.stat().st_size > 0
-            for f in md.parent.glob("CHARTS-*.md")
-        )
-        charts_optional = True
+    results = []
+    if args.md:
+        md = Path(args.md).expanduser().resolve()
+        md_text = md.read_text(encoding="utf-8")
 
-    if args.mode == "local":
-        results = check(
-            md_text,
-            charts_exists,
-            skip_fieldwork=args.skip_fieldwork,
-            md_path=md,
-            transcripts_dir=args.transcripts_dir,
-            skip_h8=args.skip_h8,
-            h8_mode="local",
-            charts_optional=charts_optional,
-        )
-    else:
-        results = check(
-            md_text,
-            charts_exists,
-            skip_fieldwork=args.skip_fieldwork,
-            md_path=None,
-            transcripts_dir=None,
-            skip_h8=False,
-            h8_mode="skip",
-            charts_optional=charts_optional,
+        if args.charts:
+            c = Path(args.charts).expanduser()
+            charts_exists = c.is_file() and c.stat().st_size > 0
+            charts_optional = False
+        else:
+            charts_exists = any(
+                f.is_file() and f.stat().st_size > 0
+                for f in md.parent.glob("CHARTS-*.md")
+            )
+            charts_optional = True
+
+        if args.mode == "local":
+            results = check(
+                md_text,
+                charts_exists,
+                skip_fieldwork=args.skip_fieldwork,
+                md_path=md,
+                transcripts_dir=args.transcripts_dir,
+                skip_h8=args.skip_h8,
+                h8_mode="local",
+                charts_optional=charts_optional,
+            )
+        else:
+            results = check(
+                md_text,
+                charts_exists,
+                skip_fieldwork=args.skip_fieldwork,
+                md_path=None,
+                transcripts_dir=None,
+                skip_h8=False,
+                h8_mode="skip",
+                charts_optional=charts_optional,
+            )
+
+    if args.html:
+        html_path = Path(args.html).expanduser().resolve()
+        html_text = html_path.read_text(encoding="utf-8")
+        html_code = "W1-HTML" if args.md else "W1"
+        _ASSERTIONS.check_w1(
+            html_text,
+            lambda status, code, desc: results.append((code, status, desc)),
+            is_html=True,
+            code=html_code,
         )
 
     text, code = _RL.format_lint_results(results, as_json=args.json)

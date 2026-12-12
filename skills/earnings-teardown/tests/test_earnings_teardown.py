@@ -2217,7 +2217,7 @@ def _parse_accept(stdout):
     got = {}
     for line in stdout.splitlines():
         parts = line.split(None, 2)
-        if len(parts) >= 2 and parts[0] in ("PASS", "FAIL", "SKIP"):
+        if len(parts) >= 2 and parts[0] in ("PASS", "FAIL", "SKIP", "WARN"):
             got[parts[1]] = (parts[0], parts[2] if len(parts) > 2 else "")
     return got
 
@@ -2245,8 +2245,8 @@ def test_report_assertions_returns_code_first(tmp_path):
     mod = load("report_assertions")
     md = tmp_path / "测试_2026Q3_拆解.md"
     results = mod.check(make_report(), True, md_path=md)
-    assert [c for c, _, _ in results] == ["H1", "H3", "H4", "H5", "H7", "H8", "Q1", "Q2", "Q3", "F2", "F3"]
-    assert {st for _, st, _ in results} <= {"PASS", "FAIL", "SKIP"}
+    assert [c for c, _, _ in results] == ["H1", "H3", "H4", "H5", "H7", "H8", "Q1", "Q2", "Q3", "W1", "F2", "F3"]
+    assert {st for _, st, _ in results} <= {"PASS", "FAIL", "SKIP", "WARN"}
 
 
 def test_accept_report_check_report_keeps_status_first(tmp_path):
@@ -2274,7 +2274,7 @@ def test_lint_and_accept_agree_on_core_and_substance_gates(tmp_path):
     n = {r["code"]: (r["status"], r["desc"]) for r in json.loads(lint.stdout)}
     assert a["H8"][0] == "PASS"                       # 本机有转写 → PASS
     assert n["H8"][0] == "SKIP"                       # lint 默认 cloud 模式不探本机路径 → SKIP
-    for code in ("H1", "H3", "H4", "H5", "H7", "Q1", "Q2", "Q3", "F2"):
+    for code in ("H1", "H3", "H4", "H5", "H7", "Q1", "Q2", "Q3", "W1", "F2"):
         assert a[code] == n[code], code
     assert a["F3"][0] == "PASS" and n["F3"][0] == "PASS", (a["F3"], n["F3"])
 

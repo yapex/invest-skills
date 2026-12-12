@@ -20,7 +20,7 @@ def test_cloud_sample_passes_lint_with_ledger():
     proc = run(SAMPLE)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "PASS  F3" in proc.stdout
-    for code in ("H1", "H3", "H4", "H5", "H7", "Q1", "Q2", "Q3"):
+    for code in ("H1", "H3", "H4", "H5", "H7", "Q1", "Q2", "Q3", "W1"):
         assert f"PASS  {code}" in proc.stdout, proc.stdout
     assert "手算台账" in SAMPLE.read_text(encoding="utf-8")
 
