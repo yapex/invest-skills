@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""3R 报告断言共用层：T2–T3 + S1–S5 + V1 + Q1–Q3 的唯一判据实现（纯标准库，Python 3.10+ 兼容）。
+"""3R 报告断言共用层：T2–T3 + S1–S5 + V1 + Q1–Q3 + W1 的唯一判据实现（纯标准库，Python 3.10+ 兼容）。
 
 本模块供 `lint_report.py` 与测试直接调用。
 判据源自 `skills/3r-framework/SKILL.md` v3.0 规则（时间尺度、十项核心骨架、
-提价权实质门 Q1、People 资本配置实绩门 Q2、证伪闭环门 Q3 与报告结构/估值留痕）。
+提价权实质门 Q1、People 资本配置实绩门 Q2、证伪闭环门 Q3、术语首现告警 W1 与报告结构/估值留痕）。
 
 对外契约：
     check(md_text, mode="cloud") -> [(code, status, desc), ...]
@@ -515,6 +515,11 @@ def check_q3(lines, md_text, add):
         add("PASS", "Q3", f"证伪闭环齐备（覆盖 {'/'.join(ids)}，含 {len(thresholds)} 处量化阈值与验证时点）")
 
 
+def check_w1(md_text, add):
+    """W1：英文缩写与内部编号首现释义非阻断告警（PASS/WARN）。"""
+    _RL.check_w1_abbreviations(md_text, add, is_html=False, code="W1")
+
+
 def check(md_text, mode="cloud"):
     """运行全部 3R v3 报告断言，返回 [(code, status, desc), ...]。"""
     if mode not in ("cloud", "local"):
@@ -537,5 +542,6 @@ def check(md_text, mode="cloud"):
     check_q1(lines, md_text, add)
     check_q2(lines, add)
     check_q3(lines, md_text, add)
+    check_w1(md_text, add)
 
     return results

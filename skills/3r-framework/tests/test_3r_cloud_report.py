@@ -29,7 +29,7 @@ def _load_r3_assertions():
 
 R3 = _load_r3_assertions()
 
-ALL_CODES = ("T2", "T3", "S1", "S2", "S3", "S4", "S5", "V1", "Q1", "Q2", "Q3")
+ALL_CODES = ("T2", "T3", "S1", "S2", "S3", "S4", "S5", "V1", "Q1", "Q2", "Q3", "W1")
 
 
 def run_lint(md_path, mode=None, as_json=False):
@@ -364,4 +364,68 @@ def test_s4_v3_0_3_forbids_inline_raw_locators_in_body_and_allows_in_appendix():
         res = _by_code(R3.check(bad, mode="cloud"))
         assert res["S4"][0] == "FAIL", f"{tag} 应判 S4 FAIL：{res['S4']}"
         assert "附录" in res["S4"][1]
+
+
+def test_w1_warns_nonblocking_on_unexplained_abbr_and_internal_id(tmp_path):
+    """W1：正文出现未首现释义的英文缩写（如 DSO）或内部编号（如 CT-03）→ 非阻断 WARN，exit 0。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    dirty = text.replace(
+        "## 2. Right People",
+        "本期应收款 DSO 为 45 天，核查项 CT-03 待续。\n\n## 2. Right People",
+    )
+    res = _by_code(R3.check(dirty, mode="cloud"))
+    assert res["W1"][0] == "WARN", res["W1"]
+    assert "DSO@L" in res["W1"][1] and "CT-03@L" in res["W1"][1]
+
+    p = tmp_path / "dirty_w1.md"
+    p.write_text(dirty, encoding="utf-8")
+    proc = run_lint(p, mode="cloud")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "FAIL=0" in proc.stdout
+    assert "WARN  W1" in proc.stdout
+    assert "WARN=1" in proc.stdout
+
+
+def test_lint_cli_html_standalone_and_combined_w1_html(tmp_path):
+    """lint_report.py 支持 --html 独立扫描（W1）及 --md + --html 联合扫描（W1-HTML）。"""
+    bad_html = tmp_path / "bad.html"
+    bad_html.write_text(
+        "<html><body><div class='kpi'>DSO 45 天</div><svg><text>CT-03</text></svg></body></html>",
+        encoding="utf-8",
+    )
+    clean_html = tmp_path / "clean.html"
+    clean_html.write_text(
+        "<html><body><div class='kpi'>应收账款周转天数（DSO）45 天</div>"
+        "<svg><text>跟踪编号 CT-03</text></svg></body></html>",
+        encoding="utf-8",
+    )
+
+    r_bad = subprocess.run(
+        [sys.executable, str(SCRIPT), "--html", str(bad_html)],
+        capture_output=True, text=True,
+    )
+    assert r_bad.returncode == 0, r_bad.stdout + r_bad.stderr
+    assert "WARN  W1" in r_bad.stdout and "WARN=1" in r_bad.stdout
+    assert "DSO@L1" in r_bad.stdout and "CT-03@L1" in r_bad.stdout
+
+    r_clean = subprocess.run(
+        [sys.executable, str(SCRIPT), "--html", str(clean_html)],
+        capture_output=True, text=True,
+    )
+    assert r_clean.returncode == 0, r_clean.stdout + r_clean.stderr
+    assert "PASS  W1" in r_clean.stdout and "WARN=" not in r_clean.stdout
+
+    r_both = subprocess.run(
+        [sys.executable, str(SCRIPT), "--md", str(SAMPLE), "--html", str(bad_html), "--json"],
+        capture_output=True, text=True,
+    )
+    assert r_both.returncode == 0, r_both.stdout + r_both.stderr
+    by_code = {item["code"]: item for item in json.loads(r_both.stdout)}
+    assert by_code["W1"]["status"] == "PASS"
+    assert by_code["W1-HTML"]["status"] == "WARN"
+    assert "DSO@L1" in by_code["W1-HTML"]["desc"]
+
+    r_empty = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+    assert r_empty.returncode == 2
+
 

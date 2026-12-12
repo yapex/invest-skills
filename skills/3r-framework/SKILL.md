@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.0.3
+version: 3.0.4
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -35,7 +35,7 @@ description: >
 3. **Step 3 主线估值与温度计**：常态主线跑 `scripts/dcf_scenario.py`（三情景 DCF）与 `scripts/implied_growth_revalue.py`（Reverse DCF 反推现价隐含 10 年 `g`），重资产/周期/公用事业/烟蒂标的再触发 `adapters/heavy-asset-g3.md`（`scripts/g3_valuation.py`）。
 4. **Step 4 L1 原文与电话会核实**：用 `scripts/filings_grep.py` 与 `scripts/txt_table_windows.py` 核对近 2–4 期年报/电话会：提价纪录与 ASP 量价（对照 `pricing_power.py`）、未来 2–3 年 CapEx 指引（**没查纪要禁拍脑袋写悲观情景**）、3–5 年战略承诺兑现度（`references/strategy-drift-research.md`）、分红回购与 SBC。注：美港股 10-K 受法务审稿约束极少写「错误/遗憾」，错认词族仅作可选参考，不作否决依据。
 5. **Step 5 排雷联动与定级确认**：若净现比持续 `<0.7`、应收异常或商誉高企，调用 `../risk-scan/SKILL.md` 排雷核查；汇总形成 2×2 总表、定级、理想买入区间与卖出三线。
-6. **Step 6 成文、实质验收与归档**：生成图表（`templates/charts/build_pe_series.py` + `templates/charts/render_charts.py`），跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`（过 `T2–T3` / `S1–S5` / `V1` / `Q1–Q3` 全部阻断门），最后按 `references/local-orchestration.md` §4 用 `scripts/snapshot_3r.py` 沉淀快照。
+6. **Step 6 成文、实质验收与归档**：生成图表（`templates/charts/build_pe_series.py` + `templates/charts/render_charts.py`），跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`（过 `T2–T3` / `S1–S5` / `V1` / `Q1–Q3` 全部阻断门与 `W1` 术语首现非阻断告警；若交付 HTML 可追跑 `--html <report.html>` 自检 `W1-HTML`），最后按 `references/local-orchestration.md` §4 用 `scripts/snapshot_3r.py` 沉淀快照。
 
 ---
 
@@ -75,6 +75,6 @@ description: >
 
 ## 五、输出铁律与坑点索引
 
-1. **语序与素净排版**：正文按 **Business > People > Price**（价格占正文 ≤10%，推导细节入附录）；十年序列**最新年在左**；仅 `**判断：**` 加粗、节间不画 `---`；非人民币一律写 `USD/HKD/JPY`；完整规范见 `references/report-narrative.md`。
+1. **语序、素净排版与归因纪律**：正文按 **Business > People > Price**（价格占正文 ≤10%，推导细节入附录）；十年序列**最新年在左**；仅 `**判断：**` 加粗、节间不画 `---`；非人民币一律写 `USD/HKD/JPY`；所有英文缩写/内部编号首现必附中文全称与简明释义；竞品对照严防数据易得性偏差（纳全球透明上市龙头与综合体 L1+定性互证）、披露黑箱下禁打包单因归因且严格隔离 L1 实锤与 L3 推论（`references/report-narrative.md`、`../invest-shared/attribution-protocol.md`）。
 2. **信源与图表**：🟢 L1 原文（`line` 行号 / `section` 段落）｜🟡 L2 结构化/电话会｜🔴 L3 禁判财务，正文保持叙事流畅，全部文件名与行号定位集中放文末附录；5 张固定图 `chart_roe.png` / `chart_gm.png` / `chart_cash.png` / `chart_capex.png` / `chart_pe.png`。
 3. **文末证伪表与防踩**：文末固定列 `条款 \| 监控指标 \| 数字阈值 \| 验证时点 \| 触发动作`（至少 `H1–H3`）；完整 11–41 坑点索引见 `references/pitfalls-full.md`。

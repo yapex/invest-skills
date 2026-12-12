@@ -2,7 +2,8 @@
 """3R 报告 lint（委托 invest-shared/scripts/report_lint.py）。
 
 用法：
-    python3 lint_report.py --md 报告.md [--mode cloud|local] [--json]
+    python3 lint_report.py --md 报告.md [--mode cloud|local] [--html 报告.html] [--json]
+    python3 lint_report.py --html 报告.html [--json]
 """
 import importlib.util
 import sys
@@ -32,10 +33,11 @@ check = _ASSERTIONS.check
 def main(argv=None):
     return _RL.run_lint_cli(
         check,
-        "3R 报告 lint（T2–T3 / S1–S5 / V1 / Q1–Q3 自动化验收）",
+        "3R 报告 lint（T2–T3 / S1–S5 / V1 / Q1–Q3 / W1 自动化验收，支持 --html 术语首现扫描）",
         with_mode=True,
+        with_html=True,
         mode_help="验收模式：cloud（默认，云端手算台账正证据制且禁 *.py）或 local（本机脚本留痕）",
-        md_help="待 lint 的 3R 报告 md",
+        md_help="待 lint 的 3R 报告 md（可单独 --html 扫描英文缩写/内部编号首现释义）",
         argv=argv,
     )
 

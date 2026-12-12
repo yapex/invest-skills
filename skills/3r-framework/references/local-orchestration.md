@@ -24,12 +24,12 @@
 ## §3 草稿、HTML 渲染与发布命名
 
 1. **数据-呈现分离**：3R 报告交付物为结构化 Markdown + `charts.json` / PNG 图表；`templates/` 目录保持**零公司实例数据**，案例规格统一置于独立的 `cases/<slug>/` 目录。
-2. **HTML 呈现自由化**：3R 计算、机械验收与归档以 Markdown + `charts.json`/PNG 为真源；不再绑定固定转换器或 HTML 模板，如需交付单文件 HTML，由 Agent 根据自身审美直接生成（含图时做好内嵌与视觉自查）。
+2. **HTML 呈现自由化**：3R 计算、机械验收与归档以 Markdown + `charts.json`/PNG 为真源；不再绑定固定转换器或 HTML 模板，如需交付单文件 HTML，由 Agent 根据自身审美直接生成（正文字号 `≥16px`、适配浅深色模式高对比度、含图时做好内嵌与视觉自查，并用 `python3 scripts/lint_report.py --html <报告.html>` 复核 KPI 卡片与图题无首现未释义英文缩写/内部编号）。
 3. **发布与版本命名**：文件名按 `<规范代码>_3r_<季度版本>.md`（如 `hk00700_3r_2026Q3.md`）组织，严禁使用具体某一天日期命名报告版本。
 
 ## §4 归档与快照沉淀（Step 7）
 
-1. **机械验收先行**：归档前必跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`；**机械验收未过禁止写入知识库或覆盖快照**。
+1. **机械验收先行**：归档前必跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`（如交付 HTML 则加 `--html <report.html>` 一并检视 `W1-HTML` 告警）；**机械验收未过禁止写入知识库或覆盖快照**。
 2. **双仓沉淀规则**：自 2026-11-08 起终稿默认自动归档（无需逐次请示）：
    - 快照写入：`python3 scripts/snapshot_3r.py ... --db-root <snapshots_dir>`（记录核心财务指针、定级、买入/卖出线与 H1–H5 证伪阈值）；
    - 知识库回写：通过本机归档工具（`wiki.py` 等）同步实体页与报告页，更新承诺核销台账。
