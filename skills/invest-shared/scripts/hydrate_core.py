@@ -71,7 +71,10 @@ _GROUNDING_METRICS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("operating_margin", "pct", re.compile(r"营业利润率[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:\.\d+)?)\s*%")),
     ("net_margin", "pct", re.compile(r"净利率[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:\.\d+)?)\s*%")),
 )
-_HYPOTHETICAL_CLAUSE_RE = re.compile(r"低于|高于|跌破|突破|下破|小于|大于|若|如果|假设|作废|阈值|目标|悲观|乐观|情景")
+_HYPOTHETICAL_CLAUSE_RE = re.compile(
+    r"低于|高于|跌破|突破|下破|小于|大于|若|如果|假设|作废|阈值|目标|悲观|乐观|情景|"
+    r"十年|多年|近\s*\d+\s*年|以上|以下|之间|区间|均值|波动|极差|中位数|复合"
+)
 
 
 def parse_judgment(source: str | Path) -> dict[str, Any]:

@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""3r-framework per-ring compiler: runs 6 core calculators and emits brief_3r.md + precalc/3r_summary.json."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import _common  # noqa: E402
+import pricing_power  # noqa: E402
+
+SKILL_DIR = _SCRIPT_DIR.parent
+
+
+def _run_3r_calculators(bundle_path: Path, precalc_dir: Path) -> tuple[bool, str]:
+    cmd = [sys.executable, str(_SCRIPT_DIR / "run_3r_check.py"), str(bundle_path), "--skip-validate"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    txt = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+    (precalc_dir / "3r_check.txt").write_text(txt, encoding="utf-8")
+    return proc.returncode == 0, txt
+
+
+def _build_ten_year_rows(bundle: dict[str, Any]) -> tuple[list[int], dict[str, dict[str, Optional[float]]]]:
+    meta = bundle.get("meta") or {}
+    mkt = _common.normalize_market(meta.get("market"))
+    spec = _common.get_market_spec(mkt)
+
+    rev_map: dict[int, float] = {}
+    for rf in spec["revenue_fields"]:
+        cand = _common.fy(bundle, rf)
+        if cand:
+            rev_map = cand
+            break
+
+    np_map = _common.fy(bundle, "parent_net_profit")
+    ocf_map = _common.fy(bundle, "operating_cash_flow")
+    capex_map = _common.fy(bundle, "capital_expenditure")
+    gp_map = _common.fy(bundle, "gross_profit")
+    cost_map = _common.fy(bundle, "operating_cost")
+    eq_map = _common.fy(bundle, "parent_equity") or _common.fy(bundle, "total_equity")
+    exp_field = "sga_expense" if mkt == "us" else "sell_expense"
+    exp_map = _common.fy(bundle, exp_field)
+
+    years = sorted(set(rev_map) | set(np_map), reverse=True)[:10]
+    metrics: dict[str, dict[str, Optional[float]]] = {}
+    for y in years:
+        rev = rev_map.get(y)
+        npv = np_map.get(y)
+        ocf = ocf_map.get(y)
+        cap = capex_map.get(y)
+        gp = gp_map.get(y) if y in gp_map else ((rev - cost_map[y]) if (rev is not None and y in cost_map) else None)
+        eq = eq_map.get(y)
+        expv = exp_map.get(y)
+
+        gm = (gp / rev * 100.0) if (gp is not None and rev) else None
+        exp_pct = (abs(expv) / rev * 100.0) if (expv is not None and rev) else None
+        spread = (gm - exp_pct) if (gm is not None and exp_pct is not None) else None
+        roe = (npv / eq * 100.0) if (npv is not None and eq) else None
+        ocf_np = (ocf / npv) if (ocf is not None and npv) else None
+
+        metrics[str(y)] = {
+            "revenue_yi": round(rev / _common.YI, 2) if rev is not None else None,
+            "parent_np_yi": round(npv / _common.YI, 2) if npv is not None else None,
+            "ocf_yi": round(ocf / _common.YI, 2) if ocf is not None else None,
+            "capex_yi": round(abs(cap) / _common.YI, 2) if cap is not None else None,
+            "gross_margin_pct": round(gm, 1) if gm is not None else None,
+            "gross_sell_spread_pct": round(spread, 1) if spread is not None else None,
+            "roe_pct": round(roe, 1) if roe is not None else None,
+            "ocf_to_np": round(ocf_np, 2) if ocf_np is not None else None,
+        }
+    return years, metrics
+
+
+def _detect_adapters(bundle: dict[str, Any], pp_summary: dict[str, Any]) -> list[str]:
+    meta = bundle.get("meta") or {}
+    ind = str(meta.get("industry") or meta.get("sector") or "")
+    adapters: list[str] = []
+    if any(k in ind for k in ("电力", "水电", "燃气", "公用", "Utility")):
+        adapters.append("adapters/regulated-utility.md")
+    if any(k in ind for k in ("化工", "钢铁", "煤炭", "周期", "机械", "能源", "制造")):
+        adapters.append("adapters/heavy-asset-g3.md")
+    return adapters
+
+
+def _build_brief_3r(
+    bundle: dict[str, Any],
+    summary: dict[str, Any],
+    dossier: dict[str, Any],
+    risk_digest: Optional[dict[str, Any]],
+    focus: str,
+) -> str:
+    meta = bundle.get("meta") or {}
+    mkt = summary["market"]
+    ccy = summary["currency"]
+    qccy = summary["quote_currency"]
+    years = summary["years"]
+    metrics = summary["ten_year_metrics"]
+
+    lines = [
+        f"# 3R 预编译快路径任务书 · {meta.get('company')} ({meta.get('code')}) · {summary['period']}",
+        "",
+        "## 执行协议（0–1 轮有界取证）",
+        "- 全部十年计算、定价权分析与一手证据已编译内嵌，**严禁调用 Bash/Python/grep 或读取其他技能文件**。",
+        "- **默认 0 轮**：按下方 `<!-- BLOCK: ... -->` 锚点直接输出判断增量 Markdown（长文用原生 Markdown，仅 `meta` / `valuation_params` 用微型 JSON 块）。",
+        "- **按需 1 轮补证**：若现有摘录缺少关键附注，仅输出 `<!-- BLOCK: need_evidence -->` JSON 数组（含 `file`、`query_or_section`、`reason`），由主机 0.2s 批量补齐后重跑一次。",
+        "- **声明式估值**：你只需在 `valuation_params` 填正常化股东盈余基数（亿元）、`g1` 三档、`g2`、`risk_tier`、`certainty`；正文中用占位符 `{{dcf.buy_zone}}`、`{{dcf.pess_ps}}`、`{{dcf.neutral_ps}}`、`{{dcf.opt_ps}}`、`{{dcf.implied_g_10y}}`、`{{dcf.sell_extreme}}`，水合阶段自动实跑 `dcf_scenario.py` 回填精确结果。",
+        "- **门禁红线**：正文禁出现 `BUY`/`SELL`（卖出三线说明除外）、`结论先行`/`先说结论`、裸文件名（`.txt`/`.pdf`）、`L行号`、`[call ...]`、`¥`；引用证据只用 `[1]`、`[2]` 轻量编号；英文缩写首现必附中文全称。",
+        "",
+        f"## 市场口径（{mkt.upper()}）",
+        f"- 报表币种：`{ccy}`（金额单位 `{summary['amount_unit']}`）｜行情币种：`{qccy}`｜现价：`{summary.get('latest_close')}`｜总股本：`{summary.get('shares_yi')}` 亿股",
+    ]
+    if mkt == "us":
+        lines.append("- 美股规则：合并 `sga_expense`（不拆 sell/admin），非日历财年须注明截止日，SBC 需扣减或单列。")
+    elif mkt == "hk":
+        lines.append("- 港股规则：注意财报原币与港元行情汇兑隔离；CapEx 认年报现金两行合计。")
+    else:
+        lines.append("- A 股规则：比率分母优先 `operating_revenue`，防财务子公司利息扰动。")
+    if focus:
+        lines.append(f"- 研究重点：{focus}")
+    if summary.get("triggered_adapters"):
+        lines.append(f"- 触发特例提示：{', '.join(summary['triggered_adapters'])}")
+    if risk_digest:
+        lines.append(f"- 排雷前置风险摘要（Wave-1 同步）：判定={risk_digest.get('verdict')}｜缺口={risk_digest.get('gaps_count')}｜预警={risk_digest.get('warnings_preview')}")
+
+    lines.extend([
+        "",
+        "## 已预计算十年序列摘要（最新年在左）",
+        f"| 指标（{summary['amount_unit']} / %） | " + " | ".join(str(y) for y in years) + " |",
+        "|---|" + "|".join(["---:"] * len(years)) + "|",
+    ])
+    for lbl, key in (
+        ("营收", "revenue_yi"),
+        ("归母净利", "parent_np_yi"),
+        ("经营现金流", "ocf_yi"),
+        ("资本开支", "capex_yi"),
+        ("毛利率%", "gross_margin_pct"),
+        ("毛销差%", "gross_sell_spread_pct"),
+        ("ROE%", "roe_pct"),
+        ("净现比", "ocf_to_np"),
+    ):
+        vals = [str(metrics[str(y)].get(key) if metrics[str(y)].get(key) is not None else "—") for y in years]
+        lines.append(f"| {lbl} | " + " | ".join(vals) + " |")
+
+    lines.extend([
+        "",
+        "## 预计算脚本关键输出节选（`3r_check.txt`）",
+        "```text",
+        summary["check_excerpt"][:3500],
+        "```",
+        "",
+        "## 一手证据索引提示（正文用 `[1]`/`[2]` 引用）",
+    ])
+    for ev in (dossier.get("evidence_registry") or [])[:12]:
+        lines.append(f"- `[{ev['ref_num']}]` ({ev['level']}) {ev['summary']}")
+    if dossier.get("anomaly_triggers"):
+        lines.append("\n## 异常触发器")
+        for tr in dossier["anomaly_triggers"]:
+            lines.append(f"- `{tr['code']}` {tr['title']}：{tr['detail']}")
+
+    lines.extend([
+        "",
+        "## 输出格式模板（严格保留 `<!-- BLOCK: ... -->` 标签）",
+        "```markdown",
+        "<!-- BLOCK: meta -->",
+        '```json',
+        '{"tier_label": "优秀/合格（标准配置）/观察/剔除", "headline": "一句话定级理由", "pricing_grade": "A 级/B 级/C 级/行业豁免"}',
+        '```',
+        "<!-- BLOCK: valuation_params -->",
+        '```json',
+        '{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45, "base_reason": "常态化基数依据"}',
+        '```',
+        "<!-- BLOCK: summary_table_rows -->",
+        "| 1. 存在性（B1） | ... | ✅ | ... | H1（2026–2027 年） |",
+        "| 2. 独占与提价（B2/B3） | ... | ✅ | ... | H2（年度监测） |",
+        "| 3. 含金量与回报（B4/B5） | ... | ✅ | ... | H3（2027 年） |",
+        "| 4. Right People（P1/P2） | ... | ✅ | ... | H4（年度股东会） |",
+        "<!-- BLOCK: business -->",
+        "- **M0 赚钱机制**：...",
+        "- **B1 需求长青与抹掉测试**：...",
+        "- **B2 护城河战史与鱼塘份额**：...",
+        "<!-- BLOCK: pricing_power -->",
+        "- **B3 提价权（危机压力测试）**：**B 级**。...（含毛利率/毛销差定量数据）",
+        "<!-- BLOCK: moat_and_roic -->",
+        "- **B4–B5 含金量与复利引擎**：...",
+        "- **B6 侵蚀因子**：...",
+        "<!-- BLOCK: people -->",
+        "- **P1 十年资本配置总账**：...（含分红/回购/SBC 定量）",
+        "- **P2 诚信与利益一致三红线**：...",
+        "<!-- BLOCK: price_narrative -->",
+        "理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/极端高估 **{{dcf.sell_extreme}}**。",
+        "<!-- BLOCK: falsify_rows -->",
+        "| H1 | 指标 | 阈值（如连续 2 年低于 32%） | FY2026–FY2027 年报 | 动作 |",
+        "| H2 | 指标 | 阈值 | FY2027 年报 | 动作 |",
+        "| H3 | 指标 | 阈值 | FY2027 年报 | 动作 |",
+        "```",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def compile_ring(
+    *,
+    bundle_path: Path,
+    dossier_path: Path,
+    out_dir: Path,
+    period: Optional[str] = None,
+    focus: str = "",
+) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    precalc_dir = out_dir / "precalc"
+    precalc_dir.mkdir(parents=True, exist_ok=True)
+
+    bundle = _common.load_bundle(bundle_path)
+    dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+    meta = bundle.get("meta") or {}
+    mkt = _common.normalize_market(meta.get("market"))
+    spec = _common.get_market_spec(mkt)
+    ccy = meta.get("currency") or spec["default_currency"]
+    qccy = _common.quote_currency(meta) or ccy
+    eff_period = _common.canonical_period(period or meta.get("data_through") or "") or str(meta.get("data_through") or "")
+
+    ok_calc, calc_txt = _run_3r_calculators(bundle_path, precalc_dir)
+    pp_res = pricing_power.analyze_bundle(bundle)
+    years, ten_year_metrics = _build_ten_year_rows(bundle)
+
+    _, latest_close = _common.latest(bundle, "close")
+    if latest_close is None:
+        ms_close = _common.market_series(bundle, "close")
+        latest_close = ms_close[-1][1] if ms_close else None
+    _, latest_shares = _common.latest(bundle, "total_shares")
+    if latest_shares is None:
+        sh_ser = [v for _, v in _common.series(bundle, "total_shares") if v is not None]
+        latest_shares = sh_ser[-1] if sh_ser else None
+
+    latest_fy = str(years[0]) if years else None
+    latest_fy_metrics = ten_year_metrics.get(latest_fy, {}) if latest_fy else {}
+
+    summary = {
+        "ok": ok_calc,
+        "company": meta.get("company") or meta.get("code") or "",
+        "code": meta.get("code") or "",
+        "market": mkt,
+        "currency": ccy,
+        "quote_currency": qccy,
+        "amount_unit": _common.currency_unit_suffix(ccy),
+        "period": eff_period,
+        "as_of": meta.get("as_of") or "",
+        "years": years,
+        "ten_year_metrics": ten_year_metrics,
+        "latest_fy": latest_fy,
+        "latest_fy_metrics": latest_fy_metrics,
+        "latest_close": round(float(latest_close), 4) if isinstance(latest_close, (int, float)) else None,
+        "shares_yi": round(float(latest_shares) / _common.YI, 4) if isinstance(latest_shares, (int, float)) else None,
+        "pricing_power_summary": {k: v for k, v in pp_res.items() if k != "rows"},
+        "triggered_adapters": _detect_adapters(bundle, pp_res),
+        "check_excerpt": calc_txt,
+    }
+    summary_path = precalc_dir / "3r_summary.json"
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    risk_digest = None
+    risk_sum_path = precalc_dir / "risk_summary_for_3r.json"
+    if risk_sum_path.is_file():
+        try:
+            risk_digest = json.loads(risk_sum_path.read_text(encoding="utf-8"))
+        except Exception:
+            risk_digest = None
+
+    brief_path = out_dir / "brief_3r.md"
+    brief_path.write_text(_build_brief_3r(bundle, summary, dossier, risk_digest, focus), encoding="utf-8")
+
+    return {
+        "ok": ok_calc,
+        "ring": "3r",
+        "brief_path": str(brief_path),
+        "summary_path": str(summary_path),
+        "check_txt_path": str(precalc_dir / "3r_check.txt"),
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Compile 3r-framework brief and precalc summary")
+    ap.add_argument("--bundle", required=True, help="Path to bundle.json")
+    ap.add_argument("--dossier", required=True, help="Path to shared dossier.json")
+    ap.add_argument("--out-dir", required=True, help="Compiled output directory")
+    ap.add_argument("--period", default=None, help="Target period")
+    ap.add_argument("--focus", default="", help="Optional focus topic")
+    ap.add_argument("--json", action="store_true", help="Print JSON summary")
+    args = ap.parse_args(argv)
+
+    res = compile_ring(
+        bundle_path=Path(args.bundle).expanduser().resolve(),
+        dossier_path=Path(args.dossier).expanduser().resolve(),
+        out_dir=Path(args.out_dir).expanduser().resolve(),
+        period=args.period,
+        focus=args.focus,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"3r compiled ok={res['ok']} -> {res['brief_path']}")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

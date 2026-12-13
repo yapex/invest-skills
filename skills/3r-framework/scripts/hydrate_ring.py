@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""3r-framework per-ring hydrator: declarative DCF/Reverse-DCF execution + v3 skeleton assembly + lint."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import _common  # noqa: E402
+import dcf_scenario  # noqa: E402
+import implied_growth_revalue as igr  # noqa: E402
+
+_HC = _common._market_specs.load_shared_module("hydrate_core.py", "invest_shared_hydrate_core")
+
+
+def _ps_unit_label(ccy: str) -> str:
+    c = (ccy or "").strip().upper()
+    if not c or c in ("CNY", "RMB"):
+        return "元"
+    return c
+
+
+def _fmt_ps(val: Optional[float], ps_unit: str) -> str:
+    if val is None:
+        return "—"
+    return f"{val:.2f} {ps_unit}"
+
+
+def _run_declarative_valuation(
+    val_params: dict[str, Any],
+    summary: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    ccy = summary.get("currency") or "CNY"
+    qccy = summary.get("quote_currency") or ccy
+    ps_unit = _ps_unit_label(qccy)
+
+    base = float(val_params.get("owner_earnings_base") or 1.0)
+    raw_g1 = val_params.get("g1") or [0.05, 0.08, 0.11]
+    g1s = [float(x) for x in raw_g1][:3]
+    while len(g1s) < 3:
+        g1s.append(g1s[-1] + 0.03)
+    g2 = float(val_params.get("g2", 0.03))
+    risk_tier = str(val_params.get("risk_tier") or "core")
+    if risk_tier not in dcf_scenario.TIER_PREMIUM:
+        risk_tier = "core"
+    rf = float(val_params.get("rf", 0.02))
+    r = float(val_params["r"]) if val_params.get("r") is not None else dcf_scenario.risk_tier_rate(risk_tier, rf)
+    years = int(val_params.get("years", 5))
+    certainty = str(val_params.get("certainty") or "normal")
+    std_disc = float(val_params.get("std_discount") or dcf_scenario.STD_DISCOUNT.get(certainty, 0.30))
+    deep_disc = float(val_params.get("deep_discount") or 0.35)
+    payout = float(val_params.get("payout", 0.0))
+    g3 = float(val_params["g3"]) if val_params.get("g3") is not None else None
+    g3_blindspot = bool(val_params.get("g3_blindspot", False))
+
+    shares = summary.get("shares_yi")
+    price = summary.get("latest_close")
+    fx = float(val_params.get("fx", 1.0))
+
+    res = dcf_scenario.analyze(
+        base=base,
+        g1s=g1s,
+        g2=g2,
+        r=r,
+        years=years,
+        shares=shares,
+        deep=deep_disc,
+        std=std_disc,
+        g3=g3,
+        blindspot=g3_blindspot,
+        price=price,
+        payout=payout,
+        rf=rf,
+        ps_unit=ps_unit,
+    )
+
+    per = res.get("per")
+    zone = res.get("zone")
+    irr_info = res.get("irr")
+
+    implied_g_str = "n/a"
+    if price and shares and base > 0:
+        mkt_val = float(price) * float(shares) * fx
+        g2_rev = igr.g_two_stage(mkt_val, base, r, g2, 10)
+        if g2_rev is not None:
+            implied_g_str = f"{g2_rev:+.1%}"
+
+    if zone:
+        buy_zone = f"{zone['lo']:.2f}–{zone['hi']:.2f} {ps_unit}"
+    elif per:
+        buy_zone = f"{per[0] * 0.85:.2f}–{per[1] * (1 - std_disc):.2f} {ps_unit}"
+    else:
+        buy_zone = "未提供股本，仅测算总市值"
+
+    pess_ps = _fmt_ps(per[0] if per else None, ps_unit)
+    neutral_ps = _fmt_ps(per[1] if per else None, ps_unit)
+    opt_ps = _fmt_ps(per[2] if per else None, ps_unit)
+
+    if irr_info:
+        extreme_price = min(irr_info["critical"], irr_info["bubble"])
+        sell_extreme = f"{irr_info['critical']:.2f} / {irr_info['bubble']:.2f} {ps_unit}（取低轨 {extreme_price:.2f} {ps_unit}）"
+        irr_str = f"{irr_info['irr']:+.1%}"
+    elif per:
+        sell_extreme = f"{per[1] * 1.5:.2f} {ps_unit}"
+        irr_str = "—"
+    else:
+        sell_extreme = "触发估值泡沫线"
+        irr_str = "—"
+
+    dcf_ctx = {
+        "buy_zone": buy_zone,
+        "pess_ps": pess_ps,
+        "neutral_ps": neutral_ps,
+        "opt_ps": opt_ps,
+        "implied_g_10y": implied_g_str,
+        "sell_extreme": sell_extreme,
+        "irr_3y": irr_str,
+        "r_pct": f"{r:.1%}",
+        "g2_pct": f"{g2:.1%}",
+        "g1_desc": " / ".join(f"{x:.1%}" for x in g1s),
+        "base": f"{base:.2f}",
+        "std_disc": f"{std_disc:.0%}",
+        "deep_disc": f"{deep_disc:.0%}",
+        "pess_total": f"{res['vals'][0]:.2f}",
+        "neutral_total": f"{res['vals'][1]:.2f}",
+        "opt_total": f"{res['vals'][2]:.2f}",
+    }
+    raw_info = {
+        "base": base,
+        "g1s": g1s,
+        "g2": g2,
+        "r": r,
+        "years": years,
+        "shares": shares,
+        "price": price,
+        "payout": payout,
+        "risk_tier": risk_tier,
+        "rf": rf,
+        "certainty": certainty,
+        "ps_unit": ps_unit,
+        "res": res,
+        "implied_g_10y": implied_g_str,
+        "neutral_ps": neutral_ps,
+        "buy_zone": buy_zone,
+    }
+    return dcf_ctx, raw_info
+
+
+def _render_ten_year_table(summary: dict[str, Any]) -> str:
+    years = summary.get("years") or []
+    metrics = summary.get("ten_year_metrics") or {}
+    amt_unit = summary.get("amount_unit") or "亿"
+    if not years:
+        return "（缺少十年年度序列）"
+
+    hdr = "| 指标 | " + " | ".join(str(y) for y in years) + " |"
+    sep = "|---|" + "|".join(["---:"] * len(years)) + "|"
+    rows = [
+        ("营业收入（" + amt_unit + "）", "revenue_yi", lambda v: f"{v:.2f}"),
+        ("归母净利（" + amt_unit + "）", "parent_np_yi", lambda v: f"{v:.2f}"),
+        ("经营现金流（OCF，" + amt_unit + "）", "ocf_yi", lambda v: f"{v:.2f}"),
+        ("资本开支（CapEx，" + amt_unit + "）", "capex_yi", lambda v: f"{v:.2f}"),
+        ("毛利率", "gross_margin_pct", lambda v: f"{v:.1f}%"),
+        ("毛销差", "gross_sell_spread_pct", lambda v: f"{v:.1f}%"),
+        ("净资产收益率（ROE）", "roe_pct", lambda v: f"{v:.1f}%"),
+        ("净现比", "ocf_to_np", lambda v: f"{v:.2f}"),
+    ]
+    out = [hdr, sep]
+    for lbl, key, fmt in rows:
+        cells = []
+        for y in years:
+            val = (metrics.get(str(y)) or {}).get(key)
+            cells.append(fmt(val) if val is not None else "—")
+        out.append(f"| {lbl} | " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+def _render_price_section(
+    dcf_ctx: dict[str, Any],
+    raw_info: dict[str, Any],
+    price_narrative: str,
+    summary: dict[str, Any],
+) -> str:
+    ps_unit = raw_info["ps_unit"]
+    base_reason = ""
+    lines = [
+        "## 3. Right Price",
+        "",
+        "| 项目 | 数值 | 口径说明 |",
+        "|---|---|---|",
+        f"| 理想买入区间 | {dcf_ctx['buy_zone']} | 中性合理值 {dcf_ctx['neutral_ps']} × 折扣 {dcf_ctx['std_disc']}/{dcf_ctx['deep_disc']} |",
+        f"| 悲观情景每股值 | {dcf_ctx['pess_ps']} | 显性期增速取保守档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
+        f"| 中性情景每股值 | {dcf_ctx['neutral_ps']} | 常态化基数 {dcf_ctx['base']} {summary['amount_unit']}，显性 5 年，r = {dcf_ctx['r_pct']} |",
+        f"| 乐观情景每股值 | {dcf_ctx['opt_ps']} | 显性期增速取乐观档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
+        "| **卖出三线** ① 红线卖出（SELL 触发线） | 触发即执行 | 触发 H1–H5 任一证伪条款 |",
+        "| **卖出三线** ② 逻辑坏卖出 | 触发即执行 | 核心壁垒或提价机制破产 |",
+        f"| **卖出三线** ③ 极端高估卖出（双轨） | {dcf_ctx['sell_extreme']} | 3 年中性预期内部收益率（IRR）警戒线与泡沫上限取低轨 |",
+        "",
+        price_narrative or f"当前参考股价对应反向现金流折现（DCF）隐含十年增速 {dcf_ctx['implied_g_10y']}，中性预期 IRR 为 {dcf_ctx['irr_3y']}。",
+    ]
+    return "\n".join(lines)
+
+
+def _render_appendix(
+    mode: str,
+    summary: dict[str, Any],
+    raw_info: dict[str, Any],
+    cited_entries: Sequence[dict[str, Any]],
+    dossier: dict[str, Any],
+    val_params: dict[str, Any],
+) -> str:
+    res = raw_info["res"]
+    ps_unit = raw_info["ps_unit"]
+    amt_unit = summary.get("amount_unit") or "亿"
+    shares = raw_info["shares"] or 1.0
+    base = raw_info["base"]
+    g1s = raw_info["g1s"]
+    g2 = raw_info["g2"]
+    r = raw_info["r"]
+
+    lines = ["## 附录：估值计算与复核留痕", ""]
+    if mode == "cloud":
+        lines.extend([
+            "**手算台账**（严格依据 `../invest-shared/valuation-params.md`，纯算式复核，零外部脚本依赖）：",
+            "",
+            f"- 常态化股东盈余基数 = {base:.2f} {amt_unit}（{val_params.get('base_reason', '常态化扣非/扣股权激励基数')}）",
+            f"- 折现方程：两段式显性 {raw_info['years']} 年 g1={raw_info['g1s']} + 永续 g2={g2:.1%}，r={r:.1%}",
+            f"- 悲观总现值 = {res['vals'][0]:.2f} {amt_unit}；中性总现值 = {res['vals'][1]:.2f} {amt_unit}；乐观总现值 = {res['vals'][2]:.2f} {amt_unit}",
+            f"- 中性每股值 = {res['vals'][1]:.2f} ÷ {shares:.4f} = {res['vals'][1] / shares:.2f} {ps_unit}",
+        ])
+    else:
+        g1_csv = ",".join(f"{x:.3f}" for x in g1s)
+        lines.extend([
+            "- **核查计算脚本留痕**：",
+            "```bash",
+            f"python3 scripts/run_3r_check.py <工作目录>/bundle.json",
+            f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --payout {raw_info['payout']:.3f}",
+            f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {base:.2f} --r {r:.3f}",
+            "```",
+            f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}。",
+        ])
+
+    lines.extend([
+        "",
+        "### r ±1pp 敏感性矩阵",
+        "| r | 悲观 | 中性 | 乐观 |",
+        "|---|---:|---:|---:|",
+    ])
+    for rr, row in res.get("sens") or []:
+        lines.append(f"| {rr:.1%} | " + " | ".join(f"{x:.2f}" for x in row) + " |")
+
+    lines.extend([
+        "",
+        "### 一手证据来源索引",
+        "| 编号 | 层级 | 来源文件与定位 | 摘要 |",
+        "|---|---|---|---|",
+    ])
+    for ev in cited_entries:
+        loc = f"`{ev.get('file')}` L{ev.get('line_start')}-L{ev.get('line_end')}"
+        lines.append(f"| [{ev['ref_num']}] | {ev.get('level', 'L1')} | {loc} | {ev.get('summary', '')} |")
+
+    tr_meta = dossier.get("transcript_meta") or {}
+    if tr_meta.get("status") == "ok":
+        lines.append(f"\n- 电话会转写索引：`{tr_meta.get('file')}`（期次 {tr_meta.get('body_period') or tr_meta.get('period')}，含问答 {tr_meta.get('has_qa')}）")
+    else:
+        lines.append("\n- 电话会转写状态：本期未提供完整转写文件，未引用未核实口头表述。")
+    return "\n".join(lines)
+
+
+def _extract_ground_truth(summary: dict[str, Any]) -> dict[str, float]:
+    fy = summary.get("latest_fy_metrics") or {}
+    gt: dict[str, float] = {}
+    if fy.get("revenue_yi") is not None:
+        gt["revenue"] = float(fy["revenue_yi"])
+    if fy.get("parent_np_yi") is not None:
+        gt["parent_net_profit"] = float(fy["parent_np_yi"])
+    if fy.get("ocf_yi") is not None:
+        gt["ocf"] = float(fy["ocf_yi"])
+    if fy.get("capex_yi") is not None:
+        gt["capex"] = float(fy["capex_yi"])
+    if fy.get("gross_margin_pct") is not None:
+        gt["gross_margin"] = float(fy["gross_margin_pct"])
+    return gt
+
+
+def hydrate_ring(
+    *,
+    dossier_path: Path,
+    judgment_path: Path,
+    out_path: Path,
+    precalc_dir: Optional[Path] = None,
+    mode: str = "local",
+    run_lint: bool = False,
+    append_done: bool = False,
+) -> dict[str, Any]:
+    dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+    blocks = _HC.parse_judgment(judgment_path)
+
+    need_ev = blocks.get("need_evidence")
+    if isinstance(need_ev, list) and need_ev:
+        return {
+            "ok": True,
+            "status": "need_evidence",
+            "ring": "3r",
+            "need_evidence": need_ev,
+        }
+
+    pdir = precalc_dir or (dossier_path.parent / "precalc")
+    summary_path = pdir / "3r_summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {
+        "company": dossier["meta"].get("company"),
+        "code": dossier["meta"].get("code"),
+        "market": dossier["meta"].get("market"),
+        "currency": dossier["meta"].get("currency") or "CNY",
+        "quote_currency": dossier["meta"].get("quote_currency") or dossier["meta"].get("currency") or "CNY",
+        "amount_unit": "亿",
+        "period": dossier["meta"].get("period"),
+        "as_of": dossier["meta"].get("as_of"),
+        "years": [],
+        "ten_year_metrics": {},
+        "latest_fy_metrics": {},
+    }
+
+    meta_blk = blocks.get("meta") if isinstance(blocks.get("meta"), dict) else {}
+    val_params = blocks.get("valuation_params") if isinstance(blocks.get("valuation_params"), dict) else {}
+    dcf_ctx, raw_info = _run_declarative_valuation(val_params, summary)
+
+    price_narrative_raw = str(blocks.get("price_narrative") or "")
+    price_narrative, unresolved = _HC.render_placeholders(price_narrative_raw, {"dcf": dcf_ctx})
+
+    ccy = summary.get("currency") or "CNY"
+    qccy = summary.get("quote_currency") or ccy
+    pe_note = f"`as_of`: {summary.get('as_of')} ｜ `data_through`: {summary.get('period')} ｜ 报表币种: {ccy}"
+    if qccy != ccy:
+        pe_note += f"（行情币种 {qccy}）"
+
+    summary_rows = str(blocks.get("summary_table_rows") or "| 1. 存在性（B1） | — | ⚠️ | — | H1（下年年报） |").strip()
+    business_blk = str(blocks.get("business") or "- **M0 赚钱机制**：待补充。\n- **B1 需求长青与抹掉测试**：待补充。\n- **B2 护城河战史与鱼塘份额**：待补充。").strip()
+    pp_blk = str(blocks.get("pricing_power") or "- **B3 提价权（危机压力测试）**：**B 级**。毛利率保持稳定。").strip()
+    moat_blk = str(blocks.get("moat_and_roic") or "- **B4–B5 含金量与复利引擎**：自由现金流转化稳健。\n- **B6 侵蚀因子**：关注竞争变化。").strip()
+    people_blk = str(blocks.get("people") or "- **P1 十年资本配置总账**：持续分红并控制摊薄。\n- **P2 诚信与利益一致三红线**：治理记录平稳。").strip()
+    falsify_rows = str(blocks.get("falsify_rows") or "| H1 | 毛利率 | 连续 2 年低于 30% | FY2027 年报 | 触及红线卖出 |").strip()
+
+    body_sections = [
+        f"# {summary.get('company')}（{summary.get('code')}）3R 分析",
+        "",
+        f"> {pe_note}",
+        "",
+        f"**摘要定级**：**{meta_blk.get('tier_label', '合格（标准配置）')}**——{meta_blk.get('headline', '商业模式与资本配置稳健。')} 理想买入区间 **{dcf_ctx['buy_zone']}**（详细估值测算见 §3）。",
+        "",
+        "| 维度 | 核心判语 | 等级 | 最关键数字证据 | 证伪条件与时点 |",
+        "|---|---|---|---|---|",
+        summary_rows,
+        "",
+        "## 1. Right Business",
+        "",
+        business_blk,
+        "",
+        "**十年核心财务与提价权序列（最新年在左）**：",
+        "",
+        _render_ten_year_table(summary),
+        "",
+        pp_blk,
+        moat_blk,
+        "",
+        "## 2. Right People",
+        "",
+        people_blk,
+        "",
+        _render_price_section(dcf_ctx, raw_info, price_narrative, summary),
+        "",
+        "## 4. 边界与证伪表",
+        "",
+        "| 条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作 |",
+        "|---|---|---|---|---|",
+        falsify_rows,
+    ]
+    body_text = "\n".join(body_sections)
+
+    purified_body, cited_entries, purify_notes = _HC.compile_citations(
+        body_text, dossier.get("evidence_registry") or []
+    )
+    appendix = _render_appendix(mode, summary, raw_info, cited_entries, dossier, val_params)
+    full_md = purified_body + "\n\n" + appendix
+    full_md, w1_added = _HC.auto_annotate_w1(full_md)
+    full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(full_md, encoding="utf-8")
+
+    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary))
+
+    lint_items: list[dict[str, Any]] = []
+    failed_codes: list[str] = []
+    warn_codes: list[str] = []
+    if run_lint:
+        proc = subprocess.run(
+            [sys.executable, str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.stdout.strip():
+            try:
+                lint_items = json.loads(proc.stdout)
+                failed_codes = [x["code"] for x in lint_items if x.get("status") == "FAIL"]
+                warn_codes = [x["code"] for x in lint_items if x.get("status") == "WARN"]
+            except ValueError:
+                failed_codes = ["LINT_PARSE_ERROR"]
+
+    return {
+        "ok": len(failed_codes) == 0 and len(unresolved) == 0,
+        "status": "hydrated",
+        "ring": "3r",
+        "report_path": str(out_path),
+        "dcf": {
+            "buy_zone": dcf_ctx["buy_zone"],
+            "pess_ps": dcf_ctx["pess_ps"],
+            "neutral_ps": dcf_ctx["neutral_ps"],
+            "opt_ps": dcf_ctx["opt_ps"],
+            "implied_g_10y": dcf_ctx["implied_g_10y"],
+        },
+        "unresolved_placeholders": unresolved,
+        "w1_auto_annotated": w1_added,
+        "purification_notes": purify_notes,
+        "currency_warnings": ccy_warns,
+        "grounding": grounding,
+        "lint": lint_items,
+        "failed_codes": failed_codes,
+        "warn_codes": warn_codes,
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Hydrate 3R judgment increment into report & run lint")
+    ap.add_argument("--dossier", required=True, help="Path to dossier.json")
+    ap.add_argument("--judgment", required=True, help="Path to judgment (.md or .json)")
+    ap.add_argument("--out", required=True, help="Output report path")
+    ap.add_argument("--precalc-dir", default=None, help="Override precalc dir")
+    ap.add_argument("--mode", choices=("local", "cloud"), default="local", help="Lint mode")
+    ap.add_argument("--run-lint", action="store_true", help="Run lint_report.py after hydration")
+    ap.add_argument("--append-done", action="store_true", help="Append DONE line")
+    ap.add_argument("--json", action="store_true", help="Print JSON payload")
+    args = ap.parse_args(argv)
+
+    res = hydrate_ring(
+        dossier_path=Path(args.dossier).expanduser().resolve(),
+        judgment_path=Path(args.judgment).expanduser().resolve(),
+        out_path=Path(args.out).expanduser().resolve(),
+        precalc_dir=Path(args.precalc_dir).expanduser().resolve() if args.precalc_dir else None,
+        mode=args.mode,
+        run_lint=args.run_lint,
+        append_done=args.append_done,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else f"3r hydrated ok={res['ok']} -> {args.out}")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
