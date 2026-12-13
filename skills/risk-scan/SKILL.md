@@ -1,6 +1,6 @@
 ---
 name: risk-scan
-version: 2.0.4
+version: 2.1.0
 license: MIT
 description: >
   财报排雷/风险扫描 v2.0（证伪排雷+排险偿债）：统一自洽规则体系（Layer 0 硬伤一票否决+全量公告扫描 / Layer 1 五大模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），
@@ -8,7 +8,7 @@ description: >
   输出结论前置 6 节精简报告 + 一手证据索引 + 量化证伪对照表（不选股、不估值、不荐股）。触发词：财报排雷、排雷、排险、排优、财务造假排查、财报体检、风险扫描、利润为真吗、利润含金量、偿债、这家公司财报有没有雷、能不能信。
 ---
 
-# risk-scan — 财报排雷（风险扫描）v2.0.4
+# risk-scan — 财报排雷（风险扫描）v2.1.0
 
 > **路径约定**：相对本目录（`markets/…`、`scripts/…`、`calculators/…`、`references/…`、`adapters/…`、`templates/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（异地用 `INVEST_SHARED_HOME`）。
 > **定位与原则**：① **证伪排雷工具，不选股、不估值、不给买卖建议**；② **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默）；③ **程序算死、结论前置、特例插件化**（先跑 8 段 `calculators/run_bundle.py`，再按 6 节骨架成文，行业/财务公司/下滑/排优按需加载 `adapters/*.md`）。
@@ -55,6 +55,13 @@ description: >
 | 营收或核心利润同比下滑 | `adapters/strategic-decline.md` | 六项证据矩阵区分主动战略调整 vs 被动市场恶化 |
 | 用户明确要求「排优」或双通过后追加长期质量评分 | `adapters/long-term-scoring.md` | 100 分制四维历史质量评分（三件套默认跳过，不构成买入建议） |
 
+## 预编译快路径（Compiled Fast-Path）
+
+支持「预编译简报 → 单轮排雷研判 → 水合校验」模式（与标准 6 步规则 100% 等价，禁跳过公告扫描与 Layer 0/1 核验）：
+1. `../invest-shared/scripts/compile_dossier.py` 调度本技能 `scripts/compile_ring.py`，预跑 `calculators/run_bundle.py` 8 段全量计算并提取完整报告期公告索引与异常锚窗，生成 `precalc_risk.json` 与 `brief_risk.md`。
+2. 模型基于 `brief_risk.md` 输出 `<!-- BLOCK: ... -->` 分段研判（含 L0 排查与关键证据索引行），遇缺口可经 `need_evidence` 触发一轮本地补抽。
+3. `../invest-shared/scripts/hydrate_report.py --ring risk-scan` 调用 `scripts/hydrate_ring.py` 回填固定底表、`W1` 首现自动释义与 `audit_numeric_grounding` 溯源检查，并直跑 `scripts/lint_report.py --mode local` 与 `scripts/check_report.py` 验收清零。
+
 ---
 
-> **版本记录**：`references/CHANGELOG.md`（当前 v2.0.4）。
+> **版本记录**：`references/CHANGELOG.md`（当前 v2.1.0）。

@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 4.0.0
+version: 4.1.0
 license: MIT
 description: >
   财报拆解/季报拆解 v4.0：以议题优先级推进（核心结论→核心议题拆解→基本盘与财务状况核查→论文式研究附录）
@@ -11,7 +11,7 @@ description: >
   （初步概览/护城河与买入区间归 3r-framework；纯财务排雷归 risk-scan；单查电话会归 earnings-call-transcript。）
 ---
 
-# 财报拆解（earnings-teardown）v4.0.0
+# 财报拆解（earnings-teardown）v4.1.0
 
 > **路径约定**：相对本目录（`scripts/…`、`references/…`、`adapters/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
 > **核心原则**：① **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默、2×2 分栏、STE 100% 表达规范）；② **动态分析透镜 + 议题优先级驱动**（按当期财报结构确立分析重点与可比对手，在后台完成 Q0/Q1/Q2 筛题，按对护城河与长期商业价值重要度降序推进 2–4 个核心议题）；③ **三阶核查路径 + 三层滚动窗口**（1Q 单季重边际、4Q TTM 定年化水位、前两年年报定趋势，法定 YTD 退居底层硬闸；从本期财报与电话会→历史纵深→全球可比龙头/上游 L1/产业链逐层检验竞争性假设）；④ **程序与表达分离 + 中文 STE 100% 规范**（先跑脚本算齐与五恒等式校验，再写论文式 4 段报告；数据表格仅作论证证据，长句 `≤5%`、主动句去「被」字与弱动词、零黑话比喻、引用集中 `### 3.3`）；⑤ **主干极简、特例插件化**（`adapters/` 仅保留硬会计与行业防坑触发器，不写死公司档案或固定对手名单）。
@@ -68,10 +68,19 @@ description: >
 
 ---
 
+## 预编译快路径（Compiled Fast-Path）
+
+支持 `Wave 2` 预编译快路径（保留 `v4.1.0` 四段骨架、`Q1–Q3` 实质门与 `W1`/`W2` 中文 STE 100% 门禁零放宽）：
+1. `../invest-shared/scripts/compile_dossier.py` 调度本技能 `scripts/compile_ring.py`，一次跑完 `calc_verify.py --json` 三层滚动计算、`check_transcripts.py` 与 `filing_extract.py` 摘要提取（并可接收 Wave 1 `3r`/`risk-scan` 输出作前缀提示），输出含 `W2` 写法红线的 `brief_teardown.md` 与 `precalc_teardown.json`。
+2. 模型直接基于简报输出 `<!-- BLOCK: ... -->` 分段研判（重点保留动态分析透镜、核心议题竞争性假设检验及 STE 100% 短句主动表意），如有未预抽异常可通过 `need_evidence` 发起单轮本地补抽。
+3. `../invest-shared/scripts/hydrate_report.py --ring teardown` 调度 `scripts/hydrate_ring.py` 组装 `核心结论 → 一、核心议题拆解 → 二、基本盘与财务状况核查 → 三、研究附录`，自动生成 `### 3.2` 三层滚动底表与 `### 3.3` 引用定位表，执行 `audit_numeric_grounding` 与 `scripts/lint_report.py --mode local` 验收全部 13 项硬门与 `W1`/`W2` 零违规。
+
+---
+
 ## 验收清单与版本记录
 
 - **报告阻断门与告警门**（`lint_report.py` / `accept_report.py`）：`H1` 结论置顶（兼容 `## 核心结论` 与 `## 结论`）· `H3` 带数关键判断/议题（v4 核心结论 ≥2 条且 ≥2 条定量；v3 `## 结论` ≥3 条）· `H4` 未答之问 / 核心未决事项 · `H5` 禁重复评分表与自我修正过程语 · `H7` 证伪表行数齐备（不计同节沉默表）且含可观测量化阈值与验证时点 · `H8` 电话会转写留档 · `Q1` 三层滚动定量实质门（1Q/H1/FY + 经营 TTM + 同比/前两年对照；反估值倍数绕过）· `Q2` 一手溯源集中后置文末 `### 3.3`/`## 六、`（正文及 3.1/3.2 禁裸文件名/行号/`[call]`）· `Q3` 沉默与未答闭环 · `W1` 术语首现告警 · `W2` 中文 STE 100% 简洁主动表达告警（`lint_report.py --html` 同步扫 `W1-HTML` / `W2-HTML`）· `F3` 自算留痕（`F2` 仅显式传 `--charts` 缺失时阻断）。
-- **版本记录**：当前版本见 frontmatter `version`（v4.0.0），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
+- **版本记录**：当前版本见 frontmatter `version`（v4.1.0），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
 
 ---
 

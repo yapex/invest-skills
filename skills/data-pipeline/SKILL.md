@@ -1,6 +1,6 @@
 ---
 name: data-pipeline
-version: 0.2.1
+version: 0.3.0
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，
@@ -70,7 +70,8 @@ bench_pipeline.py sh600519 hk00700 usAAPL --no-cache
 |---|---|---|
 | CN | `cninfo` 年/季报 TXT 全三大表解析，L2 兜底 | 退化纯 L2 合并，部分科目缺 L1 核验 |
 | HK | 覆盖期次 `hkex` 年报+中报，自动原币归位并防 HKD 污染 | CapEx/贸易应收/有息负债/期末股本/股息/回购大面积为空且无法原币归位 |
-| US | `sec_xbrl` 直接产出 `tier: "L1"`（`anchor: "section"`） | — |
+| US | `sec_xbrl` 直接产出 `tier: "L1"`（`anchor: "section"`）；支持 `SellExpense`/`AdminExpense`→`SGA` 派生映射、`PPE_Gross - PPE_AccumDep`→`TotalFixedAsset` 派生净值、`ShareBasedCompensation` 提取与 `manifest.xbrl_supplemental` 透出 | — |
+| 全市场原件卫生 | `sec_edgar` / `ir_materials` 采用状态栈剥离 `<ix:header>/<ix:hidden>/<script>` 与隐藏元素（`sec_html2txt`）、自动重构过长脏行缓存（`len(line1) >= 5000`）并对同一报告期原件路径去重；`transcript` 自动清洗网页导航页脚噪点并以标题优先修正季/年度 `period` 识别 | 降低下游文本解析与电话会时间轴错配 |
 
 ## 四、下游闭环与复用协议
 

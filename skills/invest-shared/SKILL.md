@@ -1,6 +1,6 @@
 ---
 name: invest-shared
-version: 1.3.0
+version: 1.4.0
 description: >
   投资业务 skill（财报拆解 / 排雷 / 3R / G3）的基础共享层：标准字段字典、数据包契约与校验器、
   判断准则、估值口径。业务 skill 只声明需要哪些标准字段，不关心数据从哪来；
@@ -29,6 +29,10 @@ metadata:
 | `scripts/bundle_io.py` | 读写、合并数据包（只填 `null` 不覆盖有值）、取排序 `series` / `market_series` |
 | `scripts/market_base.py` | 三市场（CN/HK/US）辅助与 `validate_market.py` 路由引擎 |
 | `scripts/report_lint.py` | 报告 lint CLI（支持 `--html` 与可选 `with_ste`）、通用 Markdown 解析、共用 `W1` 告警（`check_w1_abbreviations`/`--check-abbr`）与 `W2` 中文 STE 100% 表达扫描告警（`scan_ste_violations`/`check_w2_ste`/`--check-ste`） |
+| `scripts/dossier_core.py` | **预编译内核（业务无关）**：`compute_cache_key`、原件去重与 `note_index` 附注索引、公告全量提取、异常关键词锚窗与逐字稿截取、同业汇总与 1 轮 `need_evidence` 补抽 |
+| `scripts/hydrate_core.py` | **回填内核（业务无关）**：`<!-- BLOCK -->` 混合判读解析、引用编号编译、W1 缩写自动释义兜底、`audit_numeric_grounding` 数值溯源硬校验与跨环一致性检查 |
+| `scripts/compile_dossier.py` | 预编译统一编排入口（通过子进程调度各业务环 `compile_ring.py` 生成共享 `dossier` 与分环简化包） |
+| `scripts/hydrate_report.py` | 统一回填与门禁入口（通过子进程调度各业务环 `hydrate_ring.py` 并运行对应 `lint_report.py`，支持 `--check-cross-ring`） |
 | `scripts/path_checker.py` | 文档相对路径指针巡检引擎 |
 | `scripts/requirements_diff.py` | 跨 skill / 跨市场需求单差集核查 |
 | `analysis-principles/` | 共通判断准则（L1/L2/L3 权威定义） |
@@ -62,3 +66,8 @@ metadata:
 | 判断准则、估值口径 | 存公司数据 |
 
 > **脚本约束**：全仓业务脚本限 Python 3.10+ 标准库 + 沙盒白名单 5 库（`pandas`/`numpy`/`scipy`/`matplotlib`/`openpyxl`），严禁 `pyyaml` 与 3.11+ 特性（`tomllib`/`datetime.UTC`/`StrEnum`）；数据交换统一 JSON。
+
+## 五、预编译快路径内核（Compile — Judge — Hydrate）
+
+- **单向极薄解耦**：`dossier_core.py` 与 `hydrate_core.py` 严禁硬编码业务方法论或引用业务环规则，仅提供公共索引、缓存、块解析、`W1` 自动释义、数值溯源审计与跨环互查原语；各业务环通过自身 `scripts/compile_ring.py` 与 `scripts/hydrate_ring.py` 由 `scripts/compile_dossier.py` 和 `scripts/hydrate_report.py` 经子进程调度执行。
+- **0–1 轮有界补证**：`compile_dossier.py` 默认编译共享 `dossier.json` / `dossier.md`（附注目录、公告清单、电话会摘要与异常触发锚窗），允许 LLM 仅在遇未覆盖异常时输出 `need_evidence` JSON 触发一次本地毫秒级 `--resolve-evidence` 补抽；正文写作严格经 `audit_numeric_grounding` 与对应业务 `lint_report.py --mode local` 验证（保持 `W1`/`W2` 100% 门禁等价，零放宽断言）。
