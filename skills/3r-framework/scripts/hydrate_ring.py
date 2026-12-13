@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -320,20 +321,27 @@ def _render_appendix(
     return "\n".join(lines)
 
 
-def _extract_ground_truth(summary: dict[str, Any]) -> dict[str, float]:
-    fy = summary.get("latest_fy_metrics") or {}
-    gt: dict[str, float] = {}
-    if fy.get("revenue_yi") is not None:
-        gt["revenue"] = float(fy["revenue_yi"])
-    if fy.get("parent_np_yi") is not None:
-        gt["parent_net_profit"] = float(fy["parent_np_yi"])
-    if fy.get("ocf_yi") is not None:
-        gt["ocf"] = float(fy["ocf_yi"])
-    if fy.get("capex_yi") is not None:
-        gt["capex"] = float(fy["capex_yi"])
-    if fy.get("gross_margin_pct") is not None:
-        gt["gross_margin"] = float(fy["gross_margin_pct"])
-    return gt
+def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, Any]] = None) -> dict[str, list[float]]:
+    ring_gt: dict[str, list[float]] = {}
+    ten_yr = summary.get("ten_year_metrics") or {}
+    rows = list(ten_yr.values()) if ten_yr else []
+    if isinstance(summary.get("latest_fy_metrics"), dict):
+        rows.append(summary["latest_fy_metrics"])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for src_k, dst_k in (
+            ("revenue_yi", "revenue"),
+            ("parent_np_yi", "parent_net_profit"),
+            ("ocf_yi", "ocf"),
+            ("capex_yi", "capex"),
+            ("gross_margin_pct", "gross_margin"),
+        ):
+            val = row.get(src_k)
+            if isinstance(val, (int, float)):
+                ring_gt.setdefault(dst_k, []).append(float(val))
+    pool = (dossier or {}).get("ground_truth_pool") or {}
+    return _HC.merge_ground_truth_pools(pool, ring_gt)
 
 
 def hydrate_ring(
@@ -450,18 +458,19 @@ def hydrate_ring(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(full_md, encoding="utf-8")
 
-    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary))
+    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary, dossier))
 
     lint_items: list[dict[str, Any]] = []
     failed_codes: list[str] = []
     warn_codes: list[str] = []
     if run_lint:
         proc = subprocess.run(
-            [sys.executable, str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"],
+            [sys.executable, "-B", str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
         )
         if proc.stdout.strip():
             try:
@@ -473,11 +482,13 @@ def hydrate_ring(
         if proc.returncode != 0 and not failed_codes:
             failed_codes.append(f"LINT_EXIT_{proc.returncode}")
 
+    if unresolved:
+        failed_codes.append("UNRESOLVED_PLACEHOLDER")
     if not grounding["ok"]:
         failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
 
     return {
-        "ok": len(failed_codes) == 0 and len(unresolved) == 0,
+        "ok": len(failed_codes) == 0,
         "status": "hydrated",
         "ring": "3r",
         "report_path": str(out_path),

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -147,20 +148,29 @@ def _render_data_scope_and_trace(
     return "\n".join(lines)
 
 
-def _extract_ground_truth(summary: dict[str, Any]) -> dict[str, float]:
-    rows = summary.get("overview_rows") or []
-    fy_rows = [r for r in rows if not str(r.get("label", "")).endswith("*")]
-    target = fy_rows[0] if fy_rows else (rows[0] if rows else {})
-    gt: dict[str, float] = {}
-    if target.get("revenue_yi") is not None:
-        gt["revenue"] = float(target["revenue_yi"])
-    if target.get("parent_np_yi") is not None:
-        gt["parent_net_profit"] = float(target["parent_np_yi"])
-    if target.get("ocf_yi") is not None:
-        gt["ocf"] = float(target["ocf_yi"])
-    if target.get("gross_margin_pct") is not None:
-        gt["gross_margin"] = float(target["gross_margin_pct"])
-    return gt
+def _extract_ground_truth(
+    summary: dict[str, Any],
+    calc_json: Optional[dict[str, Any]] = None,
+    dossier: Optional[dict[str, Any]] = None,
+) -> dict[str, list[float]]:
+    ring_gt: dict[str, list[float]] = {}
+    for row in summary.get("overview_rows") or []:
+        if not isinstance(row, dict):
+            continue
+        for src_k, dst_k in (
+            ("revenue_yi", "revenue"),
+            ("parent_np_yi", "parent_net_profit"),
+            ("ocf_yi", "ocf"),
+            ("gross_margin_pct", "gross_margin"),
+        ):
+            val = row.get(src_k)
+            if isinstance(val, (int, float)):
+                ring_gt.setdefault(dst_k, []).append(float(val))
+    for rec in ((calc_json or {}).get("fin_sub_ocf") or {}).values():
+        if isinstance(rec, dict) and isinstance(rec.get("ocf_adjusted"), (int, float)):
+            ring_gt.setdefault("ocf", []).append(float(rec["ocf_adjusted"]))
+    pool = (dossier or {}).get("ground_truth_pool") or {}
+    return _HC.merge_ground_truth_pools(pool, ring_gt)
 
 
 def hydrate_ring(
@@ -286,7 +296,7 @@ def hydrate_ring(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(full_md, encoding="utf-8")
 
-    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary))
+    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary, calc_json, dossier))
 
     lint_items: list[dict[str, Any]] = []
     failed_codes: list[str] = []
@@ -295,12 +305,14 @@ def hydrate_ring(
     check_report_out = ""
 
     if run_lint:
+        no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         p_lint = subprocess.run(
-            [sys.executable, str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"],
+            [sys.executable, "-B", str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=no_pyc_env,
         )
         if p_lint.stdout.strip():
             try:
@@ -313,11 +325,12 @@ def hydrate_ring(
             failed_codes.append(f"LINT_EXIT_{p_lint.returncode}")
 
         p_chk = subprocess.run(
-            [sys.executable, str(_SCRIPT_DIR / "check_report.py"), str(out_path)],
+            [sys.executable, "-B", str(_SCRIPT_DIR / "check_report.py"), str(out_path)],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=no_pyc_env,
         )
         check_report_ok = p_chk.returncode == 0
         check_report_out = (p_chk.stdout + "\n" + p_chk.stderr).strip()

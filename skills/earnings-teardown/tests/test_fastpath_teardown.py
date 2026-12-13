@@ -203,3 +203,65 @@ def test_teardown_compile_hydrate_and_ste_lint_pass(tmp_path: Path) -> None:
         assert res["ok"] is True, res
         assert res["failed_codes"] == []
         assert res["warn_codes"] == [], f"Unexpected warnings in mode={mode}: {res['lint']}"
+
+
+def test_teardown_operating_margin_vs_core_margin_separation(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_sep"
+    out_dir.mkdir()
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026Q3")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    p_c = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(SAMPLE_BUNDLE), "--dossier", str(dossier_path), "--out-dir", str(out_dir), "--period", "FY2026Q3", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_c.returncode == 0, p_c.stderr
+
+    sum_path = out_dir / "precalc" / "teardown_summary.json"
+    summary = json.loads(sum_path.read_text(encoding="utf-8"))
+    summary["sq"]["values"]["operating_margin_pct"] = 31.81
+    summary["sq"]["values"]["core_margin_pct"] = 31.0
+    sum_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    j_ok = tmp_path / "j_sep_ok.md"
+    j_ok.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"accounting_standard": "中国企业会计准则", "report_period_label": "2026 年第三季度", "dynamic_lens": "利润率结构", "verdict_summary": "公司利润率维持稳定。"}
+```
+<!-- BLOCK: core_overview -->
+单季营业利润率 31.81%，核心利润率 31.0% [1]。
+""",
+        encoding="utf-8",
+    )
+    p_ok = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_ok), "--out", str(tmp_path / "r_sep_ok.md"), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_ok.returncode == 0, p_ok.stdout
+    res_ok = json.loads(p_ok.stdout)
+    assert res_ok["grounding"]["ok"] is True
+    assert res_ok["grounding"]["checked"] >= 2
+
+    j_bad = tmp_path / "j_sep_bad.md"
+    j_bad.write_text(
+        '<!-- BLOCK: core_overview -->\n单季营业利润率 79.5% [1]。\n',
+        encoding="utf-8",
+    )
+    p_bad = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_bad), "--out", str(tmp_path / "r_sep_bad.md"), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_bad.returncode == 1
+    res_bad = json.loads(p_bad.stdout)
+    assert res_bad["ok"] is False
+    assert "NUMERIC_GROUNDING_MISMATCH" in res_bad["failed_codes"]

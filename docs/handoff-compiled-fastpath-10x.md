@@ -2,7 +2,7 @@
 
 > **交付对象**：`gemini-dock` 编排器团队  
 > **交付日期**：2026-12-13  
-> **对应技能版本**：`data-pipeline v0.3.0` · `invest-shared v1.4.0` · `3r-framework v3.1.0` · `risk-scan v2.1.0` · `earnings-teardown v4.1.0`  
+> **对应技能版本**：`data-pipeline v0.3.0` · `invest-shared v1.4.1` · `3r-framework v3.1.1` · `risk-scan v2.1.1` · `earnings-teardown v4.1.1`  
 > **基线范围**：围绕 `RFC-invest-skills-zero-loop-10x.md` 落地 `A2-Safe` 架构（Wave 1 `[3r // risk-scan]` → Wave 2 `teardown`），**全部原有门禁断言（含 `lint_report.py --mode local`、`Q1–Q3`、`W1`/`W2` 中文 STE 100% 扫描）零修改、零放宽**。
 
 ---
@@ -15,7 +15,7 @@
 |---|---|---|
 | **1. 0–1 轮有界补证（Bounded Escalation）** | 默认 0 轮直出判断；主机同时下发整本财报目录地图 `note_index`、报告期全量公告扫描清单与异常锚窗。若遇预摘录未覆盖的意外异动，模型可先输出 `need_evidence` JSON 触发主机 **1 次毫秒级批量切片** 后续写，绝不盲猜 | `skills/invest-shared/scripts/dossier_core.py`（`build_note_index` / `resolve_evidence_requests`）、`compile_dossier.py --resolve-evidence` |
 | **2. 声明式 DCF / Reverse DCF 水合** | `3r` 模型不再手算估值或自行编写 DCF 公式，仅在 `valuation_params` JSON 填入正常化股东盈余基数、`g1`/`g2`、`risk_tier`/`certainty`/`payout`（**港股/跨币种必传 `fx`**）；水合器进程内实跑 `dcf_scenario.analyze(...)` 与 `implied_growth_revalue.g_two_stage(...)`，精确回填 `{{dcf.*}}` 占位符 | `skills/3r-framework/scripts/hydrate_ring.py`（`_run_declarative_valuation`，数值精度与缺 `fx` 快失败逻辑对齐 `dcf_scenario.py`） |
-| **3. 全门禁 100% 等价 + 防篡改硬闸** | 不改动任何原有 `report_assertions.py` / `lint_report.py` / `report_lint.py` 规则。`brief_teardown.md` 内置中文 STE 100% 红线；`hydrate_core.py` 提供 `W1` 首现中文释义自动兜底、`audit_numeric_grounding` 正文数值对照硬校验（失配写 `NUMERIC_GROUNDING_MISMATCH` 且返回非 0 退出码）、并移除 `teardown` 静默 `--skip-h8` 旁路 | `skills/invest-shared/scripts/hydrate_core.py`；三环 `scripts/hydrate_ring.py` |
+| **3. 全门禁 100% 等价 + 防篡改硬闸** | 不改动任何原有 `report_assertions.py` / `lint_report.py` / `report_lint.py` 规则。`brief_teardown.md` 内置中文 STE 100% 红线；`hydrate_core.py` 提供 `parse_judgment` 末行 `DONE` 剥离、`W1` 首现中文释义自动兜底、`audit_numeric_grounding` 多口径（FY/YTD/SQ/TTM/财司还原 `ground_truth_pool`）对照硬校验（失配写 `NUMERIC_GROUNDING_MISMATCH` 且返回非 0 退出码）、`3r` 未解析占位符报 `UNRESOLVED_PLACEHOLDER`、并移除 `teardown` 静默 `--skip-h8` 旁路 | `skills/invest-shared/scripts/hydrate_core.py`；三环 `scripts/hydrate_ring.py` |
 | **4. 单向极薄解耦** | `invest-shared`（`dossier_core.py` / `hydrate_core.py` / `compile_dossier.py` / `hydrate_report.py`）**零业务规则硬编码、零业务 import**，仅作公共索引/缓存/块解析/W1/防篡改内核并通过子进程调度 `<skill>/scripts/compile_ring.py` 与 `hydrate_ring.py` | `skills/invest-shared/SKILL.md`（与具体生产者与业务规则单向隔离） |
 | **5. 混合协议 + 跨环防矛盾 + 三市场实测** | 长分析文本全部用 Markdown 分块锚点 `<!-- BLOCK: name -->`，仅短配置/参数使用微型 JSON；新增确定性跨环冲突校验 `--check-cross-ring` 拦截 Wave 1 `[3r // risk-scan]` 逻辑撞车；通过 A 股 / 港股 / 美股三市场 E2E 回归 | `hydrate_core.py`（`parse_judgment` / `check_cross_ring_conflicts`）、`test_fastpath_e2e_three_markets.py` |
 
@@ -58,10 +58,10 @@ python3 skills/invest-shared/scripts/compile_dossier.py \
 ```
 
 - **主要输出文件**（写入 `--out-dir`）：
-  - `dossier.json` / `dossier.md`（≤26 KB 紧凑共享简报：含 `note_index` 附注地图、全量公告扫描 `announcements`、异常触发器 `anomaly_triggers`、离线同业对比 `peer_summaries`、L1/L1.5 带行号摘要 `evidence_registry`）
+  - `dossier.json` / `dossier.md`（按 **UTF-8 字节严格封顶 `≤ 24,576 B`** 并优先保留 `[L0风险]` 公告：含 `note_index` 附注地图、全量公告扫描 `announcements`、异常触发器 `anomaly_triggers`、离线同业对比 `peer_summaries`、L1/L1.5 带行号摘要 `evidence_registry`、多期全口径校对池 `ground_truth_pool`；Wave 2 复用同一 `--out-dir` 重编时自动合并保留 Wave 1 通过 `--resolve-evidence` 追加的 `escalated` 附注条目）
   - `brief_3r.md`、`brief_risk-scan.md`、`brief_teardown.md`（分环预编译任务书）
   - `precalc/`：`validate_all.json`、`risk_bundle.json`/`risk_bundle.txt`、`risk_summary_for_3r.json`、`3r_check.txt`、`3r_summary.json`、`teardown_verify.json`/`teardown_verify.txt`、`teardown_summary.json`
-  - `.compile_cache.json`（仅当 `ok == true` 时写入，失败编译不缓存；缓存键融合 `bundle`、`materials_dir` mtime、`period`、`rings`、`peers`、`focus` 与 `wave1_inputs`）
+  - `.compile_cache.json`（仅当 `ok == true` 时写入，失败编译不缓存；缓存键融合 `bundle`、`materials_dir` mtime、`period`、`rings`、`peers`、`focus` 与 `wave1_inputs`；全链路拉起子脚本一律透传 `-B` + `PYTHONDONTWRITEBYTECODE=1` 兼容只读目录）
 
 - **标准 JSON 返回**：
 ```json
@@ -112,13 +112,13 @@ python3 skills/invest-shared/scripts/hydrate_report.py \
 ```
 
 - **水合行为**：
-  1. 解析 `<!-- BLOCK: ... -->`（若存在非空 `need_evidence` 数组，立即返回 `{"ok": true, "status": "need_evidence", "ring": "...", "need_evidence": [...]}`，`exit 0`）；
-  2. 执行环专属结构装配与衍生计算（`3r` 进程内运行 DCF/Reverse DCF 并在缺双币种 `fx` 或无效基数时返回 `status: "error"`, `failed_codes: ["VALUATION_PARAM_ERROR"]`, `exit 1`）；
+  1. 预处理并剥离文末独立 `DONE` 行后解析 `<!-- BLOCK: ... -->`（若存在非空 `need_evidence` 数组，立即返回 `{"ok": true, "status": "need_evidence", "ring": "...", "need_evidence": [...]}`，`exit 0`）；
+  2. 执行环专属结构装配与衍生计算（`3r` 进程内运行 DCF/Reverse DCF 并在缺双币种 `fx` 或无效基数时返回 `status: "error"`, `failed_codes: ["VALUATION_PARAM_ERROR"]`, `exit 1`；若残留未解析 `{{dcf.*}}` 占位符则追加 `"UNRESOLVED_PLACEHOLDER"` 至 `failed_codes`）；
   3. 正文引文编排与净化（`[E1]` → `[1]`，自动剥离正文裸文件名/`L行号`/`[call ...]` 并汇总至文末索引表）；
   4. `auto_annotate_w1` 首现中文释义自动兜底（跳过 URL/链接目标/行内代码）；
   5. `normalize_currency_and_format` 清除裸 `¥` 符号并标准化 `DONE` 结尾；
-  6. `audit_numeric_grounding` 对照预计算 `summary` 核验正文显式提及的核心金额与利润率数值（金额容差 `3%`、百分比容差 `0.8pp`，自动排除情景/阈值/多年均值语句）；失配时追加 `NUMERIC_GROUNDING_MISMATCH` 至 `failed_codes` 并 `exit 1`；
-  7. 启用 `--run-lint` 时子进程执行原 skill `lint_report.py --mode <mode> --json`（`risk-scan` 额外加跑 `check_report.py`）；`teardown` 会传入真实 `transcripts` 目录以执行完整 `H8` 校验（无静默 `--skip-h8` 旁路）。
+  6. `audit_numeric_grounding` 对照 `dossier.ground_truth_pool` 与各环全量衍生期次（含 FY / YTD / SQ / TTM / 财司还原后 OCF，并将真实 `operating_margin` 与 `core_margin` 严格分栏）核验正文显式提及的核心金额与利润率数值（金额容差 `3%`、百分比容差 `0.8pp`，收紧正则防跨词错抓并排除分部/产物线/阈值/指引/调整后子句）；失配时追加 `NUMERIC_GROUNDING_MISMATCH` 至 `failed_codes` 并 `exit 1`；
+  7. 启用 `--run-lint` 时以 `-B` + `PYTHONDONTWRITEBYTECODE=1` 子进程执行原 skill `lint_report.py --mode <mode> --json`（`risk-scan` 额外加跑 `check_report.py`）；`teardown` 会传入真实 `transcripts` 目录以执行完整 `H8` 校验（无静默 `--skip-h8` 旁路）。
 - **关键返回字段**：
   - 通用：`ok`、`status` (`hydrated`|`need_evidence`|`error`)、`ring`、`report_path`、`w1_auto_annotated`、`purification_notes`、`currency_warnings`、`grounding` (`{checked, mismatches, ok}`)、`lint`、`failed_codes`、`warn_codes`
   - `3r` 专有：`dcf` (`{buy_zone, pess_ps, neutral_ps, opt_ps, implied_g_10y}`)、`unresolved_placeholders`
@@ -208,14 +208,14 @@ LLM 只需基于各 `brief_<ring>.md` 按锚点输出增量研判（若需补抽
 - **Python 3.10 纯标准库独立运行**：全部 10 个新/改业务内核与分环脚本通过 `uv run --isolated --no-project --python 3.10 python -I -B <script> --help`（`ALL_10_HELP_OK`）。
 - **文档路径巡检**：`check_paths.py --all-docs` 四技能全部 `MISS=0`（`3r-framework` OK=135、`risk-scan` OK=87、`earnings-teardown` OK=108、`data-pipeline` OK=27）。
 - **全仓单测（全部通过，0 failed）**：
-  - `invest-shared`: **239 passed**
-  - `earnings-teardown`: **306 passed**
+  - `invest-shared`: **243 passed**
+  - `earnings-teardown`: **307 passed**
   - `risk-scan`: **168 passed**
-  - `3r-framework`: **191 passed**
-  - 核心 4 skill Python 3.10 隔离沙箱合计：**904 passed**
-  - `data-pipeline`: **154 passed**（全仓合计 **1058 passed**）
+  - `3r-framework`: **192 passed**
+  - 核心 4 skill Python 3.10 隔离沙箱合计：**910 passed**
+  - `data-pipeline`: **154 passed**（全仓合计 **1064 passed**）
 - **原门禁零篡改审计**：`git diff` 核验所有既有 `report_assertions.py`、`lint_report.py`、`report_lint.py` 零改动。
-- **三市场合成样本预编译耗时实测**：CN / HK / US 合成多文件样本下 `compile_dossier.py` 全量编译三环实测壁钟时间 **~0.56–0.58s**，`dossier.md` 严格控制在 `≤26 KB`。
+- **三市场合成样本与紧字节护栏**：`compile_dossier.py` 全量编译三环实测壁钟时间 **~0.56–0.58s**，`dossier.md` 在极端重度中文附注下仍严格封顶 **UTF-8 `≤ 24,576 B`（`≤ 24 KB`）**。
 
 ### 6.2 `gemini-dock` 上线联调验收清单（建议必跑）
 

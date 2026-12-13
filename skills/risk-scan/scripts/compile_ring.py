@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -273,19 +274,22 @@ def compile_ring(
     spec = _MS.get_market_spec(mkt)
 
     run_bundle_py = SKILL_DIR / "calculators" / "run_bundle.py"
+    no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     p_json = subprocess.run(
-        [sys.executable, str(run_bundle_py), str(bundle_path), "--skip-validate", "--json"],
+        [sys.executable, "-B", str(run_bundle_py), str(bundle_path), "--skip-validate", "--json"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=no_pyc_env,
     )
     p_txt = subprocess.run(
-        [sys.executable, str(run_bundle_py), str(bundle_path), "--skip-validate"],
+        [sys.executable, "-B", str(run_bundle_py), str(bundle_path), "--skip-validate"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=no_pyc_env,
     )
     ok_calc = p_json.returncode == 0
     calc_json = json.loads(p_json.stdout) if (ok_calc and p_json.stdout.strip()) else {}

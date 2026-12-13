@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -51,11 +52,12 @@ def _run_validate_all(
             all_ok = False
             continue
         proc = subprocess.run(
-            [sys.executable, str(vm), str(bundle_path)],
+            [sys.executable, "-B", str(vm), str(bundle_path)],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
         )
         ok = proc.returncode == 0
         if not ok:
@@ -82,6 +84,43 @@ def _format_supplement_markdown(entries: Sequence[dict[str, Any]]) -> str:
             f"```text\n{ev['excerpt']}\n```\n"
         )
     return "\n".join(parts)
+
+
+def _preserve_escalated_evidence(prev_dossier_path: Path, new_dossier: dict[str, Any]) -> None:
+    """Preserve prior --resolve-evidence entries when Wave 2 recompiles inside the same out_dir."""
+    if not prev_dossier_path.is_file():
+        return
+    try:
+        prev = json.loads(prev_dossier_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    prev_meta = prev.get("meta") or {}
+    new_meta = new_dossier.get("meta") or {}
+    if (prev_meta.get("code") or "").strip().upper() != (new_meta.get("code") or "").strip().upper():
+        return
+    if bundle_io.canonical_period(prev_meta.get("period") or "") != bundle_io.canonical_period(new_meta.get("period") or ""):
+        return
+
+    escalated = [
+        dict(ev)
+        for ev in (prev.get("evidence_registry") or [])
+        if isinstance(ev, dict) and ev.get("category") == "escalated"
+    ]
+    if not escalated:
+        return
+
+    reg = new_dossier.setdefault("evidence_registry", [])
+    seen = {(ev.get("file"), ev.get("line_start"), ev.get("line_end")) for ev in reg}
+    next_ref = max((int(ev.get("ref_num") or 0) for ev in reg), default=0) + 1
+    for ev in escalated:
+        sig = (ev.get("file"), ev.get("line_start"), ev.get("line_end"))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        ev["ref_num"] = next_ref
+        ev["id"] = f"E{next_ref}"
+        reg.append(ev)
+        next_ref += 1
 
 
 def compile_all(
@@ -148,6 +187,7 @@ def compile_all(
     )
     dossier_json_path = out_dir / "dossier.json"
     dossier_md_path = out_dir / "dossier.md"
+    _preserve_escalated_evidence(dossier_json_path, dossier)
     dossier_json_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
     dossier_md_path.write_text(dossier_core.render_dossier_markdown(dossier), encoding="utf-8")
 
@@ -162,6 +202,7 @@ def compile_all(
             continue
         cmd = [
             sys.executable,
+            "-B",
             str(compiler),
             "--bundle",
             str(bundle_path),
@@ -177,7 +218,14 @@ def compile_all(
             cmd.extend(["--focus", focus])
         if ring == "teardown" and wave1_inputs:
             cmd.extend(["--wave1-inputs", ",".join(str(p) for p in wave1_inputs)])
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        )
         if proc.returncode != 0:
             ring_outputs[ring] = {
                 "ok": False,

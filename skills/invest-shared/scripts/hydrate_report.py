@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -70,6 +71,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     cmd = [
         sys.executable,
+        "-B",
         str(hydrator),
         "--dossier",
         str(Path(args.dossier).expanduser().resolve()),
@@ -89,7 +91,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.json:
         cmd.append("--json")
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
     if proc.stdout:
         print(proc.stdout.rstrip())
     if proc.stderr:

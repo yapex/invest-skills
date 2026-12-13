@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -823,6 +824,113 @@ def _discover_materials(materials_dir: Optional[Path]) -> tuple[list[Path], list
     return deduplicate_filings(filings), transcripts
 
 
+def _period_flow_series_with_horizons(
+    smap: dict[str, float],
+    *,
+    abs_val: bool = False,
+) -> dict[str, float]:
+    """Return period->val including raw (FY/YTD), single-quarter, and derived TTM horizons."""
+    out: dict[str, float] = {}
+    base: dict[str, float] = {}
+    for p, v in smap.items():
+        if not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+            continue
+        fv = abs(float(v)) if abs_val else float(v)
+        base[p] = fv
+        out[p] = fv
+
+    for p in list(base):
+        sq = _single_period_val(base, p)
+        if sq is not None and math.isfinite(sq):
+            out[f"{p}#SQ"] = abs(sq) if abs_val else sq
+
+        parts = bundle_io.period_parts(p)
+        if not parts:
+            continue
+        yr, suf, _ = parts
+        if suf in ("Q1", "Q2", "H1", "Q3"):
+            fy_prev = base.get(bundle_io.period_key(yr - 1, "FY"))
+            if fy_prev is None:
+                continue
+            prev_cand_sufs = ("Q2", "H1") if suf in ("Q2", "H1") else (suf,)
+            prev_v = None
+            for ps in prev_cand_sufs:
+                pk = bundle_io.period_key(yr - 1, ps)
+                if pk in base:
+                    prev_v = base[pk]
+                    break
+            if prev_v is not None:
+                ttm_v = base[p] + fy_prev - prev_v
+                if math.isfinite(ttm_v):
+                    out[f"{p}#TTM"] = abs(ttm_v) if abs_val else ttm_v
+    return out
+
+
+def build_ground_truth_pool(bundle: dict[str, Any]) -> dict[str, list[float]]:
+    """Build multi-horizon (FY, YTD, SQ, TTM) candidate ground-truth pools for numeric grounding audit."""
+    yi = 1e8
+    rev_op = _period_flow_series_with_horizons(_series_map(bundle, "operating_revenue"))
+    rev_tot = _period_flow_series_with_horizons(_series_map(bundle, "total_revenue"))
+    cost_h = _period_flow_series_with_horizons(_series_map(bundle, "operating_cost"), abs_val=True)
+    gp_h = _period_flow_series_with_horizons(_series_map(bundle, "gross_profit"))
+    op_h = _period_flow_series_with_horizons(_series_map(bundle, "operating_profit"))
+    np_parent_h = _period_flow_series_with_horizons(_series_map(bundle, "parent_net_profit"))
+    np_total_h = _period_flow_series_with_horizons(_series_map(bundle, "net_profit"))
+    ocf_h = _period_flow_series_with_horizons(_series_map(bundle, "operating_cash_flow"))
+    capex_cash_h = _period_flow_series_with_horizons(_series_map(bundle, "capital_expenditure"), abs_val=True)
+    capex_acc_h = _period_flow_series_with_horizons(_series_map(bundle, "capex_accrual"), abs_val=True)
+
+    pool: dict[str, set[float]] = {
+        "revenue": set(),
+        "operating_profit": set(),
+        "parent_net_profit": set(),
+        "ocf": set(),
+        "capex": set(),
+        "fcf": set(),
+        "gross_margin": set(),
+        "operating_margin": set(),
+        "net_margin": set(),
+    }
+
+    def _add_amt(key: str, raw_val: Optional[float]) -> None:
+        if raw_val is not None and math.isfinite(raw_val):
+            pool[key].add(round(raw_val / yi, 4))
+
+    def _add_pct(key: str, num: Optional[float], den: Optional[float]) -> None:
+        if num is not None and den is not None and abs(den) > 1e-6:
+            pct = num / den * 100.0
+            if math.isfinite(pct):
+                pool[key].add(round(pct, 2))
+
+    for rev_map in (rev_op, rev_tot):
+        for k, rv in rev_map.items():
+            _add_amt("revenue", rv)
+            gpv = gp_h.get(k)
+            if gpv is None and k in cost_h:
+                gpv = rv - cost_h[k]
+            _add_pct("gross_margin", gpv, rv)
+            _add_pct("operating_margin", op_h.get(k), rv)
+            _add_pct("net_margin", np_parent_h.get(k), rv)
+            _add_pct("net_margin", np_total_h.get(k), rv)
+
+    for v in op_h.values():
+        _add_amt("operating_profit", v)
+    for np_map in (np_parent_h, np_total_h):
+        for v in np_map.values():
+            _add_amt("parent_net_profit", v)
+    for k, ocf_v in ocf_h.items():
+        _add_amt("ocf", ocf_v)
+        for cap_map in (capex_cash_h, capex_acc_h):
+            cap_v = cap_map.get(k)
+            if cap_v is not None:
+                _add_amt("fcf", ocf_v - abs(cap_v))
+    for cap_map in (capex_cash_h, capex_acc_h):
+        for v in cap_map.values():
+            _add_amt("capex", abs(v))
+
+    return {k: sorted(vals) for k, vals in pool.items() if vals}
+
+
 def build_shared_dossier(
     bundle_path: Path,
     *,
@@ -856,6 +964,7 @@ def build_shared_dossier(
     evidence_registry = evidence_l1 + evidence_tr
     anomalies = detect_anomaly_triggers(bundle, period=target_period, evidence=evidence_registry)
     peers = load_peer_summaries(peer_paths)
+    ground_truth_pool = build_ground_truth_pool(bundle)
 
     return {
         "schema_version": "1.0",
@@ -879,11 +988,47 @@ def build_shared_dossier(
         "note_index": note_index,
         "peer_summaries": peers,
         "evidence_registry": evidence_registry,
+        "ground_truth_pool": ground_truth_pool,
     }
 
 
-def render_dossier_markdown(dossier: dict[str, Any], max_chars: int = 24000) -> str:
-    """Render compact <=24 KB Markdown dossier packet for brief inclusion."""
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _balance_code_fence(text: str) -> str:
+    if text.count("```") % 2 == 1:
+        return text.rstrip() + "\n```"
+    return text
+
+
+def _truncate_utf8_lines(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    raw_b = text.encode("utf-8")
+    if len(raw_b) <= max_bytes:
+        return text
+    # Leave room in case we need to close an unclosed code fence
+    reserve = 8
+    limit = max(0, max_bytes - reserve)
+    cut = raw_b[:limit].decode("utf-8", errors="ignore")
+    last_nl = cut.rfind("\n")
+    if last_nl > len(cut) // 3:
+        cut = cut[:last_nl]
+    closed = _balance_code_fence(cut)
+    while _utf8_len(closed) > max_bytes and "\n" in closed:
+        closed = _balance_code_fence(closed.rsplit("\n", 1)[0])
+    if _utf8_len(closed) > max_bytes:
+        closed = closed.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+    return closed
+
+
+def render_dossier_markdown(
+    dossier: dict[str, Any],
+    max_chars: int = 24000,
+    max_bytes: int = 24576,
+) -> str:
+    """Render compact Markdown dossier packet capped strictly by both char count and UTF-8 bytes."""
     meta = dossier.get("meta") or {}
     lines: list[str] = [
         f"# L1/L1.5 预编译证据包 · {meta.get('company')} ({meta.get('code')}) · {meta.get('period')}",
@@ -923,33 +1068,72 @@ def render_dossier_markdown(dossier: dict[str, Any], max_chars: int = 24000) -> 
                 f"{_fp(p.get('operating_margin'))} | {_fp(p.get('roe'))} | {_fp(p.get('ocf_to_np'), False)} | {_fp(p.get('capex_to_rev'))} |"
             )
 
+    core_header_bytes = _utf8_len("\n".join(lines))
+    list_budget = max(1200, int(max_bytes * 0.52) - core_header_bytes)
+    ann_budget = list_budget // 2
+    note_budget = list_budget - ann_budget
+
     if dossier.get("announcements"):
+        # Prioritize L0-flagged announcements ahead of routine notices when byte-capped
+        anns_sorted = sorted(
+            list(dossier["announcements"]),
+            key=lambda a: 0 if a.get("l0_flagged") else 1,
+        )
         lines.append("\n## 报告期公告与风险标题全量扫描")
-        for ann in dossier["announcements"][:35]:
+        used_ann = 0
+        for ann in anns_sorted[:35]:
             tag = "[L0风险]" if ann.get("l0_flagged") else "[公告]"
-            lines.append(f"- {tag} {ann.get('date') or ''} {ann['title']}".strip())
+            row = f"- {tag} {ann.get('date') or ''} {ann['title']}".strip()
+            rb = _utf8_len(row) + 1
+            if used_ann + rb > ann_budget and used_ann > 0:
+                lines.append("- ...（其余常规公告已因篇幅截断，保留全部 L0 风险项）")
+                break
+            lines.append(row)
+            used_ann += rb
 
     if dossier.get("note_index"):
         lines.append("\n## 财报目录与附注地图（若以下摘录缺所需附注，可在 need_evidence 块点名请求补充）")
+        used_note = 0
         for ni in dossier["note_index"][:40]:
-            lines.append(f"- `{ni['file']}` L{ni['line']}: {ni['heading']}")
+            row = f"- `{ni['file']}` L{ni['line']}: {ni['heading']}"
+            rb = _utf8_len(row) + 1
+            if used_note + rb > note_budget and used_note > 0:
+                break
+            lines.append(row)
+            used_note += rb
 
     lines.append("\n## 一手证据摘录（正文请使用 `[1]`、`[2]` 轻量编号引用，严禁正文写文件名或 L行号）")
     header_text = "\n".join(lines)
-    budget = max(2000, max_chars - len(header_text) - 200)
+    if _utf8_len(header_text) > int(max_bytes * 0.75):
+        header_text = _truncate_utf8_lines(header_text, int(max_bytes * 0.70))
+
+    rem_chars = max(0, max_chars - len(header_text) - 80)
+    rem_bytes = max(0, max_bytes - _utf8_len(header_text) - 80)
     ev_parts: list[str] = []
-    used = 0
+    used_chars = 0
+    used_bytes = 0
     for ev in dossier.get("evidence_registry") or []:
-        block = (
-            f"\n### [{ev['ref_num']}] ({ev['level']}) {ev['section']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}\n"
-            f"```text\n{ev['excerpt']}\n```"
-        )
-        if used + len(block) > budget and ev_parts:
+        ev_hdr = f"\n### [{ev['ref_num']}] ({ev['level']}) {ev['section']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}\n"
+        block = f"{ev_hdr}```text\n{ev['excerpt']}\n```"
+        b_len = _utf8_len(block)
+        c_len = len(block)
+        if used_bytes + b_len > rem_bytes or used_chars + c_len > rem_chars:
+            if not ev_parts and rem_bytes > _utf8_len(ev_hdr) + 120:
+                avail_b = rem_bytes - _utf8_len(ev_hdr) - 32
+                clipped_ex = _truncate_utf8_lines(str(ev.get("excerpt") or ""), avail_b)
+                if clipped_ex:
+                    ev_parts.append(f"{ev_hdr}```text\n{clipped_ex}\n```")
             break
         ev_parts.append(block)
-        used += len(block)
+        used_bytes += b_len
+        used_chars += c_len
 
-    return header_text + "\n" + "\n".join(ev_parts)
+    out = header_text + ("\n" + "\n".join(ev_parts) if ev_parts else "")
+    if _utf8_len(out) > max_bytes:
+        out = _truncate_utf8_lines(out, max_bytes)
+    if len(out) > max_chars:
+        out = _balance_code_fence(out[:max_chars])
+    return out
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

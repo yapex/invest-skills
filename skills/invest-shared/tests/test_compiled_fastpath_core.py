@@ -259,3 +259,156 @@ def test_compile_all_does_not_cache_failed_compilation(tmp_path: Path) -> None:
     res = compile_dossier.compile_all(bundle_path=bad_bundle, out_dir=out_dir, rings=["3r"])
     assert res["ok"] is False
     assert not (out_dir / ".compile_cache.json").exists()
+
+
+def test_audit_numeric_grounding_multi_horizon_and_segment_filter() -> None:
+    import hydrate_core
+
+    gt_pool = {
+        "revenue": [2073.36, 8029.5, 1850.0],
+        "capex": [514.0, 914.47],
+        "ocf": [840.59, 912.3],
+        "gross_margin": [55.4, 59.7],
+        "operating_margin": [31.81, 30.5],
+        "core_margin": [31.0, 29.8],
+    }
+    valid_prose = "\n".join([
+        "2022 年毛利率 55.4%，2025 年毛利率提升至 59.7%。",
+        "2026Q3 单季资本开支 514 亿元，TTM 营收 8,029.5 亿元。",
+        "2026Q3 集团营业利润率 31.81%，核心利润率 31.0%。",
+        "谷歌云营业利润率 36.2%，茅台酒分部营收 1,459 亿元。",
+        "前三季表观 OCF 840.59 亿元，还原后主业 OCF 912.3 亿元。",
+        "股东回报相对营收 3.3% 且同期回购注销逾 270.1 亿元。",
+    ])
+    ok_res = hydrate_core.audit_numeric_grounding(valid_prose, gt_pool)
+    assert ok_res["ok"] is True, f"unexpected false positives: {ok_res['mismatches']}"
+    assert ok_res["checked"] >= 5
+
+    fabricated_prose = "本期营收为 9,999 亿元，营业利润率为 79.5%，核心利润率 75.0%。"
+    bad_res = hydrate_core.audit_numeric_grounding(fabricated_prose, gt_pool)
+    assert bad_res["ok"] is False
+    assert {m["metric"] for m in bad_res["mismatches"]} == {"revenue", "operating_margin", "core_margin"}
+
+
+def test_parse_judgment_strips_trailing_done_preserving_need_evidence_and_tables() -> None:
+    import hydrate_core
+
+    esc_raw = (
+        '<!-- BLOCK: need_evidence -->\n'
+        '[{"file": "2025_an.txt", "query_or_section": "Note 8", "reason": "check lease"}]\n'
+        'DONE\n'
+    )
+    parsed_esc = hydrate_core.parse_judgment(esc_raw)
+    assert isinstance(parsed_esc["need_evidence"], list)
+    assert parsed_esc["need_evidence"][0]["query_or_section"] == "Note 8"
+
+    fenced_esc = (
+        '<!-- BLOCK: need_evidence -->\n```json\n'
+        '[{"file": "2026_q3.txt", "query_or_section": "Segment"}]\n```\n\n**DONE**\n'
+    )
+    assert isinstance(hydrate_core.parse_judgment(fenced_esc)["need_evidence"], list)
+
+    tbl_raw = (
+        "<!-- BLOCK: meta -->\n```json\n{\"headline\": \"ok\"}\n```\n"
+        "<!-- BLOCK: falsify_rows -->\n| H1 | 毛利率 | <30% | FY2027 | 卖出 |\n`DONE`\n"
+    )
+    parsed_tbl = hydrate_core.parse_judgment(tbl_raw)
+    assert "DONE" not in parsed_tbl["falsify_rows"]
+    assert parsed_tbl["falsify_rows"].endswith("卖出 |")
+
+
+def test_wave2_recompile_preserves_wave1_escalated_evidence(tmp_path: Path) -> None:
+    import bundle_io
+    import compile_dossier
+
+    rs = bundle_io.load_bundle(SHARED_DIR.parent / "risk-scan" / "examples" / "sample-bundle.json")
+    et = bundle_io.load_bundle(SAMPLE_BUNDLE)
+    r3 = bundle_io.load_bundle(SHARED_DIR.parent / "3r-framework" / "examples" / "sample-bundle.json")
+    b = bundle_io.merge_bundles(bundle_io.merge_bundles(rs, et), r3)
+    code = (b.get("meta") or {}).get("code") or "sample"
+    bpath = tmp_path / "bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    mat_dir = tmp_path / "materials"
+    mat_dir.mkdir()
+    (mat_dir / f"{code}_2025_an.txt").write_text(
+        "Audit Report\nNote 1. Revenue\nNote 19. Special Reserve Detail\nSpecial reserve balance is 1.25 billion.\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "compiled"
+    r1 = compile_dossier.compile_all(
+        bundle_path=bpath, materials_dir=mat_dir, period="FY2026Q3", out_dir=out_dir, rings=["3r"]
+    )
+    assert r1["ok"] is True
+
+    req_file = tmp_path / "need.json"
+    req_file.write_text(
+        json.dumps([{"file": f"{code}_2025_an.txt", "query_or_section": "Special Reserve", "reason": "wave1 check"}]),
+        encoding="utf-8",
+    )
+    esc = compile_dossier.resolve_evidence_command(out_dir, req_file, mat_dir)
+    assert esc["added_count"] == 1
+
+    w1_note = tmp_path / "w1_3r.md"
+    w1_note.write_text("# 3R\n核心结论。\n", encoding="utf-8")
+    r2 = compile_dossier.compile_all(
+        bundle_path=bpath,
+        materials_dir=mat_dir,
+        period="FY2026Q3",
+        out_dir=out_dir,
+        rings=["teardown"],
+        wave1_inputs=[w1_note],
+    )
+    assert r2["ok"] is True
+    dossier_after = json.loads((out_dir / "dossier.json").read_text(encoding="utf-8"))
+    assert any(
+        ev.get("category") == "escalated" and "1.25 billion" in ev.get("excerpt", "")
+        for ev in dossier_after["evidence_registry"]
+    )
+    assert "1.25 billion" in (out_dir / "dossier.md").read_text(encoding="utf-8")
+
+
+def test_render_dossier_markdown_enforces_strict_utf8_byte_cap() -> None:
+    import dossier_core
+
+    heavy_cjk = "公司披露多期经营数据与重要会计政策附注明细" * 20
+    dossier = {
+        "meta": {
+            "company": "示例大型集团股份有限公司",
+            "code": "00700",
+            "market": "hk",
+            "currency": "CNY",
+            "quote_currency": "HKD",
+            "period": "FY2026Q3",
+            "as_of": "2026-12-13",
+        },
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript.md", "body_period": "2026Q3", "has_qa": True},
+        "issues": [],
+        "anomaly_triggers": [],
+        "peer_summaries": [],
+        "announcements": [
+            {"date": f"2026-10-{i + 1:02d}", "title": f"重点监管问询与高管变动公告第{i}号：" + ("详细事项" * 12), "l0_flagged": i == 30}
+            for i in range(35)
+        ],
+        "note_index": [
+            {"file": "00700_2025_an.txt", "line": 100 + i * 20, "heading": f"附注 {i}：" + ("长期股权投资与合并范围变动" * 6)}
+            for i in range(40)
+        ],
+        "evidence_registry": [
+            {
+                "id": f"E{i + 1}",
+                "ref_num": i + 1,
+                "level": "L1",
+                "file": "00700_2025_an.txt",
+                "line_start": 10 + i * 50,
+                "line_end": 50 + i * 50,
+                "section": f"Note {i + 1}",
+                "excerpt": heavy_cjk,
+            }
+            for i in range(15)
+        ],
+    }
+    md = dossier_core.render_dossier_markdown(dossier)
+    assert len(md.encode("utf-8")) <= 24_576
+    assert "[L0风险]" in md
+    assert md.count("```") % 2 == 0

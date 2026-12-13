@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -235,21 +236,38 @@ def _render_appendix_sources(
     return "\n".join(lines), has_call
 
 
-def _extract_ground_truth(summary: dict[str, Any]) -> dict[str, float]:
-    sq_v = (summary.get("sq") or {}).get("values") or {}
-    gt: dict[str, float] = {}
-    for src_k, dst_k in (
+def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, Any]] = None) -> dict[str, list[float]]:
+    src_dicts: list[dict[str, Any]] = []
+    sq = summary.get("sq") or {}
+    for key in ("values", "yoy_values", "qoq_values"):
+        if isinstance(sq.get(key), dict):
+            src_dicts.append(sq[key])
+    if isinstance(summary.get("ttm"), dict):
+        src_dicts.append(summary["ttm"])
+    for col in summary.get("annuals") or []:
+        if isinstance(col, dict):
+            src_dicts.append(col)
+
+    ring_gt: dict[str, list[float]] = {}
+    field_map = (
         ("revenue_yi", "revenue"),
-        ("gross_margin_pct", "gross_margin"),
-        ("core_margin_pct", "operating_margin"),
-        ("net_margin_pct", "net_margin"),
+        ("operating_profit_yi", "operating_profit"),
         ("parent_np_yi", "parent_net_profit"),
         ("ocf_yi", "ocf"),
+        ("capex_yi", "capex"),
         ("fcf_yi", "fcf"),
-    ):
-        if sq_v.get(src_k) is not None:
-            gt[dst_k] = float(sq_v[src_k])
-    return gt
+        ("gross_margin_pct", "gross_margin"),
+        ("operating_margin_pct", "operating_margin"),
+        ("core_margin_pct", "core_margin"),
+        ("net_margin_pct", "net_margin"),
+    )
+    for d in src_dicts:
+        for src_k, dst_k in field_map:
+            val = d.get(src_k)
+            if isinstance(val, (int, float)):
+                ring_gt.setdefault(dst_k, []).append(float(val))
+    pool = (dossier or {}).get("ground_truth_pool") or {}
+    return _HC.merge_ground_truth_pools(pool, ring_gt)
 
 
 def hydrate_ring(
@@ -375,14 +393,14 @@ def hydrate_ring(
     out_path.write_text(full_md, encoding="utf-8")
 
     ste_diag = _RL.scan_ste_violations(full_md, is_html=False)
-    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary))
+    grounding = _HC.audit_numeric_grounding(purified_body, _extract_ground_truth(summary, dossier))
 
     lint_items: list[dict[str, Any]] = []
     failed_codes: list[str] = []
     warn_codes: list[str] = []
 
     if run_lint:
-        cmd = [sys.executable, str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"]
+        cmd = [sys.executable, "-B", str(_SCRIPT_DIR / "lint_report.py"), "--md", str(out_path), "--mode", mode, "--json"]
         if mode == "local":
             mat_raw = (dossier.get("meta") or {}).get("materials_dir")
             if has_call and mat_raw:
@@ -391,7 +409,14 @@ def hydrate_ring(
                 if tr_dir is not None:
                     cmd.extend(["--transcripts-dir", str(tr_dir)])
 
-        p_lint = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        p_lint = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        )
         if p_lint.stdout.strip():
             try:
                 lint_items = json.loads(p_lint.stdout)

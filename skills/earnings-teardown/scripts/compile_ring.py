@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -227,19 +228,22 @@ def compile_ring(
     eff_period = _BIO.canonical_period(period or meta.get("data_through") or "") or str(meta.get("data_through") or "")
 
     calc_py = _SCRIPT_DIR / "calc_verify.py"
+    no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     p_json = subprocess.run(
-        [sys.executable, str(calc_py), str(bundle_path), "--period", eff_period, "--json"],
+        [sys.executable, "-B", str(calc_py), str(bundle_path), "--period", eff_period, "--json"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=no_pyc_env,
     )
     p_txt = subprocess.run(
-        [sys.executable, str(calc_py), str(bundle_path), "--period", eff_period],
+        [sys.executable, "-B", str(calc_py), str(bundle_path), "--period", eff_period],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=no_pyc_env,
     )
     ok_calc = p_json.returncode == 0
     calc_json = json.loads(p_json.stdout) if (ok_calc and p_json.stdout.strip()) else {}
@@ -257,38 +261,39 @@ def compile_ring(
     ttm_vals = ttm_raw.get("values") or {}
     ttm_turn = ttm_raw.get("turnover") or {}
 
+    def _pack_vals(v: dict[str, Any]) -> dict[str, Any]:
+        rev_raw = v.get("revenue")
+        op_raw = v.get("operating_profit")
+        cap_raw = v.get("capital_expenditure")
+        op_margin = (
+            round(float(op_raw) / float(rev_raw) * 100.0, 2)
+            if (isinstance(rev_raw, (int, float)) and isinstance(op_raw, (int, float)) and float(rev_raw))
+            else None
+        )
+        return {
+            "revenue_yi": _yi(rev_raw),
+            "operating_cost_yi": _yi(v.get("operating_cost")),
+            "gross_profit_yi": _yi(v.get("gross_profit")),
+            "operating_profit_yi": _yi(op_raw),
+            "core_profit_yi": _yi(v.get("core_profit")),
+            "parent_np_yi": _yi(v.get("parent_net_profit")),
+            "ocf_yi": _yi(v.get("operating_cash_flow")),
+            "capex_yi": _yi(abs(float(cap_raw))) if isinstance(cap_raw, (int, float)) else None,
+            "fcf_yi": _yi(v.get("free_cash_flow")),
+            "gross_margin_pct": _pct(v.get("gross_margin")),
+            "operating_margin_pct": op_margin,
+            "core_margin_pct": _pct(v.get("core_profit_margin")),
+            "net_margin_pct": _pct(v.get("parent_net_margin")),
+        }
+
     ann_cols = []
     for col in (rw.get("annual_comparison") or {}).get("columns") or []:
         if col.get("is_ttm"):
             continue
         cv = col.get("values") or {}
-        ann_cols.append({
-            "period": col.get("period"),
-            "revenue_yi": _yi(cv.get("revenue")),
-            "operating_cost_yi": _yi(cv.get("operating_cost")),
-            "gross_profit_yi": _yi(cv.get("gross_profit")),
-            "core_profit_yi": _yi(cv.get("core_profit")),
-            "parent_np_yi": _yi(cv.get("parent_net_profit")),
-            "ocf_yi": _yi(cv.get("operating_cash_flow")),
-            "fcf_yi": _yi(cv.get("free_cash_flow")),
-            "gross_margin_pct": _pct(cv.get("gross_margin")),
-            "core_margin_pct": _pct(cv.get("core_profit_margin")),
-            "net_margin_pct": _pct(cv.get("parent_net_margin")),
-        })
-
-    def _pack_vals(v: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "revenue_yi": _yi(v.get("revenue")),
-            "operating_cost_yi": _yi(v.get("operating_cost")),
-            "gross_profit_yi": _yi(v.get("gross_profit")),
-            "core_profit_yi": _yi(v.get("core_profit")),
-            "parent_np_yi": _yi(v.get("parent_net_profit")),
-            "ocf_yi": _yi(v.get("operating_cash_flow")),
-            "fcf_yi": _yi(v.get("free_cash_flow")),
-            "gross_margin_pct": _pct(v.get("gross_margin")),
-            "core_margin_pct": _pct(v.get("core_profit_margin")),
-            "net_margin_pct": _pct(v.get("parent_net_margin")),
-        }
+        packed = _pack_vals(cv)
+        packed["period"] = col.get("period")
+        ann_cols.append(packed)
 
     _, close_val = _BIO.series(bundle, "close")[-1] if _BIO.series(bundle, "close") else (None, None)
     _, shares_val = _BIO.series(bundle, "total_shares")[-1] if _BIO.series(bundle, "total_shares") else (None, None)

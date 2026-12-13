@@ -319,3 +319,49 @@ def test_3r_dual_currency_hk_fx_guard_and_grounding_mismatch(tmp_path: Path) -> 
     assert res_ground["ok"] is False
     assert "NUMERIC_GROUNDING_MISMATCH" in res_ground["failed_codes"]
     assert res_ground["grounding"]["ok"] is False
+
+
+def test_3r_unresolved_placeholder_emits_failed_code(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_unres"
+    out_dir.mkdir()
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    p_c = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(SAMPLE_BUNDLE), "--dossier", str(dossier_path), "--out-dir", str(out_dir), "--period", "FY2026H1", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_c.returncode == 0
+
+    bad_j = tmp_path / "j_unres.md"
+    bad_j.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "测未解析占位符。", "pricing_grade": "B 级"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03}
+```
+<!-- BLOCK: price_narrative -->
+买入区间 **{{dcf.buy_zone}}**，不存在字段 {{dcf.nonexistent}}。
+""",
+        encoding="utf-8",
+    )
+    p_h = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(bad_j), "--out", str(tmp_path / "r_unres.md"), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_h.returncode == 1
+    res = json.loads(p_h.stdout)
+    assert res["ok"] is False
+    assert "dcf.nonexistent" in res["unresolved_placeholders"]
+    assert "UNRESOLVED_PLACEHOLDER" in res["failed_codes"]

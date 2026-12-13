@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +22,15 @@ SKILL_DIR = _SCRIPT_DIR.parent
 
 
 def _run_3r_calculators(bundle_path: Path, precalc_dir: Path) -> tuple[bool, str]:
-    cmd = [sys.executable, str(_SCRIPT_DIR / "run_3r_check.py"), str(bundle_path), "--skip-validate"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    cmd = [sys.executable, "-B", str(_SCRIPT_DIR / "run_3r_check.py"), str(bundle_path), "--skip-validate"]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
     txt = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     (precalc_dir / "3r_check.txt").write_text(txt, encoding="utf-8")
     return proc.returncode == 0, txt

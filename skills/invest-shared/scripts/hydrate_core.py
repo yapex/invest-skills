@@ -60,21 +60,51 @@ ABBR_DEFAULT_ZH: dict[str, str] = {
 
 _ABBR_SPEC_MAP = {name: tok_re for name, tok_re, _ in report_lint.ABBR_GLOSS_SPECS}
 
+_GAP = r"[^。\n|，,、；;%且与及但而]{0,10}?(?:为|达到|达|约|合计|共计|实现|至|=|：|:)?\s*"
+_AMT = r"([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)"
+_PCT = r"([+\-−]?\d+(?:\.\d+)?)\s*%"
+
 _GROUNDING_METRICS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
-    ("revenue", "amount", re.compile(r"(?:营业总?收入|营收)[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("operating_profit", "amount", re.compile(r"营业利润[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("parent_net_profit", "amount", re.compile(r"(?:归母净利(?:润)?|净利润)[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("ocf", "amount", re.compile(r"(?:经营(?:活动)?现金流|OCF)[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("capex", "amount", re.compile(r"(?:资本开支|CapEx)[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("fcf", "amount", re.compile(r"(?:自由现金流|FCF)[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:亿|亿元)")),
-    ("gross_margin", "pct", re.compile(r"毛利率[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:\.\d+)?)\s*%")),
-    ("operating_margin", "pct", re.compile(r"营业利润率[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:\.\d+)?)\s*%")),
-    ("net_margin", "pct", re.compile(r"净利率[^。\n|]{0,14}?(?:为|达|约|=|：|:)?\s*([+\-−]?\d+(?:\.\d+)?)\s*%")),
+    ("revenue", "amount", re.compile(rf"(?:营业总?收入|营收){_GAP}{_AMT}")),
+    ("operating_profit", "amount", re.compile(rf"营业利润(?!率){_GAP}{_AMT}")),
+    ("parent_net_profit", "amount", re.compile(rf"(?:归母净利(?:润)?|净利润){_GAP}{_AMT}")),
+    ("ocf", "amount", re.compile(rf"(?:经营(?:活动)?现金流|OCF){_GAP}{_AMT}")),
+    ("capex", "amount", re.compile(rf"(?:资本开支|CapEx){_GAP}{_AMT}")),
+    ("fcf", "amount", re.compile(rf"(?:自由现金流|FCF){_GAP}{_AMT}")),
+    ("gross_margin", "pct", re.compile(rf"毛利率{_GAP}{_PCT}")),
+    ("operating_margin", "pct", re.compile(rf"营业利润率{_GAP}{_PCT}")),
+    ("core_margin", "pct", re.compile(rf"核心利润率{_GAP}{_PCT}")),
+    ("net_margin", "pct", re.compile(rf"(?:归母)?净利率{_GAP}{_PCT}")),
 )
 _HYPOTHETICAL_CLAUSE_RE = re.compile(
     r"低于|高于|跌破|突破|下破|小于|大于|若|如果|假设|作废|阈值|目标|悲观|乐观|情景|"
-    r"十年|多年|近\s*\d+\s*年|以上|以下|之间|区间|均值|波动|极差|中位数|复合"
+    r"十年|多年|近\s*\d+\s*年|以上|以下|之间|区间|均值|波动|极差|中位数|复合|"
+    r"指引|预期|预测|一致预期|同行|竞品|对手|行业均值|基准|"
+    r"分部|子业务|业务线|产品线|品类|单品|板块|区域|海外业务|国内业务|直营|直销|经销|渠道|"
+    r"还原后|剔除|经调整|调整后|Non-GAAP|Non-IFRS|扣非|常态化"
 )
+_SEGMENT_PREFIX_RE = re.compile(
+    r"(?:分部|板块|子业务|业务线|产品线|品类|单品|产品|品牌|渠道|门店|单店|"
+    r"子公司|母公司|联营|合营|云|酒|游戏|广告|搜索|金融|软件|硬件|零售|电商|芯片|汽车|医疗|物流|地产|"
+    r"海外|国际|中国区|北美|欧洲|相对|占|按|(?<!主营)(?<!主)业务)$"
+)
+_TRAILING_DONE_RE = re.compile(r"[ \t]*(?:`|\*\*|__)?DONE(?:`|\*\*|__)?[ \t]*")
+
+
+def _strip_trailing_done(raw: str) -> str:
+    lines = raw.rstrip().splitlines()
+    while lines and (not lines[-1].strip() or _TRAILING_DONE_RE.fullmatch(lines[-1])):
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _has_excluded_prefix(clause: str, match_start: int) -> bool:
+    seg = clause[max(0, match_start - 18):match_start]
+    # Examine the token immediately preceding the metric after the last separator/space
+    tail = re.split(r"[，,、；;：:\s（(]+", seg.strip())[-1]
+    if not tail:
+        return False
+    return bool(_SEGMENT_PREFIX_RE.search(tail))
 
 
 def parse_judgment(source: str | Path) -> dict[str, Any]:
@@ -88,6 +118,7 @@ def parse_judgment(source: str | Path) -> dict[str, Any]:
         else:
             raw = p_str
 
+    raw = _strip_trailing_done(raw)
     stripped = raw.strip()
     if stripped.startswith("{"):
         try:
@@ -106,7 +137,7 @@ def parse_judgment(source: str | Path) -> dict[str, Any]:
         name = m.group(1).strip()
         start = m.end()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
-        body = raw[start:end].strip()
+        body = _strip_trailing_done(raw[start:end]).strip()
         jm = _FENCED_JSON_RE.match(body)
         if jm:
             try:
@@ -302,15 +333,34 @@ def normalize_currency_and_format(
     return "\n".join(out) + "\n", warns
 
 
+def merge_ground_truth_pools(*sources: dict[str, Any]) -> dict[str, list[float]]:
+    """Merge multiple ground-truth dicts (single float or float lists) into sorted unique candidate lists."""
+    merged: dict[str, set[float]] = {}
+    for src in sources:
+        for k, raw_val in (src or {}).items():
+            if raw_val is None:
+                continue
+            vals = raw_val if isinstance(raw_val, (list, tuple, set)) else (raw_val,)
+            for x in vals:
+                if isinstance(x, (int, float)):
+                    merged.setdefault(k, set()).add(round(float(x), 4))
+    return {k: sorted(v) for k, v in merged.items() if v}
+
+
+def _normalize_gt_pool(ground_truth: dict[str, Any]) -> dict[str, list[float]]:
+    return merge_ground_truth_pools(ground_truth)
+
+
 def audit_numeric_grounding(
     judgment_text: str,
-    ground_truth: dict[str, float],
+    ground_truth: dict[str, Any],
     *,
     rel_tol: float = 0.03,
     pp_tol: float = 0.8,
 ) -> dict[str, Any]:
-    """Cross-check explicit numeric claims in LLM judgment prose against precomputed ground truth."""
-    if not ground_truth:
+    """Cross-check explicit numeric claims in LLM judgment prose against multi-horizon ground-truth sets."""
+    gt_pool = _normalize_gt_pool(ground_truth)
+    if not gt_pool:
         return {"checked": 0, "mismatches": [], "ok": True}
 
     checked = 0
@@ -322,32 +372,43 @@ def audit_numeric_grounding(
             if not clause.strip() or _HYPOTHETICAL_CLAUSE_RE.search(clause):
                 continue
             for metric_key, kind, rx in _GROUNDING_METRICS:
-                if metric_key not in ground_truth:
+                candidates = gt_pool.get(metric_key)
+                if not candidates:
                     continue
-                m = rx.search(clause)
-                if not m:
-                    continue
-                try:
-                    claimed = float(m.group(1).replace(",", "").replace("−", "-"))
-                except ValueError:
-                    continue
-                expected = float(ground_truth[metric_key])
-                checked += 1
-                if kind == "pct":
-                    diff = abs(claimed - expected)
-                    bad = diff > pp_tol
-                else:
-                    denom = max(abs(expected), 1.0)
-                    diff = abs(claimed - expected) / denom
-                    bad = diff > rel_tol
-                if bad:
-                    mismatches.append({
-                        "line": lineno,
-                        "metric": metric_key,
-                        "claimed": claimed,
-                        "expected": round(expected, 4),
-                        "clause": clause.strip()[:100],
-                    })
+                for m in rx.finditer(clause):
+                    if _has_excluded_prefix(clause, m.start()):
+                        continue
+                    try:
+                        claimed = float(m.group(1).replace(",", "").replace("−", "-"))
+                    except ValueError:
+                        continue
+                    checked += 1
+                    matched = False
+                    nearest = candidates[0]
+                    best_dist = float("inf")
+                    for exp in candidates:
+                        if kind == "pct":
+                            dist = abs(claimed - exp)
+                            ok_one = dist <= pp_tol
+                        else:
+                            denom = max(abs(exp), 1.0)
+                            dist = abs(claimed - exp) / denom
+                            ok_one = dist <= rel_tol
+                        if dist < best_dist:
+                            best_dist = dist
+                            nearest = exp
+                        if ok_one:
+                            matched = True
+                            break
+                    if not matched:
+                        mismatches.append({
+                            "line": lineno,
+                            "metric": metric_key,
+                            "claimed": claimed,
+                            "expected": round(nearest, 4),
+                            "candidates": [round(x, 4) for x in candidates[:8]],
+                            "clause": clause.strip()[:100],
+                        })
     return {"checked": checked, "mismatches": mismatches, "ok": len(mismatches) == 0}
 
 
