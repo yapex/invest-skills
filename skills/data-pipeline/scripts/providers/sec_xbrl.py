@@ -537,6 +537,22 @@ def _classify_period(
     return None
 
 
+_ROW_META_KEYS = frozenset({
+    "_date", "date", "code", "filed", "form", "fy", "fp", "frame",
+    "ReportType", "fp_trusted", "disclosed_at",
+    "_fixed_assets_derived", "_sga_components", "_sga_derived",
+})
+_NON_STATEMENT_FIELDS = frozenset({"CommonSharesOutstanding"})
+
+
+def _has_statement_fields(row: dict[str, Any]) -> bool:
+    """Return True if row has at least one substantive financial statement field beyond cover-page share counts."""
+    return any(
+        k not in _ROW_META_KEYS and k not in _NON_STATEMENT_FIELDS and row.get(k) is not None
+        for k in row
+    )
+
+
 def _extract_table(
     facts: dict[str, Any],
     specs: tuple[FieldSpec, ...],
@@ -650,7 +666,11 @@ def _extract_table(
 
     # For instant balance sheets, if both FY and Q exist on the exact same end date, keep FY.
     if is_instant:
-        fy_dates = {end for (end, pt) in rows_by_key if pt == "FY"}
+        fy_dates = {
+            end
+            for (end, pt), row in rows_by_key.items()
+            if pt == "FY" and _has_statement_fields(row)
+        }
         rows_by_key = {
             k: v
             for k, v in rows_by_key.items()
@@ -707,7 +727,13 @@ def _extract_table(
 def _filter_by_years(rows: list[dict[str, Any]], years: int) -> list[dict[str, Any]]:
     if not rows or years <= 0:
         return rows
-    fy_dates = [r["_date"] for r in rows if r.get("fp") == "FY"]
+    fy_dates = [
+        r["_date"]
+        for r in rows
+        if r.get("fp") == "FY" and _has_statement_fields(r)
+    ]
+    if not fy_dates:
+        fy_dates = [r["_date"] for r in rows if r.get("fp") == "FY"]
     if len(fy_dates) <= years:
         return rows
     cutoff = fy_dates[years - 1]

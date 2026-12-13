@@ -367,3 +367,88 @@ def test_transcript_strips_yahoo_nav_noise_and_fixes_period_from_title(
     assert "Prepared Remarks" in saved_text
     assert "Sundar Pichai" in saved_text
     assert any("2026Q3" in n and "2026Q4" in n for n in env.notes)
+
+
+def test_sec_xbrl_dei_cover_rows_do_not_halve_balance_sheet_years(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-class US issuers report dei:EntityCommonStockSharesOutstanding on cover dates (~Feb);
+    _filter_by_years must count substantive FY balance-sheet rows instead of letting dei-only FY rows
+    consume half the requested year budget.
+    """
+    from builders.field_mapper import infer_fiscal_year_end, map_financials_envelope
+
+    cfg = _make_cfg(tmp_path)
+    provider = SecXbrlProvider(config=cfg)
+
+    assets: list[dict[str, Any]] = []
+    liab: list[dict[str, Any]] = []
+    equity: list[dict[str, Any]] = []
+    dei_shares: list[dict[str, Any]] = []
+    rev: list[dict[str, Any]] = []
+
+    for yr in range(2014, 2026):
+        pe = f"{yr}-12-31"
+        cover_dt = f"{yr + 1}-02-07"
+        filed = f"{yr + 1}-02-10"
+        rev.append(_fact(f"{yr}-01-01", pe, 10e9 + (yr - 2014) * 1e9, fy=yr, filed=filed))
+        assets.append(_fact(None, pe, 20e9 + (yr - 2014) * 2e9, fy=yr, filed=filed))
+        liab.append(_fact(None, pe, 8e9 + (yr - 2014) * 0.5e9, fy=yr, filed=filed))
+        equity.append(_fact(None, pe, 12e9 + (yr - 2014) * 1.5e9, fy=yr, filed=filed))
+        dei_shares.append(_fact(None, cover_dt, 315_000_000 - (yr - 2014) * 2_000_000, form="10-K", fy=yr, fp="FY", filed=filed))
+
+    # Add a 10-K/A DEI-only cover row landing on a quarter-end date + a real 10-Q row on the same date
+    dei_shares.append({"end": "2025-03-31", "val": 310_000_000, "form": "10-K/A", "fy": 2024, "fp": "FY", "filed": "2025-04-02"})
+    assets.append(_fact(None, "2025-03-31", 43e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+    liab.append(_fact(None, "2025-03-31", 14e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+    equity.append(_fact(None, "2025-03-31", 29e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+
+    facts_payload = {
+        "entityName": "S&P Global Inc.",
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": rev}},
+                "Assets": {"units": {"USD": assets}},
+                "Liabilities": {"units": {"USD": liab}},
+                "StockholdersEquity": {"units": {"USD": equity}},
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {"units": {"shares": dei_shares}},
+            },
+        },
+    }
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 64040, "ticker": "SPGI", "title": "S&P Global Inc."}})
+        if "CIK0000064040.json" in url:
+            return json.dumps(facts_payload)
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(sec_xbrl_mod, "http_get", fake_get)
+
+    env = provider.fetch("financials", "SPGI", years=10)
+    bal_rows = env.data["balance"]
+
+    real_fy_dates = sorted(
+        r["_date"] for r in bal_rows if r.get("fp") == "FY" and r.get("TotalAssets") is not None
+    )
+    assert len(real_fy_dates) == 10, f"expected 10 real FY balance rows, got {real_fy_dates}"
+    assert real_fy_dates[0] == "2016-12-31"
+    assert real_fy_dates[-1] == "2025-12-31"
+
+    dei_fy_rows = [r for r in bal_rows if r.get("fp_trusted") and r.get("CommonSharesOutstanding") is not None]
+    assert len(dei_fy_rows) >= 10
+
+    q1_2025_rows = [r for r in bal_rows if r["_date"] == "2025-03-31" and r.get("TotalAssets") is not None]
+    assert len(q1_2025_rows) == 1
+
+    # infer_fiscal_year_end must skip fp_trusted DEI cover rows (e.g. 02-07 / 03-31)
+    assert infer_fiscal_year_end(bal_rows) == "12-31"
+
+    fields, _, _ = map_financials_envelope(env, market="us")
+    ta_vals = fields["total_assets"]["values"]
+    ts_vals = fields["total_shares"]["values"]
+    for yr in range(2016, 2026):
+        assert f"FY{yr}" in ta_vals, f"missing FY{yr} in total_assets"
+        assert f"FY{yr}" in ts_vals, f"missing FY{yr} in total_shares"

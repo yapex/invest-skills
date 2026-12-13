@@ -506,12 +506,15 @@ def _canonical_period_end(pkey: str, fiscal_year_end: str) -> Optional[str]:
 
 def infer_fiscal_year_end(rows: list[dict[str, Any]]) -> Optional[str]:
     """Infer MM-DD fiscal_year_end from annual rows when not explicitly provided."""
-    for row in rows:
-        fp = str(row.get("fp") or row.get("ReportType") or "").strip().upper()
-        if fp in ("FY", "ANNUAL", "Q4"):
-            d = _parse_iso_date(row.get("_date") or row.get("date"))
-            if d is not None:
-                return f"{d.month:02d}-{d.day:02d}"
+    for skip_cover in (True, False):
+        for row in rows:
+            if skip_cover and row.get("fp_trusted"):
+                continue
+            fp = str(row.get("fp") or row.get("ReportType") or "").strip().upper()
+            if fp in ("FY", "ANNUAL", "Q4"):
+                d = _parse_iso_date(row.get("_date") or row.get("date"))
+                if d is not None:
+                    return f"{d.month:02d}-{d.day:02d}"
     return None
 
 
