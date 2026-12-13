@@ -16,7 +16,7 @@ from builders._shared import (
     load_validate_bundle,
 )
 from builders.companion import build_manifest
-from builders.field_mapper import infer_fiscal_year_end, map_financials_envelope
+from builders.field_mapper import infer_fiscal_year_end, infer_period_key, map_financials_envelope
 from builders.filing_fetcher import ensure_filings
 from builders.filings_fallback import build_fallback_patch
 from builders.market_series import build_close_series, build_pe_ttm_series
@@ -834,6 +834,68 @@ def _apply_l1_filings_first(
     return reconciliation_warnings
 
 
+def _extract_xbrl_supplemental(
+    fin_pairs: list[tuple[str, Envelope]],
+    *,
+    market: str,
+    report_ccy: str,
+    fiscal_year_end: Optional[str],
+    fiscal_calendar: Optional[str],
+    data_through: str,
+) -> dict[str, dict[str, Any]]:
+    """Extract supplemental SEC XBRL breakdown (S&M, G&A, SBC, buyback) for manifest.json."""
+    if market != "us":
+        return {}
+    bio = load_bundle_io()
+    cutoff = bio.parse_period(data_through)
+    out: dict[str, dict[str, Any]] = {}
+    for pname, env in fin_pairs:
+        if pname != "sec_xbrl" or not isinstance(env.data, dict):
+            continue
+        for tbl in ("income", "cashflow"):
+            for row in env.data.get(tbl) or []:
+                if not isinstance(row, dict):
+                    continue
+                raw_date = str(row.get("_date") or row.get("date") or "")[:10]
+                if not raw_date:
+                    continue
+                pkey = infer_period_key(
+                    raw_date,
+                    market=market,
+                    fiscal_year_end=fiscal_year_end,
+                    fiscal_calendar=fiscal_calendar,
+                    fy=row.get("fy"),
+                    fp=row.get("fp"),
+                    report_type=row.get("ReportType"),
+                    trust_fy_fp=bool(row.get("fp_trusted")),
+                )
+                if not pkey:
+                    continue
+                pk = bio.parse_period(pkey)
+                if cutoff is not None and pk is not None and pk > cutoff:
+                    continue
+                rec = out.setdefault(pkey, {"unit": f"{report_ccy}_mn"})
+                sga_comp = row.get("_sga_components") or row.get("_sga_derived")
+                if isinstance(sga_comp, dict):
+                    if sga_comp.get("sell_and_marketing") is not None:
+                        rec.setdefault(
+                            "sell_and_marketing",
+                            round(abs(float(sga_comp["sell_and_marketing"])) / 1e6, 4),
+                        )
+                    if sga_comp.get("general_and_admin") is not None:
+                        rec.setdefault(
+                            "general_and_admin",
+                            round(abs(float(sga_comp["general_and_admin"])) / 1e6, 4),
+                        )
+                sbc = row.get("ShareBasedCompensation")
+                if isinstance(sbc, (int, float)) and not isinstance(sbc, bool):
+                    rec.setdefault("sbc_expense", round(abs(float(sbc)) / 1e6, 4))
+                buyback = row.get("ShareRepurchase")
+                if isinstance(buyback, (int, float)) and not isinstance(buyback, bool):
+                    rec.setdefault("buyback_paid", round(abs(float(buyback)) / 1e6, 4))
+    return {k: v for k, v in out.items() if len(v) > 1}
+
+
 def _has_transcript_for_period(
     transcript_index: list[dict[str, Any]],
     data_through: str,
@@ -1440,6 +1502,14 @@ def build_bundle(
             transcript_idx = index_transcripts(ir, canon)
 
     # 11. Build companion manifest
+    xbrl_supp = _extract_xbrl_supplemental(
+        fin_pairs,
+        market=mkt,
+        report_ccy=report_ccy,
+        fiscal_year_end=eff_fye,
+        fiscal_calendar=eff_calendar,
+        data_through=data_through,
+    )
     manifest = build_manifest(
         canon,
         data_through,
@@ -1452,6 +1522,7 @@ def build_bundle(
         fallback_notes=fallback_notes,
         transcript_index=transcript_idx,
         reconciliation_warnings=reconciliation_warnings,
+        xbrl_supplemental=xbrl_supp or None,
     )
 
     # 12. Optional save to invest-db

@@ -769,11 +769,24 @@ def map_financials_envelope(
                     continue
 
                 source_obj = _make_cell_source(provider, matched_key, row, period_ends[pkey])
+                cell_note: Optional[str] = None
+                if fname == "sga_expense" and isinstance(row.get("_sga_derived"), dict):
+                    sga_info = row["_sga_derived"]
+                    source_obj["derived"] = sga_info.get(
+                        "formula", "SellingAndMarketingExpense + GeneralAndAdministrativeExpense"
+                    )
+                    sm_mn = round(float(sga_info["sell_and_marketing"]) * row_scale / 1e6, 4)
+                    ga_mn = round(float(sga_info["general_and_admin"]) * row_scale / 1e6, 4)
+                    cell_note = f"S&M={sm_mn}, G&A={ga_mn} ({ccy}_mn)"
+                elif fname == "fixed_assets" and row.get("_fixed_assets_derived"):
+                    source_obj["derived"] = str(row["_fixed_assets_derived"])
                 cell: dict[str, Any] = {
                     "value": scaled,
                     "period_end": period_ends[pkey],
                     "source": source_obj,
                 }
+                if cell_note:
+                    cell["note"] = cell_note
                 if scaled == 0.0:
                     cell["asserted_zero"] = True
                 entry["values"][pkey] = cell

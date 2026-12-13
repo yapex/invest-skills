@@ -118,6 +118,23 @@ INCOME_SPECS: tuple[FieldSpec, ...] = (
         ),
     ),
     (
+        "SellExpense",
+        "currency",
+        (
+            ("us-gaap", "SellingAndMarketingExpense"),
+            ("us-gaap", "SellingExpense"),
+            ("ifrs-full", "DistributionCosts"),
+        ),
+    ),
+    (
+        "AdminExpense",
+        "currency",
+        (
+            ("us-gaap", "GeneralAndAdministrativeExpense"),
+            ("ifrs-full", "AdministrativeExpense"),
+        ),
+    ),
+    (
         "SGA",
         "currency",
         (
@@ -131,6 +148,10 @@ INCOME_SPECS: tuple[FieldSpec, ...] = (
         (
             ("us-gaap", "InterestExpense"),
             ("us-gaap", "InterestExpenseDebt"),
+            ("us-gaap", "InterestAndDebtExpense"),
+            ("us-gaap", "InterestExpenseNonoperating"),
+            ("us-gaap", "InterestExpenseBorrowings"),
+            ("us-gaap", "InterestExpenseOther"),
             ("ifrs-full", "FinanceCosts"),
         ),
     ),
@@ -289,7 +310,25 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
         "currency",
         (
             ("us-gaap", "PropertyPlantAndEquipmentNet"),
+            (
+                "us-gaap",
+                "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+            ),
             ("ifrs-full", "PropertyPlantAndEquipment"),
+        ),
+    ),
+    (
+        "PPE_Gross",
+        "currency",
+        (
+            ("us-gaap", "PropertyPlantAndEquipmentGross"),
+        ),
+    ),
+    (
+        "PPE_AccumDep",
+        "currency",
+        (
+            ("us-gaap", "AccumulatedDepreciationDepletionAndAmortizationPropertyPlantAndEquipment"),
         ),
     ),
     (
@@ -401,6 +440,15 @@ CASHFLOW_SPECS: tuple[FieldSpec, ...] = (
             ("us-gaap", "DepreciationAndAmortization"),
             ("us-gaap", "Depreciation"),
             ("ifrs-full", "DepreciationAndAmortisationExpense"),
+        ),
+    ),
+    (
+        "ShareBasedCompensation",
+        "currency",
+        (
+            ("us-gaap", "ShareBasedCompensation"),
+            ("us-gaap", "AllocatedShareBasedCompensationExpense"),
+            ("ifrs-full", "ExpenseFromSharebasedPaymentTransactionsWithEmployees"),
         ),
     ),
 )
@@ -608,12 +656,40 @@ def _extract_table(
             for k, v in rows_by_key.items()
             if not (k[1] == "Q" and k[0] in fy_dates)
         }
-        # Derive TotalDebt when LongTermDebt or ShortTermDebt is present
+        # Derive TotalDebt when LongTermDebt or ShortTermDebt is present;
+        # derive TotalFixedAsset from PPE_Gross - PPE_AccumDep when net tag is omitted.
         for row in rows_by_key.values():
             lt = row.get("LongTermDebt")
             st = row.get("ShortTermDebt")
             if lt is not None or st is not None:
                 row["TotalDebt"] = float(lt or 0.0) + float(st or 0.0)
+            if (
+                row.get("TotalFixedAsset") is None
+                and row.get("PPE_Gross") is not None
+                and row.get("PPE_AccumDep") is not None
+            ):
+                row["TotalFixedAsset"] = float(row["PPE_Gross"]) - abs(float(row["PPE_AccumDep"]))
+                row["_fixed_assets_derived"] = (
+                    "PropertyPlantAndEquipmentGross - "
+                    "AccumulatedDepreciationDepletionAndAmortizationPropertyPlantAndEquipment"
+                )
+    else:
+        # Derive SGA = SellExpense + AdminExpense when US issuers report S&M and G&A separately.
+        for row in rows_by_key.values():
+            sm = row.get("SellExpense")
+            ga = row.get("AdminExpense")
+            if sm is not None or ga is not None:
+                row["_sga_components"] = {
+                    "sell_and_marketing": float(sm) if sm is not None else None,
+                    "general_and_admin": float(ga) if ga is not None else None,
+                }
+            if row.get("SGA") is None and sm is not None and ga is not None:
+                row["SGA"] = float(sm) + float(ga)
+                row["_sga_derived"] = {
+                    "sell_and_marketing": float(sm),
+                    "general_and_admin": float(ga),
+                    "formula": "SellingAndMarketingExpense + GeneralAndAdministrativeExpense",
+                }
 
     # Record earliest original filing date in `disclosed_at` while keeping latest `filed`
     for row_key, row in rows_by_key.items():

@@ -220,6 +220,21 @@ class SecEdgarProvider:
         matches.sort(key=_cache_sort_key)
         return matches[-1]
 
+    def _ensure_clean_txt(self, html_path: Path, txt_path: Path) -> Path:
+        """Convert HTML to TXT when missing, empty, or polluted by an oversized inline-XBRL line 1."""
+        needs_regen = not txt_path.is_file() or txt_path.stat().st_size == 0
+        if not needs_regen and html_path.is_file():
+            try:
+                with txt_path.open("r", encoding="utf-8", errors="ignore") as f:
+                    first_line = f.readline()
+                if len(first_line) >= 5000:
+                    needs_regen = True
+            except OSError:
+                needs_regen = True
+        if needs_regen:
+            return self.store.html_to_txt(html_path, txt_path)
+        return txt_path
+
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
         if domain != "filings":
             raise CallerError(f"SecEdgarProvider only supports domain='filings', got {domain!r}")
@@ -264,9 +279,7 @@ class SecEdgarProvider:
         if use_cache and offset == 0:
             cached_html = self._find_cached(comp_dir, ticker, suffix, tenq=tenq, year=year)
             if cached_html is not None:
-                cached_txt = cached_html.with_suffix(".txt")
-                if not cached_txt.is_file() or cached_txt.stat().st_size == 0:
-                    cached_txt = self.store.html_to_txt(cached_html, cached_txt)
+                cached_txt = self._ensure_clean_txt(cached_html, cached_html.with_suffix(".txt"))
                 cached_data: dict[str, Any] = {
                     "kind": "txt",
                     "filing_kind": kind,
@@ -322,8 +335,7 @@ class SecEdgarProvider:
         txt_path = html_path.with_suffix(".txt")
 
         if use_cache and offset > 0 and html_path.is_file() and html_path.stat().st_size >= min_size:
-            if not txt_path.is_file() or txt_path.stat().st_size == 0:
-                txt_path = self.store.html_to_txt(html_path, txt_path)
+            txt_path = self._ensure_clean_txt(html_path, txt_path)
             return Envelope(
                 domain="filings",
                 symbol=canon,

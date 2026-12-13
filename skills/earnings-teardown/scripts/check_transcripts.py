@@ -49,6 +49,69 @@ DEFAULT_DIR_ENV = "TRANSCRIPTS_DIR"   # 转写根目录的配置开关（本地 
 IR_MATERIALS_ENV = "IR_MATERIALS"     # 备用开关：原料归档根（支持 <root>/<company>/transcripts/ 嵌套布局）
 TRANSCRIPTS_SUBDIR = "transcripts"  # ir-materials 嵌套布局：<root>/<company>/transcripts/*.md
 QA_RE = re.compile(r"Q&A|Question|问答", re.I)
+_BODY_TRANSCRIPT_START_RE = re.compile(
+    r"^\s*(?:[#*>\-\s]*)(?:prepared\s+remarks|(?:call|corporate|company)\s+participants|presentation\b|operator\s*[:：]|questions?\s*(?:&|and)\s*answers?|Q\s*&\s*A\b|管理[层層](?:发言|發言))",
+    re.I,
+)
+_BODY_NAV_LINE_RE = re.compile(
+    r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|finance\.yahoo\.com|^\s*\*\s*\[[^\]]+\]\(https?://)",
+    re.I,
+)
+_EN_Q_MAP = {"first": "1", "second": "2", "third": "3", "fourth": "4"}
+_CN_Q_MAP = {"一": "1", "二": "2", "三": "3", "四": "4", "1": "1", "2": "2", "3": "3", "4": "4"}
+
+
+def _detect_body_period(text):
+    """从转写正文（跳过顶部元数据头）识别实际财报期次，返回 YYYYQn / YYYYHn / YYYYFY 或 None。"""
+    lines = text.splitlines()
+    # Skip top metadata header (# header + 来源/URL/拉取日/层级) up to first blank line
+    body_start = 0
+    for idx, ln in enumerate(lines[:10]):
+        if idx > 0 and not ln.strip():
+            body_start = idx + 1
+            break
+    body_lines = lines[body_start:]
+    title_lines = [ln for ln in body_lines[:15] if ln.strip().lower().startswith("title:")]
+    hay = "\n".join(title_lines) + "\n" + "\n".join(body_lines)[:6000]
+    for pat, fmt in (
+        (r"\b(?:FY)?(20\d{2})\s*[-_/]?\s*Q([1-4])\b", lambda m: f"{m.group(1)}Q{m.group(2)}"),
+        (r"\bQ([1-4])\s*[-_,/]?\s*(?:FY)?(20\d{2})\b", lambda m: f"{m.group(2)}Q{m.group(1)}"),
+        (r"\b([1-4])Q(20\d{2}|\d{2})\b", lambda m: f"{m.group(2) if len(m.group(2)) == 4 else '20' + m.group(2)}Q{m.group(1)}"),
+        (r"\b(first|second|third|fourth)\s+quarter\s+(?:of\s+)?(?:fiscal\s+)?(?:FY)?(20\d{2})\b", lambda m: f"{m.group(2)}Q{_EN_Q_MAP[m.group(1).lower()]}"),
+        (r"(20\d{2})\s*年\s*第?([一二三四1-4])\s*季", lambda m: f"{m.group(1)}Q{_CN_Q_MAP[m.group(2)]}"),
+        (r"(20\d{2})\s*年\s*(?:半年度|中期)", lambda m: f"{m.group(1)}H1"),
+        (r"\b(20\d{2})\s*[-_/]?\s*H([12])\b", lambda m: f"{m.group(1)}H{m.group(2)}"),
+        (r"\bH([12])\s*[-_/,]?\s*(?:FY)?\s*(20\d{2})\b", lambda m: f"{m.group(2)}H{m.group(1)}"),
+        (r"(20\d{2})\s*年度", lambda m: f"{m.group(1)}FY"),
+        (r"\b(?:FY|Full\s+Year)\s*(20\d{2})\b", lambda m: f"{m.group(1)}FY"),
+    ):
+        m = re.search(pat, hay, re.I)
+        if m:
+            return fmt(m)
+    return None
+
+
+def _count_leading_nav_noise(text):
+    """统计正文开头（Prepared Remarks 之前）的网页导航噪声行数。"""
+    lines = text.splitlines()
+    body_start = 0
+    for idx, ln in enumerate(lines[:10]):
+        if idx > 0 and not ln.strip():
+            body_start = idx + 1
+            break
+    body = lines[body_start:]
+    start_idx = None
+    for idx, ln in enumerate(body):
+        if _BODY_TRANSCRIPT_START_RE.search(ln):
+            start_idx = idx
+            break
+    if start_idx is None or start_idx == 0:
+        return 0
+    prefix = body[:start_idx]
+    noise_hits = sum(1 for ln in prefix if _BODY_NAV_LINE_RE.search(ln))
+    if noise_hits >= 2:
+        return noise_hits
+    return 0
 
 
 def default_transcripts_dir():
@@ -117,13 +180,19 @@ def scan(root, company=None):
             level, missing = parse_header(text)
             qa = bool(QA_RE.search(text))
             chars = len(text)
+            body_period = _detect_body_period(text)
+            period_mismatch = bool(period and body_period and period != body_period)
+            nav_noise_lines = _count_leading_nav_noise(text)
             if period is None:
                 noncompliant.append({"company": name, "file": f.name,
                                      "reason": "文件名解析不出 YYYYQn 期间", "chars": chars, "level": level})
             else:
                 rows.append({"company": name, "period": period, "file": f.name,
                              "path": str(f), "level": level, "chars": chars, "has_qa": qa,
-                             "missing_fields": missing})
+                             "missing_fields": missing,
+                             "body_period": body_period,
+                             "period_mismatch": period_mismatch,
+                             "nav_noise_lines": nav_noise_lines})
             if missing:
                 incomplete.append({"company": name, "file": f.name, "period": period,
                                    "missing": missing})
@@ -210,6 +279,16 @@ def main():
             print("\n## 头部不合规（缺 来源/URL/拉取日/层级 之一，层级标 L?）")
             for n in incomplete:
                 print(f"- {n['company']}/{n['file']}（期间 {n['period']}）：缺 {'、'.join(n['missing'])}")
+        hygiene_warns = [r for r in rows if r.get("period_mismatch") or r.get("nav_noise_lines", 0) >= 20]
+        if hygiene_warns:
+            print("\n## 期次错配 / 网页噪声告警")
+            for r in hygiene_warns:
+                msgs = []
+                if r.get("period_mismatch"):
+                    msgs.append(f"文件名 {r['period']} vs 正文识别 {r['body_period']}")
+                if r.get("nav_noise_lines", 0) >= 20:
+                    msgs.append(f"前导导航噪声 {r['nav_noise_lines']} 行")
+                print(f"- {r['company']}/{r['file']}：{'；'.join(msgs)}")
         if required:
             print(f"\n## --require 检查：{', '.join(required)}")
             if missing:

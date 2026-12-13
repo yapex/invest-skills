@@ -52,9 +52,75 @@ def _default_quarter(today: Optional[datetime.date] = None) -> tuple[int, int]:
     return y, q
 
 
+_TRANSCRIPT_START_RE = re.compile(
+    r"^\s*(?:[#*>\-\s]*)(?:"
+    r"prepared\s+remarks"
+    r"|(?:call|corporate|company)\s+participants"
+    r"|presentation\b"
+    r"|operator\s*[:：]"
+    r"|good\s+(?:morning|afternoon|evening)"
+    r"|questions?\s*(?:&|and)\s*answers?"
+    r"|Q\s*&\s*A\b"
+    r"|管理[层層](?:发言|發言|陈述|陳述)"
+    r"|(?:业绩|業績)(?:介绍|介紹|说明|說明)"
+    r")",
+    re.IGNORECASE,
+)
+_NAV_NOISE_RE = re.compile(
+    r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|finance\.yahoo\.com|skip\s+to\s+(?:navigation|main)|^\s*\*\s*\[[^\]]+\]\(https?://)",
+    re.IGNORECASE,
+)
+_FOOTER_NOISE_RE = re.compile(
+    r"^\s*(?:[#*>\-\s]*)(?:related\s+quotes|recommended\s+stories|terms\s+and\s+privacy\s+policy|copyright\s*©|advertisement)\b",
+    re.IGNORECASE,
+)
+
+
+def clean_web_transcript(content: str, source: str = "") -> str:
+    """Strip Yahoo/third-party web navigation & footer boilerplate from fetched transcripts."""
+    if not content:
+        return content
+    low_src = (source or "").lower()
+    if "cninfo.com.cn" in low_src or "巨潮公告" in (source or ""):
+        return content
+
+    lines = content.splitlines()
+    title_line: Optional[str] = None
+    for ln in lines[:12]:
+        s = ln.strip()
+        if s.lower().startswith("title:"):
+            title_line = s
+            break
+
+    start_idx: Optional[int] = None
+    for idx, ln in enumerate(lines):
+        if _TRANSCRIPT_START_RE.search(ln):
+            start_idx = idx
+            break
+
+    if start_idx is not None and start_idx > 0:
+        lead_text = "\n".join(lines[:start_idx])
+        if start_idx >= 5 or _NAV_NOISE_RE.search(lead_text):
+            lines = lines[start_idx:]
+
+    # Trim web footer noise near the tail (only if past 40% of remaining body)
+    min_footer_idx = max(2, int(len(lines) * 0.4))
+    for idx in range(min_footer_idx, len(lines)):
+        if _FOOTER_NOISE_RE.search(lines[idx]):
+            lines = lines[:idx]
+            break
+
+    cleaned = "\n".join(lines).strip()
+    if title_line and title_line not in cleaned[:500]:
+        cleaned = f"{title_line}\n\n{cleaned}"
+    return cleaned if len(cleaned) >= 150 else content
+
+
 def _extract_period(text: str, source: str = "") -> Optional[str]:
-    """Parse real reporting period (e.g. 2026Q3 / 2026H1 / 2025FY) from text head and source URL."""
-    head = (text or "")[:3000] + "\n" + (source or "")
+    """Parse real reporting period (e.g. 2026Q3 / 2026H1 / 2025FY) from Title, source URL, and body head."""
+    raw = text or ""
+    title_lines = [ln.strip() for ln in raw.splitlines()[:20] if ln.strip().lower().startswith("title:")]
+    head = "\n".join(title_lines) + "\n" + (source or "") + "\n" + raw[:6000]
 
     # 1) 2026Q3 / 2026 Q3 / FY2026Q3 / FY2026 Q3 / 2026-Q3
     m = re.search(r"\b(?:FY)?(20\d{2})\s*[-_/]?\s*Q([1-4])\b", head, re.I)
@@ -484,7 +550,8 @@ class TranscriptProvider:
 
         # 2) Persist & return
         if result is not None:
-            detected = _extract_period(result["content"], result.get("source", ""))
+            cleaned_content = clean_web_transcript(result["content"], result.get("source", ""))
+            detected = _extract_period(cleaned_content, result.get("source", ""))
             notes: list[str] = [f"已在线获取并存档至 {tdir}"]
             if detected:
                 tag = detected
@@ -516,7 +583,7 @@ class TranscriptProvider:
                 f"拉取日: {today_str}\n"
                 f"层级: {tier_val}\n\n"
             )
-            atomic_write_text(out_path, header + result["content"])
+            atomic_write_text(out_path, header + cleaned_content)
             tag = safe_tag
 
             data: dict[str, Any] = {
