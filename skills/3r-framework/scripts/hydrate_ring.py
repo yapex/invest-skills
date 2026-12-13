@@ -38,11 +38,20 @@ def _run_declarative_valuation(
     val_params: dict[str, Any],
     summary: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    ccy = summary.get("currency") or "CNY"
-    qccy = summary.get("quote_currency") or ccy
-    ps_unit = _ps_unit_label(qccy)
+    ccy = (summary.get("currency") or "CNY").strip().upper()
+    qccy = (summary.get("quote_currency") or ccy).strip().upper()
+    ps_unit = _ps_unit_label(ccy)
 
-    base = float(val_params.get("owner_earnings_base") or 1.0)
+    raw_base = val_params.get("owner_earnings_base")
+    if raw_base is None:
+        raw_base = (summary.get("latest_fy_metrics") or {}).get("parent_np_yi")
+    try:
+        base = float(raw_base)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("valuation_params.owner_earnings_base must be a positive number") from exc
+    if base <= 0:
+        raise ValueError(f"valuation_params.owner_earnings_base must be a positive number, got {base}")
+
     raw_g1 = val_params.get("g1") or [0.05, 0.08, 0.11]
     g1s = [float(x) for x in raw_g1][:3]
     while len(g1s) < 3:
@@ -63,7 +72,26 @@ def _run_declarative_valuation(
 
     shares = summary.get("shares_yi")
     price = summary.get("latest_close")
-    fx = float(val_params.get("fx", 1.0))
+    raw_fx = val_params.get("fx") if val_params.get("fx") is not None else summary.get("fx_rate")
+    if qccy != ccy:
+        if price is not None:
+            try:
+                fx = float(raw_fx)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"现价币种 {qccy} 与报表基数币种 {ccy} 不同，请显式提供正数 valuation_params.fx（1 {qccy} = ? {ccy}）"
+                ) from exc
+            if fx <= 0:
+                raise ValueError(
+                    f"现价币种 {qccy} 与报表基数币种 {ccy} 不同，valuation_params.fx 必须大于 0（收到 {fx}）"
+                )
+            price_in_ccy: Optional[float] = float(price) * fx
+        else:
+            fx = float(raw_fx) if isinstance(raw_fx, (int, float)) and float(raw_fx) > 0 else 1.0
+            price_in_ccy = None
+    else:
+        fx = 1.0
+        price_in_ccy = float(price) if price is not None else None
 
     res = dcf_scenario.analyze(
         base=base,
@@ -76,7 +104,7 @@ def _run_declarative_valuation(
         std=std_disc,
         g3=g3,
         blindspot=g3_blindspot,
-        price=price,
+        price=price_in_ccy,
         payout=payout,
         rf=rf,
         ps_unit=ps_unit,
@@ -87,8 +115,8 @@ def _run_declarative_valuation(
     irr_info = res.get("irr")
 
     implied_g_str = "n/a"
-    if price and shares and base > 0:
-        mkt_val = float(price) * float(shares) * fx
+    if price_in_ccy is not None and shares and base > 0:
+        mkt_val = float(price_in_ccy) * float(shares)
         g2_rev = igr.g_two_stage(mkt_val, base, r, g2, 10)
         if g2_rev is not None:
             implied_g_str = f"{g2_rev:+.1%}"
@@ -99,6 +127,11 @@ def _run_declarative_valuation(
         buy_zone = f"{per[0] * 0.85:.2f}–{per[1] * (1 - std_disc):.2f} {ps_unit}"
     else:
         buy_zone = "未提供股本，仅测算总市值"
+
+    buy_zone_quote = ""
+    if qccy != ccy and fx > 0 and zone:
+        q_unit = _ps_unit_label(qccy)
+        buy_zone_quote = f"{zone['lo'] / fx:.2f}–{zone['hi'] / fx:.2f} {q_unit}"
 
     pess_ps = _fmt_ps(per[0] if per else None, ps_unit)
     neutral_ps = _fmt_ps(per[1] if per else None, ps_unit)
@@ -117,6 +150,7 @@ def _run_declarative_valuation(
 
     dcf_ctx = {
         "buy_zone": buy_zone,
+        "buy_zone_quote": buy_zone_quote,
         "pess_ps": pess_ps,
         "neutral_ps": neutral_ps,
         "opt_ps": opt_ps,
@@ -132,6 +166,9 @@ def _run_declarative_valuation(
         "pess_total": f"{res['vals'][0]:.2f}",
         "neutral_total": f"{res['vals'][1]:.2f}",
         "opt_total": f"{res['vals'][2]:.2f}",
+        "fx": fx,
+        "ccy": ccy,
+        "qccy": qccy,
     }
     raw_info = {
         "base": base,
@@ -140,7 +177,11 @@ def _run_declarative_valuation(
         "r": r,
         "years": years,
         "shares": shares,
-        "price": price,
+        "price": price_in_ccy,
+        "fx": fx,
+        "ccy": ccy,
+        "qccy": qccy,
+        "buy_zone_quote": buy_zone_quote,
         "payout": payout,
         "risk_tier": risk_tier,
         "rf": rf,
@@ -191,12 +232,15 @@ def _render_price_section(
 ) -> str:
     ps_unit = raw_info["ps_unit"]
     base_reason = ""
+    buy_note = f"中性合理值 {dcf_ctx['neutral_ps']} × 折扣 {dcf_ctx['std_disc']}/{dcf_ctx['deep_disc']}"
+    if dcf_ctx.get("buy_zone_quote"):
+        buy_note += f"（折合行情币种约 {dcf_ctx['buy_zone_quote']}，按 1 {dcf_ctx['qccy']} = {dcf_ctx['fx']:.4f} {dcf_ctx['ccy']}）"
     lines = [
         "## 3. Right Price",
         "",
         "| 项目 | 数值 | 口径说明 |",
         "|---|---|---|",
-        f"| 理想买入区间 | {dcf_ctx['buy_zone']} | 中性合理值 {dcf_ctx['neutral_ps']} × 折扣 {dcf_ctx['std_disc']}/{dcf_ctx['deep_disc']} |",
+        f"| 理想买入区间 | {dcf_ctx['buy_zone']} | {buy_note} |",
         f"| 悲观情景每股值 | {dcf_ctx['pess_ps']} | 显性期增速取保守档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
         f"| 中性情景每股值 | {dcf_ctx['neutral_ps']} | 常态化基数 {dcf_ctx['base']} {summary['amount_unit']}，显性 5 年，r = {dcf_ctx['r_pct']} |",
         f"| 乐观情景每股值 | {dcf_ctx['opt_ps']} | 显性期增速取乐观档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
@@ -238,11 +282,12 @@ def _render_appendix(
         ])
     else:
         g1_csv = ",".join(f"{x:.3f}" for x in g1s)
+        fx_flag = f" --fx {raw_info['fx']:.4f}" if raw_info.get("qccy") != raw_info.get("ccy") else ""
         lines.extend([
             "- **核查计算脚本留痕**：",
             "```bash",
             f"python3 scripts/run_3r_check.py <工作目录>/bundle.json",
-            f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --payout {raw_info['payout']:.3f}",
+            f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --payout {raw_info['payout']:.3f}{fx_flag}",
             f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {base:.2f} --r {r:.3f}",
             "```",
             f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}。",
@@ -331,7 +376,16 @@ def hydrate_ring(
 
     meta_blk = blocks.get("meta") if isinstance(blocks.get("meta"), dict) else {}
     val_params = blocks.get("valuation_params") if isinstance(blocks.get("valuation_params"), dict) else {}
-    dcf_ctx, raw_info = _run_declarative_valuation(val_params, summary)
+    try:
+        dcf_ctx, raw_info = _run_declarative_valuation(val_params, summary)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "ring": "3r",
+            "error": str(exc),
+            "failed_codes": ["VALUATION_PARAM_ERROR"],
+        }
 
     price_narrative_raw = str(blocks.get("price_narrative") or "")
     price_narrative, unresolved = _HC.render_placeholders(price_narrative_raw, {"dcf": dcf_ctx})
@@ -416,6 +470,11 @@ def hydrate_ring(
                 warn_codes = [x["code"] for x in lint_items if x.get("status") == "WARN"]
             except ValueError:
                 failed_codes = ["LINT_PARSE_ERROR"]
+        if proc.returncode != 0 and not failed_codes:
+            failed_codes.append(f"LINT_EXIT_{proc.returncode}")
+
+    if not grounding["ok"]:
+        failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
 
     return {
         "ok": len(failed_codes) == 0 and len(unresolved) == 0,

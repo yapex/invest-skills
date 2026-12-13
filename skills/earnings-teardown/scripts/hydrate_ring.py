@@ -386,13 +386,10 @@ def hydrate_ring(
         if mode == "local":
             mat_raw = (dossier.get("meta") or {}).get("materials_dir")
             if has_call and mat_raw:
-                tr_dir = Path(mat_raw) / "transcripts"
-                if tr_dir.is_dir():
+                cand_tr = Path(mat_raw) / "transcripts"
+                tr_dir = cand_tr if cand_tr.is_dir() else (Path(mat_raw) if Path(mat_raw).is_dir() else None)
+                if tr_dir is not None:
                     cmd.extend(["--transcripts-dir", str(tr_dir)])
-                else:
-                    cmd.append("--skip-h8")
-            elif has_call:
-                cmd.append("--skip-h8")
 
         p_lint = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p_lint.stdout.strip():
@@ -402,6 +399,11 @@ def hydrate_ring(
                 warn_codes = [x["code"] for x in lint_items if x.get("status") == "WARN"]
             except ValueError:
                 failed_codes = ["LINT_PARSE_ERROR"]
+        if p_lint.returncode != 0 and not failed_codes:
+            failed_codes.append(f"LINT_EXIT_{p_lint.returncode}")
+
+    if not grounding["ok"]:
+        failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
 
     return {
         "ok": len(failed_codes) == 0,

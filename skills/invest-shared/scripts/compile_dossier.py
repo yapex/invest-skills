@@ -202,7 +202,8 @@ def compile_all(
         "rings": ring_outputs,
         "elapsed_sec": round(time.monotonic() - t0, 3),
     }
-    cache_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    if summary["ok"]:
+        cache_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
 
 

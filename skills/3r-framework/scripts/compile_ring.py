@@ -123,6 +123,12 @@ def _build_brief_3r(
         lines.append("- 港股规则：注意财报原币与港元行情汇兑隔离；CapEx 认年报现金两行合计。")
     else:
         lines.append("- A 股规则：比率分母优先 `operating_revenue`，防财务子公司利息扰动。")
+    if ccy != qccy:
+        lines.append(
+            f"- **双币种换算提醒**：当前报表基数为 `{ccy}` 而行情为 `{qccy}`，"
+            f"必须在 `valuation_params` 中显式填写 `\"fx\"`（`1 {qccy} = ? {ccy}`，等价于 `dcf_scenario.py --fx`），"
+            f"水合器会将现价统一折算为 `{ccy}` 计算 IRR 与卖点，并按报表原币种输出区间。"
+        )
     if focus:
         lines.append(f"- 研究重点：{focus}")
     if summary.get("triggered_adapters"):
@@ -174,9 +180,14 @@ def _build_brief_3r(
         '{"tier_label": "优秀/合格（标准配置）/观察/剔除", "headline": "一句话定级理由", "pricing_grade": "A 级/B 级/C 级/行业豁免"}',
         '```',
         "<!-- BLOCK: valuation_params -->",
-        '```json',
-        '{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45, "base_reason": "常态化基数依据"}',
-        '```',
+        "```json",
+        (
+            '{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, '
+            '"risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45'
+            + (f', "fx": {summary.get("fx_rate") or 0.92}' if ccy != qccy else "")
+            + ', "base_reason": "常态化基数依据"}'
+        ),
+        "```",
         "<!-- BLOCK: summary_table_rows -->",
         "| 1. 存在性（B1） | ... | ✅ | ... | H1（2026–2027 年） |",
         "| 2. 独占与提价（B2/B3） | ... | ✅ | ... | H2（年度监测） |",
@@ -241,6 +252,10 @@ def compile_ring(
 
     latest_fy = str(years[0]) if years else None
     latest_fy_metrics = ten_year_metrics.get(latest_fy, {}) if latest_fy else {}
+    fx_raw = meta.get("fx_rate") if meta.get("fx_rate") is not None else meta.get("fx_direct")
+    fx_rate: Optional[float] = None
+    if isinstance(fx_raw, (int, float)) and float(fx_raw) > 0:
+        fx_rate = round(float(fx_raw), 6)
 
     summary = {
         "ok": ok_calc,
@@ -249,6 +264,7 @@ def compile_ring(
         "market": mkt,
         "currency": ccy,
         "quote_currency": qccy,
+        "fx_rate": fx_rate,
         "amount_unit": _common.currency_unit_suffix(ccy),
         "period": eff_period,
         "as_of": meta.get("as_of") or "",

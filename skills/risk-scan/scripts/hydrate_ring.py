@@ -309,6 +309,8 @@ def hydrate_ring(
                 warn_codes = [x["code"] for x in lint_items if x.get("status") == "WARN"]
             except ValueError:
                 failed_codes = ["LINT_PARSE_ERROR"]
+        if p_lint.returncode != 0 and not failed_codes:
+            failed_codes.append(f"LINT_EXIT_{p_lint.returncode}")
 
         p_chk = subprocess.run(
             [sys.executable, str(_SCRIPT_DIR / "check_report.py"), str(out_path)],
@@ -319,6 +321,9 @@ def hydrate_ring(
         )
         check_report_ok = p_chk.returncode == 0
         check_report_out = (p_chk.stdout + "\n" + p_chk.stderr).strip()
+
+    if not grounding["ok"]:
+        failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
 
     return {
         "ok": len(failed_codes) == 0 and check_report_ok,

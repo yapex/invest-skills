@@ -185,3 +185,137 @@ def test_3r_compile_declarative_dcf_hydrate_and_lint_pass(tmp_path: Path) -> Non
         assert res["warn_codes"] == []
         assert "{{" not in out_md.read_text(encoding="utf-8")
         assert res["dcf"]["neutral_ps"]
+
+
+def test_3r_dual_currency_hk_fx_guard_and_grounding_mismatch(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    import dcf_scenario
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_hk"
+    precalc_dir = out_dir / "precalc"
+    precalc_dir.mkdir(parents=True)
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier["meta"]["market"] = "hk"
+    dossier["meta"]["currency"] = "CNY"
+    dossier["meta"]["quote_currency"] = "HKD"
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    summary = {
+        "ok": True,
+        "company": "示例港股",
+        "code": "00700",
+        "market": "hk",
+        "currency": "CNY",
+        "quote_currency": "HKD",
+        "fx_rate": None,
+        "amount_unit": "亿",
+        "period": "FY2026H1",
+        "as_of": "2026-12-13",
+        "years": [2025, 2024, 2023, 2022, 2021],
+        "ten_year_metrics": {
+            "2025": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 40.0, "gross_sell_spread_pct": 30.0, "roe_pct": 18.0, "ocf_to_np": 1.1},
+            "2024": {"revenue_yi": 90.0, "parent_np_yi": 18.0, "ocf_yi": 19.0, "capex_yi": 4.5, "gross_margin_pct": 39.0, "gross_sell_spread_pct": 29.0, "roe_pct": 17.0, "ocf_to_np": 1.06},
+            "2023": {"revenue_yi": 82.0, "parent_np_yi": 16.0, "ocf_yi": 17.0, "capex_yi": 4.0, "gross_margin_pct": 38.5, "gross_sell_spread_pct": 28.5, "roe_pct": 16.5, "ocf_to_np": 1.06},
+            "2022": {"revenue_yi": 75.0, "parent_np_yi": 14.5, "ocf_yi": 15.5, "capex_yi": 3.8, "gross_margin_pct": 38.0, "gross_sell_spread_pct": 28.0, "roe_pct": 16.0, "ocf_to_np": 1.07},
+            "2021": {"revenue_yi": 68.0, "parent_np_yi": 13.0, "ocf_yi": 14.0, "capex_yi": 3.5, "gross_margin_pct": 37.5, "gross_sell_spread_pct": 27.5, "roe_pct": 15.5, "ocf_to_np": 1.08},
+        },
+        "latest_fy": "2025",
+        "latest_fy_metrics": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 40.0},
+        "latest_close": 400.0,
+        "shares_yi": 1.0,
+    }
+    (precalc_dir / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    base_blocks = """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "双币种口径稳健。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳定 | ✅ | 营业收入 100.00 亿元 | H1（2026–2027 年） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：主业持续服务高频客户（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级**。毛利率 40.0% 维持稳健（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流稳健，回报超 15%（✅）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置总账**：持续分红占自由现金流约 45%，股权激励（SBC）摊薄低于 2%（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}），隐含增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/高估 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 32% | FY2027 年报 | 触及红线卖出 |
+| H2 | 毛销差 | 连续 2 年跌破 25% | FY2027 年报 | 降级复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+"""
+
+    # 1) Missing fx under dual-currency HK fails fast with VALUATION_PARAM_ERROR
+    no_fx_j = tmp_path / "j_nofx.md"
+    no_fx_j.write_text(
+        '<!-- BLOCK: valuation_params -->\n```json\n{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03}\n```\n'
+        + base_blocks,
+        encoding="utf-8",
+    )
+    p_fail = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(no_fx_j), "--out", str(tmp_path / "r_fail.md"), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_fail.returncode == 1
+    res_fail = json.loads(p_fail.stdout)
+    assert res_fail["ok"] is False
+    assert res_fail["status"] == "error"
+    assert "VALUATION_PARAM_ERROR" in res_fail["failed_codes"]
+
+    # 2) Passing fx=0.92 aligns price*0.92 with dcf_scenario.analyze and renders CNY + HKD conversion note
+    fx = 0.92
+    with_fx_j = tmp_path / "j_fx.md"
+    with_fx_j.write_text(
+        f'<!-- BLOCK: valuation_params -->\n```json\n{{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45, "fx": {fx}}}\n```\n'
+        + base_blocks,
+        encoding="utf-8",
+    )
+    out_fx = tmp_path / "r_fx.md"
+    p_ok = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(with_fx_j), "--out", str(out_fx), "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_ok.returncode == 0, f"stderr={p_ok.stderr}\nstdout={p_ok.stdout}"
+    res_ok = json.loads(p_ok.stdout)
+    assert res_ok["ok"] is True
+    assert res_ok["dcf"]["buy_zone"].endswith("元")
+    expected_dcf = dcf_scenario.analyze(
+        base=18.0, g1s=[0.05, 0.08, 0.11], g2=0.03, r=dcf_scenario.risk_tier_rate("core", 0.02),
+        years=5, shares=1.0, deep=0.35, std=0.30, price=400.0 * fx, payout=0.45, rf=0.02, ps_unit="元",
+    )
+    expected_zone = f"{expected_dcf['zone']['lo']:.2f}–{expected_dcf['zone']['hi']:.2f} 元"
+    assert res_ok["dcf"]["buy_zone"] == expected_zone
+    fx_md = out_fx.read_text(encoding="utf-8")
+    assert "HKD" in fx_md
+    assert f"--fx {fx:.4f}" in fx_md
+
+    # 3) Fabricated figure triggers hard failure NUMERIC_GROUNDING_MISMATCH even if report is otherwise valid
+    bad_num_j = tmp_path / "j_badnum.md"
+    bad_num_j.write_text(
+        (
+            f'<!-- BLOCK: valuation_params -->\n```json\n{{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "fx": {fx}}}\n```\n'
+            + base_blocks.replace("主业持续服务高频客户（✅）。", "本期营业收入 9999 亿元，规模大幅扩张（✅）。")
+        ),
+        encoding="utf-8",
+    )
+    p_ground = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(bad_num_j), "--out", str(tmp_path / "r_ground.md"), "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_ground.returncode == 1
+    res_ground = json.loads(p_ground.stdout)
+    assert res_ground["ok"] is False
+    assert "NUMERIC_GROUNDING_MISMATCH" in res_ground["failed_codes"]
+    assert res_ground["grounding"]["ok"] is False

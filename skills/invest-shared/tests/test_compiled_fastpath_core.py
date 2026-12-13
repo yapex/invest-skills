@@ -245,3 +245,17 @@ def test_hydrate_core_protocol_citations_w1_grounding_and_conflicts(tmp_path: Pa
     k1 = dossier_core.compute_cache_key(SAMPLE_BUNDLE, "FY2026Q3", None, ["3r"], extra_sig="focus=a")
     k2 = dossier_core.compute_cache_key(SAMPLE_BUNDLE, "FY2026Q3", None, ["3r"], extra_sig="focus=b")
     assert k1 != k2
+
+
+def test_compile_all_does_not_cache_failed_compilation(tmp_path: Path) -> None:
+    import compile_dossier
+
+    bad_bundle = tmp_path / "bad_bundle.json"
+    bad_bundle.write_text(
+        json.dumps({"schema_version": "1.0", "meta": {"company": "Broken", "code": "000001", "market": "cn"}, "fields": {}, "issues": []}),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "compiled_fail"
+    res = compile_dossier.compile_all(bundle_path=bad_bundle, out_dir=out_dir, rings=["3r"])
+    assert res["ok"] is False
+    assert not (out_dir / ".compile_cache.json").exists()
