@@ -265,3 +265,201 @@ def test_teardown_operating_margin_vs_core_margin_separation(tmp_path: Path) -> 
     res_bad = json.loads(p_bad.stdout)
     assert res_bad["ok"] is False
     assert "NUMERIC_GROUNDING_MISMATCH" in res_bad["failed_codes"]
+
+
+def test_teardown_brief_full_context_and_hydrated_appendix_tables(tmp_path: Path) -> None:
+    import copy
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b = copy.deepcopy(raw)
+    # Ensure inventory and fixed_assets exist so DSO/DIO and Table C new columns populate cleanly
+    if "fixed_assets" not in b["fields"]:
+        fa_vals = {}
+        for p, v in b["fields"]["cash_and_equivalents"]["values"].items():
+            fa_vals[p] = {"value": 300.0, "period_end": v["period_end"], "source": v["source"]}
+        b["fields"]["fixed_assets"] = {"unit": b["fields"]["cash_and_equivalents"]["unit"], "cumulative": False, "values": fa_vals}
+    bpath = tmp_path / "td_bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    # Build rich dossier with >12 evidence items so transcript sits at ref_num=14, plus peers, announcements, note_index
+    registry = [
+        {
+            "id": f"E{i}",
+            "ref_num": i,
+            "level": "L1",
+            "category": "rpo_backlog" if i > 1 else "segments",
+            "file": "sample_2026_q3.txt",
+            "line_start": i * 20,
+            "line_end": i * 20 + 10,
+            "section": "分部数据" if i == 1 else f"附注条目 {i}",
+            "summary": "分部收入与毛利率拆分" if i == 1 else f"常规附注条目 {i}",
+            "excerpt": "L20: 主业核心分部收入增长 8.4%，高毛利产品占比提升。" if i == 1 else f"常规附注文本 {i}",
+        }
+        for i in range(1, 14)
+    ] + [
+        {
+            "id": "E14",
+            "ref_num": 14,
+            "level": "L1.5",
+            "category": "transcript_qa",
+            "file": "2026Q3_transcript.md",
+            "line_start": 45,
+            "line_end": 70,
+            "section": "Q&A",
+            "summary": "管理层回应研发投入节奏与资本开支计划",
+            "excerpt": "L45: CFO 回应研发投入集中在核心技术迭代，全年资本开支维持审慎区间。",
+        }
+    ]
+    mat_dir = tmp_path / "materials"
+    tr_dir = mat_dir / "transcripts"
+    tr_dir.mkdir(parents=True)
+    (mat_dir / "sample_2026_q3.txt").write_text(
+        "\n".join(["2026Q3 Report", *(["filler line"] * 25), "主业核心分部收入增长 8.4%，高毛利产品占比提升。"]),
+        encoding="utf-8",
+    )
+    (tr_dir / "2026Q3_transcript.md").write_text(
+        "\n".join([
+            "# sz000000 2026Q3 transcript",
+            "来源: 官方业绩会",
+            "URL: https://example.com/ir",
+            "拉取日: 2026-12-14",
+            "层级: L1",
+            *[f"发言记录第 {k} 行" for k in range(40)],
+            "Q&A：CFO 回应研发投入集中在核心技术迭代，全年资本开支维持审慎区间。",
+            "后续补充说明：核心产品毛利率稳步上行。",
+        ]),
+        encoding="utf-8",
+    )
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": "样本公司", "code": "sz000000", "market": "cn", "currency": "CNY", "quote_currency": "CNY", "period": "FY2026Q3", "as_of": "2026-12-14", "materials_dir": str(mat_dir)},
+        "issues": [],
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript.md", "body_period": "FY2026Q3", "has_qa": True, "nav_noise_stripped": 3},
+        "anomaly_triggers": [{"code": "capex_surge", "severity": "high", "title": "资本开支变化", "detail": "关注转固进度"}],
+        "announcements": [{"date": "2026-10-28", "title": "2026年第三季度报告", "l0_flagged": False}],
+        "note_index": [{"file": "sample_2026_q3.txt", "line": 88, "heading": "主营业务分行业与分产品收入"}],
+        "peer_summaries": [{"company": "可比龙头", "period": "FY2025", "revenue_yoy": 0.11, "gross_margin": 0.42, "operating_margin": 0.25, "roe": 0.22, "ocf_to_np": 1.15, "capex_to_rev": 0.04}],
+        "evidence_registry": registry,
+    }
+    out_dir = tmp_path / "compiled_rich"
+    out_dir.mkdir()
+    dpath = out_dir / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+
+    # Structured Wave-1 report with conclusion/risk/falsify lines beyond first 18 lines
+    w1_path = tmp_path / "w1_3r.md"
+    w1_path.write_text(
+        "# 3R 报告\n" + "\n".join(f"常规背景行 {i}" for i in range(1, 22)) + "\n"
+        "## 2. Right People\n"
+        "- ✅ **P1 资本配置**：分红稳健。\n"
+        "### 判断—证伪对照表\n"
+        "| H1 | 毛利率 | 连续两年低于 35% | FY2027 年报 | 降级 |\n",
+        encoding="utf-8",
+    )
+
+    cp = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(bpath), "--dossier", str(dpath), "--out-dir", str(out_dir), "--period", "FY2026Q3", "--wave1-inputs", str(w1_path), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert cp.returncode == 0, cp.stderr
+    brief_txt = (out_dir / "brief_teardown.md").read_text(encoding="utf-8")
+    assert "三层滚动核心指标预计算表" in brief_txt
+    assert "近五季度资产负债表追踪" in brief_txt
+    assert "质量穿透（比率桥 / 归属 / 资产端）" in brief_txt
+    assert "离线可比同行核心指标" in brief_txt
+    assert "可比龙头" in brief_txt
+    assert "主业核心分部收入增长 8.4%" in brief_txt
+    assert "CFO 回应研发投入集中在核心技术迭代" in brief_txt  # [14] >12 still embedded!
+    assert "主营业务分行业与分产品收入" in brief_txt
+    assert "判断—证伪对照表" in brief_txt
+    assert "TTM 周转天数" in brief_txt
+
+    # Hydrate clean judgment & verify Table B & Table C additions pass W1 + W2 STE with 0 WARN
+    j_rich = tmp_path / "j_rich.md"
+    j_rich.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"accounting_standard": "中国企业会计准则", "report_period_label": "2026 年第三季度", "dynamic_lens": "主业收入增速与现金回款", "verdict_summary": "公司主业保持增长。盈利结构稳定。现金回款质量稳健。"}
+```
+<!-- BLOCK: core_overview -->
+单季营业收入保持增长，毛利率稳步上行 [1]。近 4 季滚动（TTM）营业收入与自由现金流维持正向表现 [14]。
+
+<!-- BLOCK: issues_list -->
+1. **议题一（最高优先级｜主业分部盈利与费用变化）**：Q3 单季毛利率提升 1.2 个百分点，主业收入同比上升 5.4%，需跟踪费用投入节奏。
+2. **议题二（次高优先级｜现金流转化与固定资产周转）**：Q3 经营活动现金流同比增长 5.4%，期末固定资产维持 3.0 亿元。
+
+<!-- BLOCK: open_question -->
+季报未拆分细项产品毛利，下期年报附注继续核实。
+
+<!-- BLOCK: issues_detail -->
+### 1.1 议题一：主业分部盈利与费用变化
+
+**异动起点**。Q3 单季主业营收保持增长，高毛利产品占比提高 [1]。
+
+**核查路径与假设检验**。我们围绕产品结构与管理层费用指引核查假设。
+
+- **假设 A（高毛利产品推动盈利改善）→ 已证实。** 利润表显示毛利率维持稳定 [1]。
+
+**分层判断与护城河含义**。
+- **L1 财报实锤层**：三表证实营收与核心利润稳健增长 [1]。
+- **L2/L3 推论与披露缺口**：管理层在业绩会确认研发投放聚焦技术迭代 [14]。
+- **对护城河的实质影响**：主业产品竞争壁垒保持稳固。
+
+> **延伸关注点（暂未展开，可按需追问）**：
+> 1. **分品类盈利明细**。下期年报附注核实。
+
+### 1.2 议题二：现金流转化与固定资产周转
+
+**异动起点**。Q3 经营活动现金流充裕，资本开支保持低位。
+
+**核查路径与假设检验**。核查回款周期与固定资产变动。
+
+- **假设 A（下游回款保持稳定）→ 已证实。** 现金流量表显示回款稳健 [1]。
+
+**分层判断与护城河含义**。
+- **L1 财报实锤层**：现金流量表确认自由现金流为正 [1]。
+- **L2/L3 推论与披露缺口**：短期产能投入保持审慎 [14]。
+- **对护城河的实质影响**：公司对上下游议价力稳定。
+
+> **延伸关注点（暂未展开，可按需追问）**：
+> 1. **在建工程转固进度**。关注后续季度公告。
+
+<!-- BLOCK: baseline_and_valuation -->
+- **常规业务支柱**。核心支柱保持正增长，近 4 季滚动（TTM）表现平稳 [1]。
+- **费用控制与权益归属**。营业费用率维持稳定，归母权益归属清晰。
+- **资本开支与资产安全**。净现金充裕，无短期流动性压力。
+- **当前估值参考**：按当前股价与总股本计算市盈率（PE），仅供客观对照，不构成买卖建议。
+
+**已核实、影响不大的次要波动（确认全表已查明，不占用正文篇幅）**：
+1. **其他收益微调**。规模较小，不影响主业判断。
+
+<!-- BLOCK: falsify_rows -->
+| 1. 主业盈利能力 | 连续两季毛利率跌破 35% | FY2026 年报 | 重估产品竞争判断 |
+| 2. 现金流转化 | 连续两季经营现金流低于净利 0.80 倍 | FY2026 年报 | 重估回款质量判断 |
+
+<!-- BLOCK: silence_rows -->
+| 口径切换 | 本期无 | 下期年报核实 |
+
+<!-- BLOCK: prior_tracking -->
+1. **上期费用跟踪项**。本期费用率保持平稳，下期继续观察。
+""",
+        encoding="utf-8",
+    )
+    rep_path = tmp_path / "rep_rich.md"
+    hp = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_rich), "--out", str(rep_path), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stdout + "\n" + hp.stderr
+    h_res = json.loads(hp.stdout)
+    assert h_res["ok"] is True
+    assert h_res["failed_codes"] == []
+    assert h_res["warn_codes"] == [], h_res["lint"]
+    rep_md = rep_path.read_text(encoding="utf-8")
+    assert "| 营业费用率 |" in rep_md
+    assert "| 核心利润获现率 |" in rep_md
+    assert "应收账款周转天数（DSO）" in rep_md
+    assert "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |" in rep_md
+

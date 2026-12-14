@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -112,7 +113,117 @@ def _build_overview_rows(bundle: dict[str, Any], spec: dict[str, Any]) -> list[d
     return rows
 
 
-def _detect_adapters(bundle: dict[str, Any], calc_json: dict[str, Any]) -> list[str]:
+def _fmt_cell(val: Any, suffix: str = "") -> str:
+    if val is None:
+        return "—"
+    return f"{val}{suffix}"
+
+
+def _summarize_run_bundle(calc_txt: str, max_chars: int = 7500) -> str:
+    """Keep all 8 run_bundle sections intact, compacting only long [5/8] & [7/8] middle rows if needed."""
+    text = calc_txt.strip()
+    if not text:
+        return "（无计算器输出）"
+    if len(text) <= max_chars:
+        return text
+
+    blocks = re.split(r"(?m)^(?=\[[1-8]/8\]|异常告警:|按 0 计的字段清单|缺口:)", text)
+
+    def _compact_yearly_block(block: str, is_solvency: bool = False) -> str:
+        lines = block.rstrip().splitlines()
+        if len(lines) <= 7:
+            return block.rstrip()
+        head = lines[0]
+        body = lines[1:]
+        tail_flags = [ln for ln in body if ln.lstrip().startswith("排险红灯:")] if is_solvency else []
+        period_lines = [ln for ln in body if ln not in tail_flags]
+        if len(period_lines) <= 6:
+            return block.rstrip()
+
+        keep_idxs: set[int] = {0}
+        n_rows = len(period_lines)
+        for idx in range(max(0, n_rows - 5), n_rows):
+            keep_idxs.add(idx)
+        for idx, ln in enumerate(period_lines):
+            if any(tok in ln for tok in ("不合格", "关注", "⚠", "排险红灯", "［缺:")):
+                keep_idxs.add(idx)
+
+        out_lines = [head]
+        prev_idx = -1
+        marker_added = False
+        for idx in sorted(keep_idxs):
+            if idx - prev_idx > 1 and not marker_added:
+                out_lines.append("  ...（中间正常年度略，保留首年、近5期及全部异常/红灯行）")
+                marker_added = True
+            elif idx - prev_idx > 1:
+                out_lines.append("  ...")
+            out_lines.append(period_lines[idx])
+            prev_idx = idx
+        out_lines.extend(tail_flags)
+        return "\n".join(out_lines)
+
+    compacted: list[str] = []
+    for blk in blocks:
+        b = blk.strip()
+        if not b:
+            continue
+        if b.startswith("[5/8]"):
+            compacted.append(_compact_yearly_block(b, is_solvency=False))
+        elif b.startswith("[7/8]"):
+            compacted.append(_compact_yearly_block(b, is_solvency=True))
+        else:
+            compacted.append(b)
+    return "\n".join(compacted)
+
+
+def _select_risk_evidence(
+    evidence_registry: Sequence[dict[str, Any]],
+    budget_chars: int = 5500,
+) -> list[dict[str, Any]]:
+    priority = {
+        "audit_governance": 0,
+        "commitments": 1,
+        "ma_divestiture": 2,
+        "rpo_backlog": 3,
+        "cashflow_capital": 4,
+        "income_opex": 5,
+        "strategy_candor": 6,
+        "transcript_qa": 7,
+        "transcript_remarks": 8,
+    }
+    ordered = sorted(
+        list(evidence_registry),
+        key=lambda e: (priority.get(str(e.get("category") or ""), 9), int(e.get("ref_num") or 999)),
+    )
+    chosen: list[dict[str, Any]] = []
+    used = 0
+    for ev in ordered:
+        ex = str(ev.get("excerpt") or "")
+        if not ex:
+            continue
+        need = len(ex[:1100]) + 120
+        if used + need > budget_chars and chosen:
+            continue
+        chosen.append(ev)
+        used += need
+        if used >= budget_chars:
+            break
+    return chosen
+
+
+_ADAPTER_RULE_HINTS = {
+    "adapters/industry-red-flags.md": "非传统制造业须裁剪不适用的制造/存货指标（标「➖ 不适用」），改查股权激励、研发资本化、递延收入、加盟压货或资本充足率。",
+    "adapters/financial-subsidiary.md": "含财务子公司集团必须先用四科目还原后主业 OCF 判获现率与偿债，严禁直接用表观合并 OCF 下结论。",
+    "adapters/strategic-decline.md": "检出营收或核心利润同比下滑，须用六项证据区分主动战略收缩（撤低效线）vs 被动市场恶化。",
+}
+
+
+def _detect_adapters(
+    bundle: dict[str, Any],
+    calc_json: dict[str, Any],
+    overview_rows: Sequence[dict[str, Any]] = (),
+    spec: Optional[dict[str, Any]] = None,
+) -> list[str]:
     adapters: list[str] = []
     meta = bundle.get("meta") or {}
     ind = str(meta.get("industry") or meta.get("sector") or "")
@@ -120,6 +231,37 @@ def _detect_adapters(bundle: dict[str, Any], calc_json: dict[str, Any]) -> list[
         adapters.append("adapters/industry-red-flags.md")
     if calc_json.get("fin_sub_ocf"):
         adapters.append("adapters/financial-subsidiary.md")
+
+    decline_hit = False
+    fy_rows = [r for r in overview_rows if not str(r.get("label", "")).endswith("*")]
+    if len(fy_rows) >= 2:
+        r0, r1 = fy_rows[0].get("revenue_yi"), fy_rows[1].get("revenue_yi")
+        if r0 is not None and r1 is not None and r0 < r1:
+            decline_hit = True
+    if not decline_hit and spec:
+        through = _BIO.canonical_period(meta.get("data_through") or "")
+        prev_p = _BIO.canonical_period(_BIO.prev_year(through) or "") if through else None
+        if through and prev_p:
+            for rf in spec["revenue_fields"]:
+                rm = _series_map(bundle, rf)
+                if through in rm and prev_p in rm:
+                    if rm[through] < rm[prev_p]:
+                        decline_hit = True
+                    break
+    if not decline_hit:
+        l2_rows = calc_json.get("layer2") or []
+        by_p = {
+            str(r.get("period")): (r.get("core_profit_cash_ratio") or {}).get("core_profit")
+            for r in l2_rows
+            if isinstance(r, dict)
+        }
+        fy_l2 = [p for p in by_p if (_BIO.period_parts(p) or (0, "", ""))[1] == "FY"]
+        if len(fy_l2) >= 2:
+            c_new, c_old = by_p.get(fy_l2[-1]), by_p.get(fy_l2[-2])
+            if isinstance(c_new, (int, float)) and isinstance(c_old, (int, float)) and c_old > 0 and (c_new - c_old) / abs(c_old) < -0.10:
+                decline_hit = True
+    if decline_hit:
+        adapters.append("adapters/strategic-decline.md")
     return adapters
 
 
@@ -130,6 +272,7 @@ def _build_brief_risk(
     dossier: dict[str, Any],
     overview_rows: list[dict[str, Any]],
     focus: str,
+    adapters: Sequence[str] = (),
 ) -> str:
     meta = bundle.get("meta") or {}
     mkt = _MS.normalize_market(meta.get("market"))
@@ -161,6 +304,10 @@ def _build_brief_risk(
         lines.append("- 港股注意：核查原币 vs 港元汇率；无单独研发列示时不误判。")
     else:
         lines.append("- 美股注意：合并 `sga_expense`，母公司口径标不适用；核查 SBC、表外承诺与 OI&E 扰动。")
+    if adapters:
+        lines.append("- **触发特例插件提示**：")
+        for ad in adapters:
+            lines.append(f"  - `{ad}`：{_ADAPTER_RULE_HINTS.get(ad, '按特例规则口径裁剪并补充核验。')}")
 
     lines.extend([
         "",
@@ -170,29 +317,59 @@ def _build_brief_risk(
     ])
     for r in overview_rows:
         lines.append(
-            f"| {r['label']} | {r['revenue_yi'] or '—'} | {r['parent_np_yi'] or '—'} | "
-            f"{r['deduct_np_yi'] or '—'} | {str(r['gross_margin_pct']) + '%' if r['gross_margin_pct'] is not None else '—'} | "
-            f"{r['ocf_yi'] or '—'} | {r['ocf_to_np'] or '—'} | {str(r['roe_pct']) + '%' if r['roe_pct'] is not None else '—'} |"
+            f"| {r['label']} | {_fmt_cell(r.get('revenue_yi'))} | {_fmt_cell(r.get('parent_np_yi'))} | "
+            f"{_fmt_cell(r.get('deduct_np_yi'))} | {_fmt_cell(r.get('gross_margin_pct'), '%')} | "
+            f"{_fmt_cell(r.get('ocf_yi'))} | {_fmt_cell(r.get('ocf_to_np'))} | {_fmt_cell(r.get('roe_pct'), '%')} |"
         )
 
     lines.extend([
         "",
-        "## `run_bundle.py` 8 段输出摘要",
+        "## `run_bundle.py` 8 段输出完整摘要（保留 1–8 全段、红灯、按 0 计与缺口）",
         "```text",
-        calc_txt[:4000],
+        _summarize_run_bundle(calc_txt),
         "```",
         "",
         "## 报告期公告标题与 L0 提示",
     ])
-    for ann in (dossier.get("announcements") or [])[:25]:
-        lines.append(f"- {'[L0风险]' if ann.get('l0_flagged') else '[公告]'} {ann.get('date') or ''} {ann['title']}".strip())
+    anns = dossier.get("announcements") or []
+    l0_anns = [a for a in anns if a.get("l0_flagged")]
+    routine_anns = [a for a in anns if not a.get("l0_flagged")]
+    if not anns:
+        lines.append("- ⚠️ **未提供报告期公告全表（0 条）**：按硬伤防误判铁律，涉及公告核查的高管留置/辞职、独董异议、监管立案等项必须标「❓ 无法判断」，严禁标「✅ 通过」。")
+    else:
+        lines.append(f"- **公告归集统计**：共归集 **{len(anns)}** 条（命中 L0 风险关键词 **{len(l0_anns)}** 条，常规 **{len(routine_anns)}** 条）。")
+        for ann in l0_anns:
+            lines.append(f"- [L0风险] {ann.get('date') or ''} {ann['title']}".strip())
+        for ann in routine_anns[:40]:
+            lines.append(f"- [公告] {ann.get('date') or ''} {ann['title']}".strip())
+        if len(routine_anns) > 40:
+            lines.append(f"- （其余 {len(routine_anns) - 40} 条较早常规公告均已扫描且未命中 L0 关键词）")
 
+    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=5500)
     lines.extend([
         "",
-        "## 一手证据索引提示（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",
+        "## 审计、治理与重点风险一手原文摘录（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",
     ])
-    for ev in (dossier.get("evidence_registry") or [])[:12]:
-        lines.append(f"- `[{ev['ref_num']}]` {ev['file']} L{ev['line_start']}-L{ev['line_end']} ({ev['section']})")
+    if curated_ev:
+        for ev in curated_ev:
+            lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
+            lines.append(f"```text\n{ev['excerpt'][:1100]}\n```")
+    else:
+        lines.append("- ⚠️ 暂未预抽到财报审计/治理附注原文；若材料目录存在原件，请输出 `need_evidence` 点名补抽，若确实缺件则对应项标「❓ 无法判断」。")
+
+    risk_notes = [
+        ni for ni in (dossier.get("note_index") or [])
+        if re.search(
+            r"audit|independent|commit|contingen|guarant|related|pledge|goodwill|debt|receiv|invent|impair|"
+            r"审计|核数|质押|担保|关联|受限|承诺|或有|商誉|应收|存货|借款|重大事项|Item\s+(?:1A|3|7|8|9A)",
+            ni.get("heading", ""),
+            re.I,
+        )
+    ][:18]
+    if risk_notes:
+        lines.append("\n## 可用 1 轮 need_evidence 追查的审计/担保/资产减值附注地图")
+        for ni in risk_notes:
+            lines.append(f"- `{ni['file']}` L{ni['line']}: {ni['heading']}")
 
     lines.extend([
         "",
@@ -209,6 +386,7 @@ def _build_brief_risk(
         "<!-- BLOCK: unexcluded_doubt -->",
         "本期核心科目与公告齐全，...",
         "<!-- BLOCK: l0_section -->",
+        "（缺公告全表或审计报告原文时，对应硬伤项必须标「❓ 无法判断」，严禁直接照抄「✅」）",
         "**节首总判**：...",
         "- ✅ **审计意见为标准无保留。** ...（≤115字）",
         "- ✅ **审计机构连续稳定。** ...（≤115字）",
@@ -301,7 +479,30 @@ def compile_ring(
     overview_rows = _build_overview_rows(bundle, spec)
     l1_sig = calc_json.get("layer1_signals") or {}
     solv = calc_json.get("solvency") or {}
+    adapters = _detect_adapters(bundle, calc_json, overview_rows, spec)
 
+    rf_list = list(solv.get("red_flags") or [])
+    ps_v = (l1_sig.get("profit_structure") or {}).get("verdict")
+    cd_v = (l1_sig.get("cash_debt") or {}).get("verdict")
+    trap_v = ((l1_sig.get("asset_divergence") or {}).get("inventory_trap") or {}).get("verdict")
+    cpd = l1_sig.get("cash_profit_dividend") or {}
+    ocf_np_v = cpd.get("ocf_np_verdict")
+    div_v = (cpd.get("dividend") or {}).get("verdict")
+    verdict_parts = []
+    if ps_v:
+        verdict_parts.append(f"利润结构:{ps_v}")
+    if cd_v:
+        verdict_parts.append(f"存贷现金:{cd_v}")
+    if trap_v:
+        verdict_parts.append(f"存货陷阱:{trap_v}")
+    if ocf_np_v:
+        verdict_parts.append(f"净现比:{ocf_np_v}")
+    if div_v:
+        verdict_parts.append(f"分红:{div_v}")
+    if rf_list:
+        verdict_parts.append(f"排险红灯:{len(rf_list)}条")
+
+    warnings_all = list(calc_json.get("warnings") or [])
     risk_summary_for_3r = {
         "company": calc_json.get("company") or meta.get("company"),
         "code": calc_json.get("code") or meta.get("code"),
@@ -311,11 +512,14 @@ def compile_ring(
         "data_through": calc_json.get("data_through") or meta.get("data_through"),
         "cagr": (calc_json.get("cagr") or {}).get("value"),
         "gaps_count": len(calc_json.get("gaps") or []),
-        "warnings_preview": "; ".join((calc_json.get("warnings") or [])[:3]) or "无",
-        "verdict": (l1_sig.get("profit_structure") or {}).get("verdict") or "待判断",
-        "solvency_red_flags": (solv.get("red_flags") or [])[:3],
+        "gaps": list(calc_json.get("gaps") or [])[:12],
+        "zero_defaults": calc_json.get("zero_defaults") or {},
+        "warnings": warnings_all[:10],
+        "warnings_preview": "; ".join(warnings_all[:6]) or "无",
+        "verdict": "；".join(verdict_parts) or "待判断",
+        "solvency_red_flags": rf_list,
         "overview_rows": overview_rows,
-        "adapters": _detect_adapters(bundle, calc_json),
+        "adapters": adapters,
     }
     (precalc_dir / "risk_summary_for_3r.json").write_text(
         json.dumps(risk_summary_for_3r, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -323,7 +527,7 @@ def compile_ring(
 
     brief_path = out_dir / "brief_risk-scan.md"
     brief_path.write_text(
-        _build_brief_risk(bundle, calc_json, calc_txt, dossier, overview_rows, focus),
+        _build_brief_risk(bundle, calc_json, calc_txt, dossier, overview_rows, focus, adapters=adapters),
         encoding="utf-8",
     )
 

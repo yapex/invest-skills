@@ -188,3 +188,203 @@ def test_risk_scan_compile_hydrate_and_dual_lint_pass(tmp_path: Path) -> None:
         assert res["failed_codes"] == []
         assert res["warn_codes"] == []
         assert res["check_report_ok"] is True
+
+
+def test_risk_scan_no_calc_truncation_zero_safety_announcements_and_hydrator_gaps(tmp_path: Path) -> None:
+    import importlib.util
+
+    def _load_mod(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    cr = _load_mod("rs_compile_test", SCRIPTS_DIR / "compile_ring.py")
+    shared_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import bundle_io
+
+    # 1) Long >4,500 chars calc_txt preserves [7/8] red flags, [8/8] Layer 1, warnings, zero_defaults, gaps
+    long_l2_rows = "\n".join(
+        f"  FY{y} · 核心利润 10.0 · 获现率 1.05（合格） · 资金优势 +2.0 · 肖像 ++- 老母鸡 · 归属 缺口 0.1pp"
+        + ("  ［注: 长期正常注释占位补充字符用于超过五千五百字测试阈值校验］" * 12)
+        for y in range(2016, 2026)
+    )
+    long_solv_rows = "\n".join(
+        f"  FY{y} · 现金比 1.20（合格） · 负债率 30.0%（合格） · 利息保障 10.0（合格） · OCF/有息 0.40（合格） · FCF 8.0（合格）"
+        for y in range(2016, 2026)
+    )
+    calc_txt_long = "\n".join([
+        "== risk-scan run_bundle · 示例公司 000001 · data_through FY2025 · 金额单位 亿 · 营收字段 operating_revenue",
+        "[1/8] CAGR（FY 营收）: -3.20%（FY2016→FY2025，9 年）",
+        "[2/8] 资产周转率（营收÷总资产，FY）: FY2016 0.80 · FY2025 0.65",
+        "[3/8] 应收周转率（营收÷应收账款，FY）: FY2016 6.00 · FY2025 4.20",
+        "[4/8] 收现比（基准 1.13）直接法 cash_from_sales÷营收: FY2016 1.12 · FY2025 0.88",
+        "[5/8] Layer 2（逐年 + 最新期）:",
+        long_l2_rows,
+        "  FY2022 · 核心利润 5.0 · 获现率 0.40（不合格）",
+        "[6/8] 波动率（变异系数）: ROE 0.15 · 收盘价 0.22",
+        "[7/8] 排险·偿债能力:",
+        long_solv_rows,
+        "  排险红灯: FY2025 利息保障倍数低于 1.0",
+        "[8/8] Layer 1 自动体检（最新期 FY2025）:",
+        "  存贷与现金: 现金收益率 0.12% → 不合格",
+        "  利润结构: 四分法=洗出来的（不合格）",
+        "异常告警:",
+        "  ⚠ layer2 FY2025: 存在负成本/费用项 [sell_expense=-1.20亿]",
+        "按 0 计的字段清单（缺值不得按 0 计）:",
+        "  other_income: FY2025",
+        "缺口: solvency FY2025: 缺 interest_expense",
+    ])
+    assert len(calc_txt_long) > 5500
+    compacted = cr._summarize_run_bundle(calc_txt_long, max_chars=4500)
+    assert "[7/8] 排险·偿债能力:" in compacted
+    assert "排险红灯: FY2025 利息保障倍数低于 1.0" in compacted
+    assert "[8/8] Layer 1 自动体检" in compacted
+    assert "异常告警:" in compacted
+    assert "按 0 计的字段清单" in compacted
+    assert "缺口: solvency FY2025: 缺 interest_expense" in compacted
+    assert "不合格" in compacted
+
+    # 2) Build brief checks: zero_safety, 0-announcement warning, L0 retention, audit/commitments excerpt, strategic-decline adapter
+    bundle = bundle_io.load_bundle(SAMPLE_BUNDLE)
+    # Create declining FY2025 vs FY2024 to trigger strategic-decline.md, with 0.0 margin value test
+    overview_rows = [
+        {"period": "FY2025", "label": "2025", "revenue_yi": 0.0, "parent_np_yi": 0.0, "deduct_np_yi": 0.0, "gross_margin_pct": 0.0, "ocf_yi": 0.0, "ocf_to_np": 0.0, "roe_pct": 0.0},
+        {"period": "FY2024", "label": "2024", "revenue_yi": 100.0, "parent_np_yi": 20.0, "deduct_np_yi": 19.0, "gross_margin_pct": 40.0, "ocf_yi": 22.0, "ocf_to_np": 1.1, "roe_pct": 18.0},
+    ]
+    calc_json = {
+        "company": "样本公司",
+        "code": "sz000000",
+        "data_through": "FY2025",
+        "revenue_field": "operating_revenue",
+        "amount_unit": "亿",
+        "cagr": {"value": -0.05},
+        "gaps": ["layer2 FY2025: 缺 rd_expense", "solvency FY2025: 缺 interest_expense"],
+        "zero_defaults": {"other_income": ["FY2025"]},
+        "warnings": ["layer2 FY2025: 存在负费用项 sell_expense=-1.20亿；触发 C1 检查"],
+        "solvency": {"red_flags": ["红灯1", "红灯2", "红灯3", "红灯4"]},
+        "layer1_signals": {"profit_structure": {"verdict": "不合格"}},
+    }
+    adapters = cr._detect_adapters(bundle, calc_json, overview_rows)
+    assert "adapters/strategic-decline.md" in adapters
+
+    dossier_empty_ann = {
+        "meta": {"company": "样本公司", "code": "sz000000", "market": "cn", "currency": "CNY", "period": "FY2025"},
+        "issues": ["缺报告期公告全表"],
+        "announcements": [],
+        "note_index": [{"file": "2025_an.txt", "line": 42, "heading": "第十节 审计报告与或有担保"}],
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "income_opex", "file": "2025_an.txt", "line_start": 10, "line_end": 20, "section": "收入", "summary": "收入", "excerpt": "营业收入明细"},
+            {"ref_num": 15, "level": "L1", "category": "audit_governance", "file": "2025_an.txt", "line_start": 100, "line_end": 120, "section": "审计报告", "summary": "标准无保留意见", "excerpt": "L100: 会计师事务所出具标准无保留审计意见，控股股东质押比例 0%。"},
+        ],
+    }
+    brief_zero = cr._build_brief_risk(bundle, calc_json, calc_txt_long, dossier_empty_ann, overview_rows, "", adapters=adapters)
+    assert "| 2025 | 0.0 | 0.0 | 0.0 | 0.0% | 0.0 | 0.0 | 0.0% |" in brief_zero
+    assert "未提供报告期公告全表（0 条）" in brief_zero
+    assert "standard" in brief_zero or "标准无保留审计意见" in brief_zero
+    assert "第十节 审计报告与或有担保" in brief_zero
+    assert "adapters/strategic-decline.md" in brief_zero
+
+    # Full 50-announcement brief keeps L0 flags & count summary
+    dossier_50_ann = dict(dossier_empty_ann)
+    dossier_50_ann["announcements"] = [
+        {"date": "2025-11-01", "title": "财务总监留置立案公告", "l0_flagged": True},
+        {"date": "2025-10-01", "title": "大股东质押 60% 公告", "l0_flagged": True},
+    ] + [{"date": f"2025-0{(i % 9) + 1}-10", "title": f"常规董事会决议 {i}", "l0_flagged": False} for i in range(48)]
+    brief_50 = cr._build_brief_risk(bundle, calc_json, calc_txt_long, dossier_50_ann, overview_rows, "", adapters=adapters)
+    assert "共归集 **50** 条" in brief_50
+    assert "财务总监留置立案公告" in brief_50
+    assert "大股东质押 60% 公告" in brief_50
+    assert "均已扫描且未命中 L0 关键词" in brief_50
+
+    # 3) Hydrator preserves calc gaps, zero_defaults, warnings in ## 数据口径 while keeping lint 0 FAIL / 0 WARN
+    out_dir = tmp_path / "compiled_hyd"
+    precalc = out_dir / "precalc"
+    precalc.mkdir(parents=True)
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier_50_ann, ensure_ascii=False), encoding="utf-8")
+    (precalc / "risk_bundle.json").write_text(json.dumps(calc_json, ensure_ascii=False), encoding="utf-8")
+    (precalc / "risk_summary_for_3r.json").write_text(
+        json.dumps({
+            "company": "样本公司", "code": "sz000000", "market": "cn", "currency": "CNY",
+            "amount_unit": "亿", "data_through": "FY2025", "overview_rows": overview_rows,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    judgment = tmp_path / "j_hyd.md"
+    judgment.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"risk_tier": "🟡 中风险", "headline": "营收同比下滑 5.0%，缺口及按 0 计字段已完整披露，财务结构整体可控。"}
+```
+<!-- BLOCK: conclusion_bullets -->
+- ✅ **硬伤红灯与公告全量扫描**：报告期全部 50 条公告已扫描，发现两项治理与质押关注信号。（审计与公告）
+- ❌ **核心财务印证**：营收较上年下降 5.0%，部分科目存在按 0 计降级与负费用告警。（盈利与现金）
+- ❓ **主要关注点 / 排险跟踪**：需核实负费用口径并跟踪明年利息保障变化。（负债与费用）
+<!-- BLOCK: unexcluded_doubt -->
+本期存在研发费用与利息费用缺失及负费用告警，已在口径节全量列示。
+<!-- BLOCK: l0_section -->
+**节首总判**：已扫描全量公告，存在高管与质押关注项。
+
+- ✅ **审计意见为标准无保留。** 审计报告意见为标准无保留 [15]。（审计报告）
+- ✅ **审计机构连续稳定。** 近三年未更换审计机构。（审计内控）
+- ❓ **大股东股权质押存在高比例信号。** 控股股东质押比例高于红线，需持续跟踪。（股权质押）
+- ✅ **独立董事无公开质疑或反对票。** 董事会审议全票通过。（公司治理）
+- ❌ **高管岗位出现留置关注信号（已全量扫描报告期公告标题）。** 公告提示高管留置事项。（高管与公告）
+- ✅ **无监管立案或市场禁入记录。** 监管核查无其他处罚记录。（监管核查）
+
+**节尾结论**：需结合治理信号复核风险等级。
+<!-- BLOCK: signals_lead -->
+主业毛利率与利润结构承压。
+<!-- BLOCK: signals_bullets -->
+- ❌ **利润质量与四分法待复核。** 核心利润表现偏弱。（利润质量）
+- ✅ **货币资金与存贷结构健康。** 未出现存贷双高。（存贷结构）
+- ✅ **应收、存货与资产结构可控。** 周转平稳。（资产结构）
+- ✅ **收现回款与分红覆盖尚可。** 现金流为正。（回款分红）
+- ✅ **未触发高危组合预警。** 交叉信号基本正常。（组合体检）
+<!-- BLOCK: signals_tail -->
+需重点关注主业亏损与负费用归因。
+<!-- BLOCK: penetration_lead -->
+现金流与偿债能力维持基本防线。
+<!-- BLOCK: penetration_bullets -->
+- ✅ **主业利润变现比达标。** 现金流覆盖主业盈利。（利润变现）
+- ✅ **上下游资金占用能力清晰。** 占款结构平稳。（资金占用）
+- ✅ **现金流肖像稳健。** 经营现金流为正。（现金流肖像）
+- ✅ **归属结构匹配。** 少数股东损益占比稳定。（权益归属）
+- ✅ **母子公司资金往来清晰。** 无异常往来。（母子公司）
+- ❓ **排险偿债红灯待核实。** 需跟踪后续利息保障倍数变化。（偿债防线）
+<!-- BLOCK: penetration_tail -->
+流动性整体可控但需跟踪利息保障。
+<!-- BLOCK: premises_lead -->
+结合缺口披露，三大前提谨慎评估。
+<!-- BLOCK: premises_bullets -->
+- ✅ **利润为真：基本符合。** 现金流核验无重大虚增。（真实性）
+- ❌ **利润可持续：偏弱。** 营收与盈利较前期回落。（持续性）
+- ✅ **无需大量再投入：符合。** 资本开支维持低位。（再投入）
+<!-- BLOCK: falsify_rows -->
+| 核心利润获现率 | 连续 2 年低于 0.70 | 2026 年报 | 降级复核 |
+| 利息保障倍数 | 连续 2 年低于 1.50 | 2026 年报 | 触发排险红灯 |
+<!-- BLOCK: evidence_rows -->
+| 审计意见与质押 | ❌ 关注 | 标准无保留+高质押 | 2025 年报审计报告节 L100 |
+| 财务附注与口径 | ✅ 通过 | 核心科目核对 | 2025 年报附注 L10 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_hyd.md"
+    hp = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(judgment), "--out", str(out_md), "--precalc-dir", str(precalc), "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stdout + "\n" + hp.stderr
+    h_res = json.loads(hp.stdout)
+    assert h_res["ok"] is True
+    assert h_res["failed_codes"] == []
+    assert h_res["warn_codes"] == []
+    rep_txt = out_md.read_text(encoding="utf-8")
+    assert "计算器缺口与按 0 计降级" in rep_txt
+    assert "计算器异常告警" in rep_txt
+    assert "other_income" in rep_txt
+

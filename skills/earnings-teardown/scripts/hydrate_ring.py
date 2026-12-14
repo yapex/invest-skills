@@ -149,18 +149,37 @@ def _render_appendix_tables(summary: dict[str, Any]) -> str:
         f"| 指标 | {sq.get('period')} 单期 | {sq.get('yoy_period') or '上年同期'} | TTM | {a1['period']} | {a0['period']} |",
         "|---|---:|---:|---:|---:|---:|",
         f"| 毛利率 | {_fmt_pct(sq_v.get('gross_margin_pct'))} | {_fmt_pct(yoy_v.get('gross_margin_pct'))} | {_fmt_pct(ttm.get('gross_margin_pct'))} | {_fmt_pct(a1.get('gross_margin_pct'))} | {_fmt_pct(a0.get('gross_margin_pct'))} |",
+        f"| 营业费用率 | {_fmt_pct(sq_v.get('opex_rate_pct'))} | {_fmt_pct(yoy_v.get('opex_rate_pct'))} | {_fmt_pct(ttm.get('opex_rate_pct'))} | {_fmt_pct(a1.get('opex_rate_pct'))} | {_fmt_pct(a0.get('opex_rate_pct'))} |",
+    ])
+    if any(d.get("rd_rate_pct") is not None for d in (sq_v, yoy_v, ttm, a1, a0)):
+        lines.append(
+            f"| 研发费用率 | {_fmt_pct(sq_v.get('rd_rate_pct'))} | {_fmt_pct(yoy_v.get('rd_rate_pct'))} | {_fmt_pct(ttm.get('rd_rate_pct'))} | {_fmt_pct(a1.get('rd_rate_pct'))} | {_fmt_pct(a0.get('rd_rate_pct'))} |"
+        )
+    lines.extend([
         f"| 核心利润率 | {_fmt_pct(sq_v.get('core_margin_pct'))} | {_fmt_pct(yoy_v.get('core_margin_pct'))} | {_fmt_pct(ttm.get('core_margin_pct'))} | {_fmt_pct(a1.get('core_margin_pct'))} | {_fmt_pct(a0.get('core_margin_pct'))} |",
         f"| 净利率 | {_fmt_pct(sq_v.get('net_margin_pct'))} | {_fmt_pct(yoy_v.get('net_margin_pct'))} | {_fmt_pct(ttm.get('net_margin_pct'))} | {_fmt_pct(a1.get('net_margin_pct'))} | {_fmt_pct(a0.get('net_margin_pct'))} |",
+        f"| 核心利润获现率 | {_fmt_num(sq_v.get('ocf_to_core'))} | {_fmt_num(yoy_v.get('ocf_to_core'))} | {_fmt_num(ttm.get('ocf_to_core'))} | {_fmt_num(a1.get('ocf_to_core'))} | {_fmt_num(a0.get('ocf_to_core'))} |",
+    ])
+    turn_notes: list[str] = []
+    if ttm.get("dso_days") is not None:
+        turn_notes.append(f"近 4 季滚动（TTM）应收账款周转天数（DSO）为 {_fmt_num(ttm.get('dso_days'), ' 天')}。")
+    if ttm.get("dio_days") is not None:
+        turn_notes.append(f"近 4 季滚动（TTM）存货周转天数（DIO）为 {_fmt_num(ttm.get('dio_days'), ' 天')}。")
+    if turn_notes:
+        lines.extend(["", " ".join(turn_notes)])
+    lines.extend([
         "",
         f"#### 表 C：近五季度资产负债表追踪（单位：{amt}）",
         "",
-        "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 合同负债 |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for row in summary.get("bs_5q") or []:
         lines.append(
             f"| {row['period']} | {_fmt_num(row.get('cash_yi'))} | {_fmt_num(row.get('debt_yi'))} | "
-            f"{_fmt_num(row.get('net_cash_yi'))} | {_fmt_num(row.get('ar_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} |"
+            f"{_fmt_num(row.get('net_cash_yi'))} | {_fmt_num(row.get('ar_yi'))} | "
+            f"{_fmt_num(row.get('inventory_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} | "
+            f"{_fmt_num(row.get('fixed_assets_yi'))} |"
         )
     return "\n".join(lines)
 

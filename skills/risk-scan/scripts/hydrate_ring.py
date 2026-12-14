@@ -36,6 +36,16 @@ _HC = _MS.load_shared_module("hydrate_core.py", "invest_shared_hydrate_core")
 _BANNED_RE = re.compile(r"R0\d\d|【数据计算】|坑点|Layer|C[1-7]|(?i:\badj\b)")
 
 
+def _clean_internal_tokens(seg: str) -> str:
+    seg = re.sub(r"Layer\s*0", "硬伤层", seg, flags=re.I)
+    seg = re.sub(r"Layer\s*1", "定量红旗层", seg, flags=re.I)
+    seg = re.sub(r"Layer\s*2", "深度穿透层", seg, flags=re.I)
+    seg = re.sub(r"C[1-7]", "组合预警", seg)
+    seg = re.sub(r"R0\d\d", "规则项", seg)
+    seg = re.sub(r"【数据计算】|坑点|\badj\b", "", seg, flags=re.I)
+    return seg
+
+
 def _sanitize_bullets_block(text: str) -> str:
     """Ensure non-meta bullets contain zero banned internal tokens outside parens and <=120 chars for verdicts."""
     out: list[str] = []
@@ -43,17 +53,8 @@ def _sanitize_bullets_block(text: str) -> str:
         line = raw.rstrip()
         if line.startswith("- "):
             # Strip banned tokens outside parens by replacing with plain terms
-            def _clean_seg(seg: str) -> str:
-                seg = re.sub(r"Layer\s*0", "硬伤层", seg, flags=re.I)
-                seg = re.sub(r"Layer\s*1", "定量红旗层", seg, flags=re.I)
-                seg = re.sub(r"Layer\s*2", "深度穿透层", seg, flags=re.I)
-                seg = re.sub(r"C[1-7]", "组合预警", seg)
-                seg = re.sub(r"R0\d\d", "规则项", seg)
-                seg = re.sub(r"【数据计算】|坑点|\badj\b", "", seg, flags=re.I)
-                return seg
-
             parts = re.split(r"(（[^）]*）|\([^)]*\))", line)
-            line = "".join(p if (p.startswith(("（", "("))) else _clean_seg(p) for p in parts)
+            line = "".join(p if (p.startswith(("（", "("))) else _clean_internal_tokens(p) for p in parts)
         out.append(line)
     return "\n".join(out)
 
@@ -106,7 +107,16 @@ def _render_data_scope_and_trace(
     cagr = (calc_json.get("cagr") or {}).get("value")
     cagr_str = f"{cagr:.2%}" if isinstance(cagr, (int, float)) else "—"
     issues = dossier.get("issues") or []
-    gap_text = "；".join(issues[:6]) if issues else "本期核心科目与报告期公告全量备齐，无缺失项"
+    if issues:
+        gap_text = "；".join(_clean_internal_tokens(str(x)) for x in issues[:12])
+        if len(issues) > 12:
+            gap_text += f"（共 {len(issues)} 条，其余见数据包声明）"
+    else:
+        gap_text = "本期核心科目与报告期公告全量备齐，无缺失项"
+
+    calc_gaps = calc_json.get("gaps") or []
+    zero_defaults = calc_json.get("zero_defaults") or {}
+    calc_warnings = calc_json.get("warnings") or []
 
     lines = [
         "## 数据口径",
@@ -117,11 +127,29 @@ def _render_data_scope_and_trace(
         f"- 单位：{amt}（{ccy}，比率保留 1 位小数，比率差写百分点）",
         f"- 企业类型：{meta_blk.get('enterprise_type', '常规运营企业')}",
         f"- 口径限制与数据缺口：{gap_text}",
+    ]
+    if calc_gaps or zero_defaults:
+        parts_gd: list[str] = []
+        if zero_defaults:
+            z_txt = "；".join(
+                f"{k}（{','.join(str(p) for p in (ps or [])[:4])}{'等' if len(ps or []) > 4 else ''}）"
+                for k, ps in zero_defaults.items()
+            )
+            parts_gd.append(f"按 0 计降级：{z_txt}")
+        if calc_gaps:
+            parts_gd.append("；".join(_clean_internal_tokens(str(g)) for g in calc_gaps[:12]))
+            if len(calc_gaps) > 12:
+                parts_gd.append(f"其余 {len(calc_gaps) - 12} 条见计算留痕")
+        lines.append(f"- 计算器缺口与按 0 计降级：{'｜'.join(parts_gd)}")
+    if calc_warnings:
+        w_txt = "；".join(_clean_internal_tokens(str(w)) for w in calc_warnings[:8])
+        lines.append(f"- 计算器异常告警：{w_txt}")
+    lines.extend([
         "- 免责声明：本报告为财报排雷工具输出，仅用于识别财务与生存风险，不构成买入建议、不推荐股票、不构成任何投资建议",
         "",
         "### 计算留痕",
         "",
-    ]
+    ])
 
     rows = summary.get("overview_rows") or []
     fy_rows = [r for r in rows if not str(r.get("label", "")).endswith("*")]

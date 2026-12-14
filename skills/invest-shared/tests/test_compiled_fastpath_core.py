@@ -471,3 +471,121 @@ def test_extract_evidence_prioritizes_multiyear_annual_qualitative_and_transcrip
     tr_entries, tr_meta = dossier_core.extract_transcript_excerpts([tr_file], "FY2025", budget_chars=7500)
     assert tr_meta["has_qa"] is True
     assert any("buyback timing" in e["excerpt"] or "admitted missteps" in e["excerpt"] for e in tr_entries)
+
+
+def test_dossier_note_index_announcements_and_balanced_md_retention(tmp_path: Path) -> None:
+    import dossier_core
+
+    # 1) Reverse-chronological build_note_index with per-file cap prevents old annuals from exhausting 80 slots
+    filings: list[Path] = []
+    for yr in (2018, 2019, 2020):
+        p = tmp_path / f"COMP_{yr}_an.txt"
+        p.write_text("\n".join(f"Note {i}. Old Accounting Schedule {yr}" for i in range(1, 55)), encoding="utf-8")
+        filings.append(p)
+    p_2025 = tmp_path / "COMP_2025_an.txt"
+    p_2025.write_text("Note 1. Accounting Policies\nNote 14. Goodwill and Audit Committee 2025\n", encoding="utf-8")
+    p_q3 = tmp_path / "COMP_2026_q3.txt"
+    p_q3.write_text("Note 2. Revenue Disaggregation 2026Q3\nNote 9. Commitments and Contingencies 2026Q3\n", encoding="utf-8")
+    filings.extend([p_2025, p_q3])
+
+    # Sort ascending by path (worst-case alphabetical order)
+    note_idx = dossier_core.build_note_index(sorted(filings), market="us", max_entries=80)
+    idx_files = {item["file"] for item in note_idx}
+    assert "COMP_2026_q3.txt" in idx_files
+    assert "COMP_2025_an.txt" in idx_files
+    assert any("Commitments and Contingencies 2026Q3" in item["heading"] for item in note_idx)
+    assert sum(1 for item in note_idx if item["file"] == "COMP_2018_an.txt") <= 20
+
+    # 2) extract_announcements keeps L0 flagged first, newest date first within buckets, & avoids English 'st' false alarms
+    manifest = {
+        "events": {
+            "notices": [
+                {"title": "常规股东大会决议公告", "date": "2024-02-01"},
+                {"title": "Routine First Quarter Cost Statement", "date": "2026-08-01"},
+                {"title": "常规经营月报更新", "date": "2026-11-15"},
+                {"title": "公司收到SEC问询函 comment letter", "date": "2026-10-01"},
+                {"title": "财务总监离任及变更公告", "date": "2026-09-01"},
+                {"title": "公司股票交易被实施*ST退市风险警示", "date": "2025-05-01"},
+            ],
+            "risks": [],
+        }
+    }
+    anns = dossier_core.extract_announcements(manifest, materials_dir=None, max_items=120)
+    by_title = {a["title"]: a for a in anns}
+    assert by_title["公司收到SEC问询函 comment letter"]["l0_flagged"] is True
+    assert by_title["财务总监离任及变更公告"]["l0_flagged"] is True
+    assert by_title["公司股票交易被实施*ST退市风险警示"]["l0_flagged"] is True
+    assert by_title["Routine First Quarter Cost Statement"]["l0_flagged"] is False
+    # All L0 precede routine; newest routine (2026-11-15) precedes older routine (2024-02-01)
+    first_routine_idx = next(i for i, a in enumerate(anns) if not a["l0_flagged"])
+    assert all(a["l0_flagged"] for a in anns[:first_routine_idx])
+    routine_dates = [a["date"] for a in anns[first_routine_idx:]]
+    assert routine_dates == sorted(routine_dates, reverse=True)
+
+    # 3) render_dossier_markdown keeps category-balanced evidence (audit + transcript) within <= 24,576 UTF-8 bytes
+    heavy_body = "\n".join(f"L{k}: Detail disclosure paragraph line with financial numbers {k * 17}." for k in range(1, 35))
+    registry = [
+        {
+            "id": f"E{i}",
+            "ref_num": i,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": i * 40,
+            "line_end": i * 40 + 34,
+            "section": f"Income Item {i}",
+            "category": "income_opex",
+            "excerpt": heavy_body,
+        }
+        for i in range(1, 13)
+    ] + [
+        {
+            "id": "E13",
+            "ref_num": 13,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": 600,
+            "line_end": 620,
+            "section": "Report of Independent Auditor",
+            "category": "audit_governance",
+            "excerpt": "L600: Unqualified audit opinion issued by Deloitte.",
+        },
+        {
+            "id": "E14",
+            "ref_num": 14,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": 700,
+            "line_end": 720,
+            "section": "Commitments",
+            "category": "commitments",
+            "excerpt": "L700: Total unconditional purchase obligations $45 billion.",
+        },
+        {
+            "id": "E15",
+            "ref_num": 15,
+            "level": "L1.5",
+            "file": "2026Q3_transcript.md",
+            "line_start": 20,
+            "line_end": 45,
+            "section": "Prepared Remarks",
+            "category": "transcript_remarks",
+            "excerpt": "L20: CEO prepared remarks highlight cloud demand acceleration.",
+        },
+    ]
+    dossier = {
+        "meta": {"company": "Test Co", "code": "TEST", "market": "us", "currency": "USD", "quote_currency": "USD", "period": "FY2026Q3", "as_of": "2026-12-14"},
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript.md", "body_period": "FY2026Q3", "has_qa": True},
+        "issues": [],
+        "anomaly_triggers": [],
+        "peer_summaries": [],
+        "announcements": anns,
+        "note_index": note_idx[:20],
+        "evidence_registry": registry,
+    }
+    md = dossier_core.render_dossier_markdown(dossier)
+    assert len(md.encode("utf-8")) <= 24_576
+    assert md.count("```") % 2 == 0
+    assert "CEO prepared remarks highlight cloud demand acceleration" in md
+    assert "Unqualified audit opinion issued by Deloitte" in md
+    assert "受 24 KB 上限限制" in md
+

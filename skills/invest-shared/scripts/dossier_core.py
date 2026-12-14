@@ -53,7 +53,11 @@ _FOOTER_NOISE_RE = re.compile(
 
 _L0_RISK_KW_RE = re.compile(
     r"留置|立案|处罚|处分|问询|监管函|警示函|辞职|免职|停职|更换会计师|改聘|"
-    r"质押|冻结|诉讼|仲裁|担保|调价|回购|分红|派息|减值|重述|auditor|investigation|subpoena|restatement|resign|buyback",
+    r"质押|冻结|诉讼|仲裁|担保|调价|回购|分红|派息|减值|重述|"
+    r"离任|高管|变更|会计估计|会计政策|迟报|延期披露|重大诉讼|非标准|保留意见|无法表示|否定意见|"
+    r"(?<![A-Za-z0-9])(?-i:\*?ST)(?![A-Za-z])|退市|"
+    r"auditor|investigation|subpoena|restatement|resign|buyback|"
+    r"(?-i:\bSEC\b)|comment\s+letter|NT\s+10-[KQ]|late\s+filing|lawsuit|class\s+action|short\s+seller|material\s+weakness|going\s+concern|delist|whistleblower",
     re.IGNORECASE,
 )
 
@@ -269,23 +273,49 @@ def _clip_line(line: str, limit: int = 320) -> str:
     return s[:limit] + " ...[truncated]"
 
 
+def _filing_year_desc_key(path: Path) -> tuple[int, str]:
+    yrs = re.findall(r"(20\d{2})", path.name)
+    yr_val = int(yrs[-1]) if yrs else 0
+    return (-yr_val, path.name.lower())
+
+
+def _is_interim_filing(path: Path) -> bool:
+    name = path.name.lower()
+    return any(tok in name for tok in ("_10q", "_q1", "_q2", "_q3", "_hb", "_ir", "季报", "中报", "半年报"))
+
+
+def _is_annual_filing(path: Path) -> bool:
+    name = path.name.lower()
+    return any(tok in name for tok in ("_10k", "_20f", "_an", "_ar", "年报"))
+
+
 def build_note_index(
     filing_paths: Sequence[Path],
     market: str,
     max_entries: int = 80,
 ) -> list[dict[str, Any]]:
-    """Build compact TOC / Note index map from filing TXT files for bounded 1-round escalation."""
+    """Build compact TOC / Note index map prioritizing latest filings with per-file quotas."""
     mkt = (market or "cn").lower()
     pat = _NOTE_HEADING_PATTERNS.get(mkt, _NOTE_HEADING_PATTERNS["cn"])
+    txt_files = [p for p in filing_paths if p.suffix.lower() == ".txt" and p.is_file()]
+    interim_files = sorted([p for p in txt_files if _is_interim_filing(p)], key=_filing_year_desc_key)
+    annual_files = sorted([p for p in txt_files if _is_annual_filing(p) and p not in interim_files], key=_filing_year_desc_key)
+    other_files = sorted([p for p in txt_files if p not in interim_files and p not in annual_files], key=_filing_year_desc_key)
+
+    ordered_files: list[Path] = []
+    for p in interim_files[:1] + annual_files[:4] + interim_files[1:] + annual_files[4:] + other_files:
+        if p not in ordered_files:
+            ordered_files.append(p)
+
+    per_file_cap = max(12, max_entries // max(1, min(len(ordered_files), 4)))
     items: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for p in filing_paths:
-        if p.suffix.lower() != ".txt" or not p.is_file():
-            continue
+    for p in ordered_files:
         try:
             lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
         except OSError:
             continue
+        file_hits = 0
         for lineno, raw in enumerate(lines, 1):
             s = raw.strip()
             if not s or len(s) > 140 or len(s) < 4:
@@ -298,8 +328,11 @@ def build_note_index(
                     continue
                 seen.add(key)
                 items.append({"file": p.name, "line": lineno, "heading": clean_s[:100]})
+                file_hits += 1
                 if len(items) >= max_entries:
                     return items
+                if file_hits >= per_file_cap:
+                    break
     return items
 
 
@@ -346,25 +379,10 @@ def extract_announcements(
             if "_notice_" in p.name.lower() or "公告" in p.name:
                 _add_notice(p.stem, "", "materials_file")
 
-    # Prioritize L0-flagged titles first, preserving order within buckets
-    out.sort(key=lambda x: (0 if x["l0_flagged"] else 1, x["date"] or "0000"), reverse=False)
+    # Prioritize L0-flagged titles first, and newest dates first within each bucket
+    out.sort(key=lambda x: (x["date"] or "", x["title"]), reverse=True)
+    out.sort(key=lambda x: 0 if x["l0_flagged"] else 1)
     return out[:max_items]
-
-
-def _filing_year_desc_key(path: Path) -> tuple[int, str]:
-    yrs = re.findall(r"(20\d{2})", path.name)
-    yr_val = int(yrs[-1]) if yrs else 0
-    return (-yr_val, path.name.lower())
-
-
-def _is_interim_filing(path: Path) -> bool:
-    name = path.name.lower()
-    return any(tok in name for tok in ("_10q", "_q1", "_q2", "_q3", "_hb", "_ir", "季报", "中报", "半年报"))
-
-
-def _is_annual_filing(path: Path) -> bool:
-    name = path.name.lower()
-    return any(tok in name for tok in ("_10k", "_20f", "_an", "_ar", "年报"))
 
 
 def extract_evidence_windows(
@@ -1165,26 +1183,96 @@ def render_dossier_markdown(
 
     rem_chars = max(0, max_chars - len(header_text) - 80)
     rem_bytes = max(0, max_bytes - _utf8_len(header_text) - 80)
+    ev_budget_chars = max(0, rem_chars - 120)
+    ev_budget_bytes = max(0, rem_bytes - 180)
+    soft_cap = min(1800, max(500, rem_bytes // 5)) if rem_bytes > 0 else 500
+
+    registry = list(dossier.get("evidence_registry") or [])
+    escalated_evs = [ev for ev in registry if str(ev.get("category") or "") == "escalated"]
+    other_evs = [ev for ev in registry if str(ev.get("category") or "") != "escalated"]
+    cat_priority = (
+        "transcript_remarks",
+        "transcript_qa",
+        "audit_governance",
+        "segments",
+        "commitments",
+        "income_opex",
+        "cashflow_capital",
+        "ma_divestiture",
+        "capital_allocation",
+        "strategy_candor",
+        "rpo_backlog",
+        "transcript_quant",
+    )
+    by_cat: dict[str, list[dict[str, Any]]] = {}
+    extra_cats: list[str] = []
+    for ev in other_evs:
+        cat = str(ev.get("category") or "other")
+        if cat not in by_cat:
+            by_cat[cat] = []
+            if cat not in cat_priority:
+                extra_cats.append(cat)
+        by_cat[cat].append(ev)
+
+    balanced_evs: list[dict[str, Any]] = list(escalated_evs)
+    queues = [list(by_cat[c]) for c in (*cat_priority, *extra_cats) if c in by_cat]
+    while queues:
+        next_queues: list[list[dict[str, Any]]] = []
+        for q in queues:
+            balanced_evs.append(q.pop(0))
+            if q:
+                next_queues.append(q)
+        queues = next_queues
+
     ev_parts: list[str] = []
+    omitted_refs: list[int] = []
     used_chars = 0
     used_bytes = 0
-    for ev in dossier.get("evidence_registry") or []:
+    clip_note = "\n...[完整段落见 dossier.json 或本环任务书]"
+    for ev in balanced_evs:
         ev_hdr = f"\n### [{ev['ref_num']}] ({ev['level']}) {ev['section']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}\n"
-        block = f"{ev_hdr}```text\n{ev['excerpt']}\n```"
+        excerpt_raw = str(ev.get("excerpt") or "")
+        if _utf8_len(excerpt_raw) > soft_cap:
+            clipped = _truncate_utf8_lines(excerpt_raw, max(120, soft_cap - _utf8_len(clip_note)))
+            excerpt_render = (clipped + clip_note) if clipped else excerpt_raw
+        else:
+            excerpt_render = excerpt_raw
+        block = f"{ev_hdr}```text\n{excerpt_render}\n```"
         b_len = _utf8_len(block)
         c_len = len(block)
-        if used_bytes + b_len > rem_bytes or used_chars + c_len > rem_chars:
-            if not ev_parts and rem_bytes > _utf8_len(ev_hdr) + 120:
-                avail_b = rem_bytes - _utf8_len(ev_hdr) - 32
-                clipped_ex = _truncate_utf8_lines(str(ev.get("excerpt") or ""), avail_b)
+        if used_bytes + b_len > ev_budget_bytes or used_chars + c_len > ev_budget_chars:
+            if not ev_parts and ev_budget_bytes > _utf8_len(ev_hdr) + 120:
+                avail_b = ev_budget_bytes - _utf8_len(ev_hdr) - 32
+                clipped_ex = _truncate_utf8_lines(excerpt_render, avail_b)
                 if clipped_ex:
-                    ev_parts.append(f"{ev_hdr}```text\n{clipped_ex}\n```")
-            break
+                    blk1 = f"{ev_hdr}```text\n{clipped_ex}\n```"
+                    ev_parts.append(blk1)
+                    used_bytes += _utf8_len(blk1)
+                    used_chars += len(blk1)
+                    continue
+            try:
+                rn = int(ev.get("ref_num") or 0)
+            except (TypeError, ValueError):
+                rn = 0
+            if rn > 0:
+                omitted_refs.append(rn)
+            continue
         ev_parts.append(block)
         used_bytes += b_len
         used_chars += c_len
 
-    out = header_text + ("\n" + "\n".join(ev_parts) if ev_parts else "")
+    notice_line = ""
+    if omitted_refs:
+        omitted_sorted = sorted(omitted_refs)
+        preview = ", ".join(f"[{r}]" for r in omitted_sorted[:12])
+        if len(omitted_sorted) > 12:
+            preview += " 等"
+        notice_line = (
+            f"\n\n> 注：受 24 KB 上限限制，另有 {len(omitted_sorted)} 条摘录"
+            f"（编号 {preview}）未在共享包展开；请优先使用本环任务书内嵌摘录或 need_evidence 定向补抽。"
+        )
+
+    out = header_text + ("\n" + "\n".join(ev_parts) if ev_parts else "") + notice_line
     if _utf8_len(out) > max_bytes:
         out = _truncate_utf8_lines(out, max_bytes)
     if len(out) > max_chars:

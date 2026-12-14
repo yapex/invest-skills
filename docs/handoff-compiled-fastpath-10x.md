@@ -2,7 +2,7 @@
 
 > **交付对象**：`gemini-dock` 编排器团队  
 > **交付日期**：2026-12-14  
-> **对应技能版本**：`data-pipeline v0.3.1` · `invest-shared v1.4.2` · `3r-framework v3.1.2` · `risk-scan v2.1.1` · `earnings-teardown v4.1.1`  
+> **对应技能版本**：`data-pipeline v0.3.1` · `invest-shared v1.4.3` · `3r-framework v3.1.2` · `risk-scan v2.1.2` · `earnings-teardown v4.1.2`  
 > **基线范围**：围绕 `RFC-invest-skills-zero-loop-10x.md` 落地 `A2-Safe` 架构（Wave 1 `[3r // risk-scan]` → Wave 2 `teardown`），**全部原有门禁断言（含 `lint_report.py --mode local`、`Q1–Q3`、`W1`/`W2` 中文 STE 100% 扫描）零修改、零放宽**。
 
 ---
@@ -151,8 +151,8 @@ LLM 只需基于各 `brief_<ring>.md` 按锚点输出增量研判（若需补抽
 |---|---|---|
 | **通用补证** | `need_evidence`（JSON 数组，可选） | `[{"file": "...", "query_or_section": "...", "reason": "..."}]`；存在且非空时水合器直接返回 `need_evidence` |
 | **3R (`3r`)** | `meta` (JSON) · `valuation_params` (JSON) · `summary_table_rows` · `business` · `pricing_power` · `moat_and_roic` · `people` · `price_narrative` · `falsify_rows` | ① `meta`: `tier_label`, `headline`, `pricing_grade`<br>② `valuation_params`: `owner_earnings_base` (>0 必传或由净利回落), `g1` (3 档小数列表), `g2`, `risk_tier` (`utility`/`core`/`volatile`), `rf`, `certainty` (`high`/`normal`), `payout`, 可选 `g3`/`g3_blindspot`/`base_reason`, **港股等跨币种必传 `fx`** (`1 quote_ccy = fx * report_ccy`)<br>③ `brief_3r.md` 已完整保留 1–6 大计算器结论、**《商界局外人》十年资本配置五方向总账**及跨年定性原文；`people` 需覆盖五方向长周期评价 + 3–5 年战略漂移五问核销（🟢/🟡/🔴）+ 坦诚认错核查（缺更早股东信/DEF 14A 时显式声明本地窗口边界）<br>④ `price_narrative` 支持占位符：`{{dcf.buy_zone}}`, `{{dcf.pess_ps}}`, `{{dcf.neutral_ps}}`, `{{dcf.opt_ps}}`, `{{dcf.implied_g_10y}}`, `{{dcf.sell_extreme}}`, `{{dcf.irr_3y}}`, `{{dcf.buy_zone_quote}}` |
-| **排雷 (`risk-scan`)** | `meta` (JSON) · `conclusion_bullets` · `unexcluded_doubt` · `l0_section` · `signals_lead` · `signals_bullets` · `signals_tail` · `penetration_lead` · `penetration_bullets` · `penetration_tail` · `premises_lead` · `premises_bullets` · `falsify_rows` · `evidence_rows` | `meta`: `risk_tier` (`🟢 低风险`/`🟡 中风险`/`🟠 中高风险`/`🔴 高风险`/`⛔ 直接排除`), `headline`, `enterprise_type`；正文引文仅用 `[1]`/`[2]`，详细出处集中 `evidence_rows` |
-| **拆解 (`teardown`)** | `meta` (JSON) · `core_overview` · `issues_list` · `open_question` · `issues_detail` · `baseline_and_valuation` · `falsify_rows` · `silence_rows` · `prior_tracking` | ① `meta`: `accounting_standard`, `report_period_label`, `dynamic_lens`, `verdict_summary`<br>② 全文遵守 **中文 STE 100%**（单句 `≤60` 字且长句占比 `≤5%`、禁 `≥3` 连逗号/分号链、0「被」字、0 弱动词、0 黑话比喻夸张词）与 `Q1–Q3` 实质门 |
+| **排雷 (`risk-scan`)** | `meta` (JSON) · `conclusion_bullets` · `unexcluded_doubt` · `l0_section` · `signals_lead` · `signals_bullets` · `signals_tail` · `penetration_lead` · `penetration_bullets` · `penetration_tail` · `premises_lead` · `premises_bullets` · `falsify_rows` · `evidence_rows` | `meta`: `risk_tier` (`🟢 低风险`/`🟡 中风险`/`🟠 中高风险`/`🔴 高风险`/`⛔ 直接排除`), `headline`, `enterprise_type`；`brief_risk-scan.md` 完整保留 `[1/8]`–`[8/8]` 摘要、公告统计/L0 风险项、审计承诺原文与附注地图，正文引文仅用 `[1]`/`[2]`，详细出处集中 `evidence_rows`；水合后 `## 数据口径` 自动回填计算器 `gaps`/`zero_defaults`/`warnings` |
+| **拆解 (`teardown`)** | `meta` (JSON) · `core_overview` · `issues_list` · `open_question` · `issues_detail` · `baseline_and_valuation` · `falsify_rows` · `silence_rows` · `prior_tracking` | ① `meta`: `accounting_standard`, `report_period_label`, `dynamic_lens`, `verdict_summary`<br>② `brief_teardown.md` 完整内嵌三层滚动全科表、近五季资产负债表、`calc_verify.py` 质量穿透（比率桥/归属切割/转固监测）、同业对比、结构化 Wave-1 摘要及优先直嵌 L1.5 电话会与分部 L1 原文；水合 `### 3.2` 表 B/C 自动补齐营业费用率、核心利润获现率、DSO/DIO 与存货/固定资产<br>③ 全文遵守 **中文 STE 100%**（单句 `≤60` 字且长句占比 `≤5%`、禁 `≥3` 连逗号/分号链、0「被」字、0 弱动词、0 黑话比喻夸张词）与 `Q1–Q3` 实质门 |
 
 ---
 
@@ -208,12 +208,12 @@ LLM 只需基于各 `brief_<ring>.md` 按锚点输出增量研判（若需补抽
 - **Python 3.10 纯标准库独立运行**：全部 10 个新/改业务内核与分环脚本通过 `uv run --isolated --no-project --python 3.10 python -I -B <script> --help`（`ALL_10_HELP_OK`）。
 - **文档路径巡检**：`check_paths.py --all-docs` 四技能全部 `MISS=0`（`3r-framework` OK=135、`risk-scan` OK=87、`earnings-teardown` OK=108、`data-pipeline` OK=27）。
 - **全仓单测（全部通过，0 failed）**：
-  - `invest-shared`: **244 passed**
-  - `earnings-teardown`: **307 passed**
-  - `risk-scan`: **168 passed**
+  - `invest-shared`: **245 passed**
+  - `earnings-teardown`: **308 passed**
+  - `risk-scan`: **169 passed**
   - `3r-framework`: **193 passed**
-  - 核心 4 skill Python 3.10 隔离沙箱合计：**912 passed**
-  - `data-pipeline`: **155 passed**（全仓合计 **1067 passed**）
+  - 核心 4 skill Python 3.10 隔离沙箱合计：**915 passed**
+  - `data-pipeline`: **155 passed**（全仓合计 **1070 passed**）
 - **原门禁零篡改审计**：`git diff` 核验所有既有 `report_assertions.py`、`lint_report.py`、`report_lint.py` 零改动。
 - **三市场合成样本与紧字节护栏**：`compile_dossier.py` 全量编译三环实测壁钟时间 **~0.56–0.58s**，`dossier.md` 在极端重度中文附注下仍严格封顶 **UTF-8 `≤ 24,576 B`（`≤ 24 KB`）**。
 
