@@ -1,0 +1,591 @@
+"""Red-first tests for invest-shared compiled fast-path core (dossier_core, hydrate_core, compile_dossier, hydrate_report)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SHARED_DIR = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = SHARED_DIR / "scripts"
+SAMPLE_BUNDLE = SHARED_DIR.parent / "earnings-teardown" / "examples" / "sample-bundle.json"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+
+def test_help_isolated_mode_exits_zero() -> None:
+    for name in ("dossier_core.py", "hydrate_core.py", "compile_dossier.py", "hydrate_report.py"):
+        script = SCRIPTS_DIR / name
+        assert script.is_file(), f"missing {script}"
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(script), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"{name} -I -B --help failed: {proc.stderr}"
+
+
+def test_dossier_core_clean_transcript_line_map_and_bounded_escalation(tmp_path: Path) -> None:
+    import dossier_core
+
+    # 1) Transcript cleaning preserves exact original 1-based line numbers
+    raw_lines = [
+        "# usGOOGL 2026Q3 transcript",
+        "来源: Yahoo Finance",
+        "URL: https://finance.yahoo.com/quote/GOOGL/q3-2026",
+        "拉取日: 2026-12-13",
+        "层级: L3",
+        "",
+        "Oops, something went wrong",
+        "Trending Tickers",
+        "* [Home](https://finance.yahoo.com/)",
+        "* [News](https://finance.yahoo.com/news)",
+        "* [Finance](https://finance.yahoo.com/finance)",
+        "* [Sports](https://finance.yahoo.com/sports)",
+        "Prepared Remarks",  # line 13
+        "Sundar Pichai: Cloud revenue accelerated and backlog reached $560.8B.",  # line 14
+        "Questions and Answers",  # line 15
+        "Anat Ashkenazi: CapEx guidance remains disciplined for Q4.",  # line 16
+        "Related Quotes",  # line 17
+        "Terms and Privacy Policy",  # line 18
+    ]
+    kept, stripped_cnt = dossier_core.clean_transcript_with_line_map("\n".join(raw_lines))
+    assert stripped_cnt >= 4
+    kept_map = dict(kept)
+    assert kept_map[13] == "Prepared Remarks"
+    assert kept_map[14].startswith("Sundar Pichai:")
+    assert 7 not in kept_map
+    assert 18 not in kept_map
+
+    # 2) Materials setup + note index + deduplication + bounded escalation
+    mat_dir = tmp_path / "materials"
+    tr_dir = mat_dir / "transcripts"
+    tr_dir.mkdir(parents=True)
+
+    dirty_10k = mat_dir / "GOOGL_谷歌_2025_an.txt"
+    clean_10k = mat_dir / "GOOGL_Alphabet_2025_an.txt"
+    dirty_10k.write_text(("Z" * 12000) + "\nForm 10-K\n", encoding="utf-8")
+    clean_10k.write_text(
+        "\n".join([
+            "Form 10-K Annual Report",
+            "Item 1A. Risk Factors",
+            "Note 1. Summary of Significant Accounting Policies",
+            "Consolidated Statements of Income",
+            "Revenues $350,000 million",
+            "Note 8. Commitments and Contingencies",
+            "Unconditional purchase obligations totaled $107.68 billion.",
+            "Note 15. Segment Reporting",
+            "Google Cloud operating income reached $6.1 billion.",
+            "Report of Independent Registered Public Accounting Firm",
+            "Unqualified opinion by Ernst & Young LLP.",
+            "Note 17. Unrelated Dealer Rebate Schedule",
+            "Special dealer rebate accrual policy adjusted by 2.4 billion.",
+        ]),
+        encoding="utf-8",
+    )
+    (tr_dir / "2026Q3_transcript.md").write_text("\n".join(raw_lines), encoding="utf-8")
+
+    deduped = dossier_core.deduplicate_filings([dirty_10k, clean_10k])
+    assert deduped == [clean_10k]
+
+    note_idx = dossier_core.build_note_index(deduped, market="us")
+    assert any("Commitments and Contingencies" in item["heading"] for item in note_idx)
+    assert any("Segment Reporting" in item["heading"] for item in note_idx)
+
+    manifest = {
+        "events": {
+            "notices": [
+                {"title": "2026Q3 Earnings Release & Buyback Update", "date": "2026-10-29"},
+                {"title": "Notice of CFO Retention Agreement", "date": "2026-09-15"},
+            ],
+            "risks": [],
+        }
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    # Build a synthetic US bundle from sample-bundle base
+    raw_us = SAMPLE_BUNDLE.read_text(encoding="utf-8").replace("CNY_", "USD_")
+    b = copy.deepcopy(json.loads(raw_us))
+    b["meta"]["market"] = "us"
+    b["meta"]["currency"] = "USD"
+    b["meta"]["quote_currency"] = "USD"
+    b["meta"]["fiscal_year_end"] = "12-31"
+    b["meta"]["data_through"] = "FY2026Q3"
+    # Inject a huge CapEx jump & negative FCF for anomaly trigger check
+    b["fields"]["capital_expenditure"]["values"]["FY2026Q3"]["value"] = 800.0
+    b["fields"]["operating_cash_flow"]["values"]["FY2026Q3"]["value"] = 500.0
+    bundle_path = tmp_path / "bundle.json"
+    bundle_path.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    peer_bundle = copy.deepcopy(b)
+    peer_bundle["meta"]["company"] = "Peer Corp"
+    peer_bundle["meta"]["code"] = "PEER"
+    peer_path = tmp_path / "peer_bundle.json"
+    peer_path.write_text(json.dumps(peer_bundle, ensure_ascii=False), encoding="utf-8")
+
+    dossier = dossier_core.build_shared_dossier(
+        bundle_path,
+        manifest_path=manifest_path,
+        materials_dir=mat_dir,
+        period="FY2026Q3",
+        peer_paths=[peer_path],
+        focus="AI CapEx ROI",
+    )
+    assert dossier["note_index"]
+    assert dossier["announcements"]
+    assert dossier["evidence_registry"]
+    assert any(tr["code"] == "fcf_negative" for tr in dossier["anomaly_triggers"])
+    assert len(dossier["peer_summaries"]) == 1
+    assert dossier["peer_summaries"][0]["company"] == "Peer Corp"
+
+    md = dossier_core.render_dossier_markdown(dossier)
+    assert len(md.encode("utf-8")) <= 26000
+    assert "Note 8. Commitments and Contingencies" in md
+
+    # Bounded escalation for unknown Note 17
+    extra = dossier_core.resolve_evidence_requests(
+        [{"file": "GOOGL_Alphabet_2025_an.txt", "query_or_section": "Dealer Rebate", "reason": "check rebate policy"}],
+        materials_dir=mat_dir,
+        existing_registry=dossier["evidence_registry"],
+    )
+    assert len(extra) == 1
+    assert "2.4 billion" in extra[0]["excerpt"]
+    assert extra[0]["id"].startswith("E")
+
+
+def test_hydrate_core_protocol_citations_w1_grounding_and_conflicts(tmp_path: Path) -> None:
+    import hydrate_core
+    import report_lint
+
+    judgment_md = """<!-- BLOCK: meta -->
+```json
+{"verdict": "合格", "tier": "core"}
+```
+
+<!-- BLOCK: summary -->
+公司 FY2026Q3 营收为 1,275.77 亿元，TTM 口径增长 14.5%，FCF 为 -90.65 亿元，CapEx 为 513.55 亿元 [1]。
+参考原件 GOOGL_Alphabet_2025_an.txt L120 与 [call 2026Q3 Anat] 表述，单季毛利率达到 58.2%。
+本期花费 ¥ 5 亿元用于营销。
+"""
+    parsed = hydrate_core.parse_judgment(judgment_md)
+    assert parsed["meta"] == {"verdict": "合格", "tier": "core"}
+    assert "1,275.77" in parsed["summary"]
+
+    # Placeholders
+    rendered, unresolved = hydrate_core.render_placeholders(
+        "区间 {{dcf.buy_zone}}，目标 {{dcf.missing_key}}",
+        {"dcf": {"buy_zone": "120-150 USD"}},
+    )
+    assert rendered == "区间 120-150 USD，目标 {{dcf.missing_key}}"
+    assert unresolved == ["dcf.missing_key"]
+
+    # Citation compilation & body purification
+    registry = [
+        {
+            "id": "E1",
+            "ref_num": 1,
+            "level": "L1",
+            "file": "GOOGL_Alphabet_2025_an.txt",
+            "line_start": 100,
+            "line_end": 130,
+            "section": "Consolidated Statements",
+            "summary": "Q3 Revenue and CapEx",
+        }
+    ]
+    purified, cited, notes = hydrate_core.compile_citations(parsed["summary"], registry)
+    assert "GOOGL_Alphabet_2025_an.txt" not in purified
+    assert "L120" not in purified
+    assert "[call 2026Q3 Anat]" not in purified
+    assert len(cited) == 1
+    assert len(notes) >= 2
+
+    # W1 auto annotation yields 0 remaining unexplained abbreviations
+    annotated, added = hydrate_core.auto_annotate_w1(purified)
+    assert added
+    remaining = report_lint.scan_unexplained_abbreviations(annotated, is_html=False)
+    assert remaining == [], f"remaining W1: {remaining}"
+
+    # Bare currency symbol normalized
+    norm_md, ccy_warns = hydrate_core.normalize_currency_and_format(annotated, "USD", append_done=True)
+    assert "¥" not in norm_md
+    assert "USD" in norm_md
+    assert norm_md.rstrip().endswith("DONE")
+    assert ccy_warns
+
+    # Numeric grounding audit catches fabricated revenue/margin while passing accurate claims
+    gt = {"revenue": 1275.77, "fcf": -90.65, "capex": 513.55, "gross_margin": 58.2}
+    ok_audit = hydrate_core.audit_numeric_grounding(parsed["summary"], gt)
+    assert ok_audit["ok"] is True
+    bad_audit = hydrate_core.audit_numeric_grounding("本期营收为 2,500.00 亿元，毛利率为 85.0%。", gt)
+    assert bad_audit["ok"] is False
+    assert len(bad_audit["mismatches"]) == 2
+
+    # Cross-ring conflict check flags ⛔ exclusion vs 合格
+    conflict = hydrate_core.check_cross_ring_conflicts(
+        "**摘要定级**：**优秀**——护城河稳固。",
+        "## 结论\n**综合判定：⛔ 直接排除 — 审计出具无法表示意见。**",
+    )
+    assert conflict["has_conflict"] is True
+    assert conflict["conflicts"]
+
+    # URL protection in auto_annotate_w1
+    url_line = "见 [报告](https://example.com/FCF/details) 的 FCF 指标与 `TTM`。"
+    ann_url, _ = hydrate_core.auto_annotate_w1(url_line)
+    assert "https://example.com/FCF/details" in ann_url
+    assert "FCF（自由现金流）" in ann_url
+
+    # compute_cache_key differentiates extra_sig
+    import dossier_core
+    k1 = dossier_core.compute_cache_key(SAMPLE_BUNDLE, "FY2026Q3", None, ["3r"], extra_sig="focus=a")
+    k2 = dossier_core.compute_cache_key(SAMPLE_BUNDLE, "FY2026Q3", None, ["3r"], extra_sig="focus=b")
+    assert k1 != k2
+
+
+def test_compile_all_does_not_cache_failed_compilation(tmp_path: Path) -> None:
+    import compile_dossier
+
+    bad_bundle = tmp_path / "bad_bundle.json"
+    bad_bundle.write_text(
+        json.dumps({"schema_version": "1.0", "meta": {"company": "Broken", "code": "000001", "market": "cn"}, "fields": {}, "issues": []}),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "compiled_fail"
+    res = compile_dossier.compile_all(bundle_path=bad_bundle, out_dir=out_dir, rings=["3r"])
+    assert res["ok"] is False
+    assert not (out_dir / ".compile_cache.json").exists()
+
+
+def test_audit_numeric_grounding_multi_horizon_and_segment_filter() -> None:
+    import hydrate_core
+
+    gt_pool = {
+        "revenue": [2073.36, 8029.5, 1850.0],
+        "capex": [514.0, 914.47],
+        "ocf": [840.59, 912.3],
+        "gross_margin": [55.4, 59.7],
+        "operating_margin": [31.81, 30.5],
+        "core_margin": [31.0, 29.8],
+    }
+    valid_prose = "\n".join([
+        "2022 年毛利率 55.4%，2025 年毛利率提升至 59.7%。",
+        "2026Q3 单季资本开支 514 亿元，TTM 营收 8,029.5 亿元。",
+        "2026Q3 集团营业利润率 31.81%，核心利润率 31.0%。",
+        "谷歌云营业利润率 36.2%，茅台酒分部营收 1,459 亿元。",
+        "前三季表观 OCF 840.59 亿元，还原后主业 OCF 912.3 亿元。",
+        "股东回报相对营收 3.3% 且同期回购注销逾 270.1 亿元。",
+    ])
+    ok_res = hydrate_core.audit_numeric_grounding(valid_prose, gt_pool)
+    assert ok_res["ok"] is True, f"unexpected false positives: {ok_res['mismatches']}"
+    assert ok_res["checked"] >= 5
+
+    fabricated_prose = "本期营收为 9,999 亿元，营业利润率为 79.5%，核心利润率 75.0%。"
+    bad_res = hydrate_core.audit_numeric_grounding(fabricated_prose, gt_pool)
+    assert bad_res["ok"] is False
+    assert {m["metric"] for m in bad_res["mismatches"]} == {"revenue", "operating_margin", "core_margin"}
+
+
+def test_parse_judgment_strips_trailing_done_preserving_need_evidence_and_tables() -> None:
+    import hydrate_core
+
+    esc_raw = (
+        '<!-- BLOCK: need_evidence -->\n'
+        '[{"file": "2025_an.txt", "query_or_section": "Note 8", "reason": "check lease"}]\n'
+        'DONE\n'
+    )
+    parsed_esc = hydrate_core.parse_judgment(esc_raw)
+    assert isinstance(parsed_esc["need_evidence"], list)
+    assert parsed_esc["need_evidence"][0]["query_or_section"] == "Note 8"
+
+    fenced_esc = (
+        '<!-- BLOCK: need_evidence -->\n```json\n'
+        '[{"file": "2026_q3.txt", "query_or_section": "Segment"}]\n```\n\n**DONE**\n'
+    )
+    assert isinstance(hydrate_core.parse_judgment(fenced_esc)["need_evidence"], list)
+
+    tbl_raw = (
+        "<!-- BLOCK: meta -->\n```json\n{\"headline\": \"ok\"}\n```\n"
+        "<!-- BLOCK: falsify_rows -->\n| H1 | 毛利率 | <30% | FY2027 | 卖出 |\n`DONE`\n"
+    )
+    parsed_tbl = hydrate_core.parse_judgment(tbl_raw)
+    assert "DONE" not in parsed_tbl["falsify_rows"]
+    assert parsed_tbl["falsify_rows"].endswith("卖出 |")
+
+
+def test_wave2_recompile_preserves_wave1_escalated_evidence(tmp_path: Path) -> None:
+    import bundle_io
+    import compile_dossier
+
+    rs = bundle_io.load_bundle(SHARED_DIR.parent / "risk-scan" / "examples" / "sample-bundle.json")
+    et = bundle_io.load_bundle(SAMPLE_BUNDLE)
+    r3 = bundle_io.load_bundle(SHARED_DIR.parent / "3r-framework" / "examples" / "sample-bundle.json")
+    b = bundle_io.merge_bundles(bundle_io.merge_bundles(rs, et), r3)
+    code = (b.get("meta") or {}).get("code") or "sample"
+    bpath = tmp_path / "bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    mat_dir = tmp_path / "materials"
+    mat_dir.mkdir()
+    (mat_dir / f"{code}_2025_an.txt").write_text(
+        "Audit Report\nNote 1. Revenue\nNote 19. Special Reserve Detail\nSpecial reserve balance is 1.25 billion.\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "compiled"
+    r1 = compile_dossier.compile_all(
+        bundle_path=bpath, materials_dir=mat_dir, period="FY2026Q3", out_dir=out_dir, rings=["3r"]
+    )
+    assert r1["ok"] is True
+
+    req_file = tmp_path / "need.json"
+    req_file.write_text(
+        json.dumps([{"file": f"{code}_2025_an.txt", "query_or_section": "Special Reserve", "reason": "wave1 check"}]),
+        encoding="utf-8",
+    )
+    esc = compile_dossier.resolve_evidence_command(out_dir, req_file, mat_dir)
+    assert esc["added_count"] == 1
+
+    w1_note = tmp_path / "w1_3r.md"
+    w1_note.write_text("# 3R\n核心结论。\n", encoding="utf-8")
+    r2 = compile_dossier.compile_all(
+        bundle_path=bpath,
+        materials_dir=mat_dir,
+        period="FY2026Q3",
+        out_dir=out_dir,
+        rings=["teardown"],
+        wave1_inputs=[w1_note],
+    )
+    assert r2["ok"] is True
+    dossier_after = json.loads((out_dir / "dossier.json").read_text(encoding="utf-8"))
+    assert any(
+        ev.get("category") == "escalated" and "1.25 billion" in ev.get("excerpt", "")
+        for ev in dossier_after["evidence_registry"]
+    )
+    assert "1.25 billion" in (out_dir / "dossier.md").read_text(encoding="utf-8")
+
+
+def test_render_dossier_markdown_enforces_strict_utf8_byte_cap() -> None:
+    import dossier_core
+
+    heavy_cjk = "公司披露多期经营数据与重要会计政策附注明细" * 20
+    dossier = {
+        "meta": {
+            "company": "示例大型集团股份有限公司",
+            "code": "00700",
+            "market": "hk",
+            "currency": "CNY",
+            "quote_currency": "HKD",
+            "period": "FY2026Q3",
+            "as_of": "2026-12-13",
+        },
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript.md", "body_period": "2026Q3", "has_qa": True},
+        "issues": [],
+        "anomaly_triggers": [],
+        "peer_summaries": [],
+        "announcements": [
+            {"date": f"2026-10-{i + 1:02d}", "title": f"重点监管问询与高管变动公告第{i}号：" + ("详细事项" * 12), "l0_flagged": i == 30}
+            for i in range(35)
+        ],
+        "note_index": [
+            {"file": "00700_2025_an.txt", "line": 100 + i * 20, "heading": f"附注 {i}：" + ("长期股权投资与合并范围变动" * 6)}
+            for i in range(40)
+        ],
+        "evidence_registry": [
+            {
+                "id": f"E{i + 1}",
+                "ref_num": i + 1,
+                "level": "L1",
+                "file": "00700_2025_an.txt",
+                "line_start": 10 + i * 50,
+                "line_end": 50 + i * 50,
+                "section": f"Note {i + 1}",
+                "excerpt": heavy_cjk,
+            }
+            for i in range(15)
+        ],
+    }
+    md = dossier_core.render_dossier_markdown(dossier)
+    assert len(md.encode("utf-8")) <= 24_576
+    assert "[L0风险]" in md
+    assert md.count("```") % 2 == 0
+
+
+def test_extract_evidence_prioritizes_multiyear_annual_qualitative_and_transcript_capital(tmp_path: Path) -> None:
+    import dossier_core
+
+    filings: list[Path] = []
+    for name in ("SPGI_2025_q1.txt", "SPGI_2025_q2.txt", "SPGI_2025_q3.txt", "SPGI_2026_q1.txt"):
+        p = tmp_path / name
+        p.write_text(f"Consolidated Statements of Income for {name}\nSales and marketing 100\n", encoding="utf-8")
+        filings.append(p)
+
+    pad = "\n".join(f"Supplemental filler disclosure paragraph {i}." for i in range(16))
+    annual_texts = {
+        "SPGI_2025_10k.txt": (
+            f"Consolidated Statements of Income 2025\nRevenues 15,000\n{pad}\n"
+            f"Note 4. Acquisitions and Divestitures\nCompleted Mobility spin-off evaluation and goodwill impairment test.\n{pad}\n"
+            f"Capital Allocation Framework\nCommitted to returning at least 85% of free cash flow via dividends and share repurchase program.\n{pad}\n"
+            "Management Discussion: Strategic Priorities and Headwinds\nManagement acknowledged execution challenges in Engineering Solutions and restated targets.\n"
+        ),
+        "SPGI_2024_10k.txt": (
+            f"Business Combinations and Goodwill\nCompleted integration of IHS Markit merger with cost synergies.\n{pad}\n"
+            "Capital Allocation: Announced accelerated share repurchase authorization and 2.5x leverage target.\n"
+        ),
+        "SPGI_2023_10k.txt": (
+            "Strategic Initiatives and Restructuring Charges\nRecorded $140 million restructuring plan following market headwinds.\n"
+        ),
+        "SPGI_2022_10k.txt": (
+            "Acquisition of IHS Markit\nClosed transformational merger on February 28, 2022 and initiated long-term financial framework.\n"
+        ),
+    }
+    for fname, txt in annual_texts.items():
+        p = tmp_path / fname
+        p.write_text(txt, encoding="utf-8")
+        filings.append(p)
+
+    entries = dossier_core.extract_evidence_windows(filings, "us", budget_chars=20000)
+    files_covered = {e["file"] for e in entries}
+    cats_covered = {e["category"] for e in entries}
+
+    # Newest 10-Q included, while old 10-Qs do NOT crowd out the 4 historical 10-Ks (2022..2025)
+    assert "SPGI_2026_q1.txt" in files_covered
+    assert "SPGI_2025_q1.txt" not in files_covered
+    for k in annual_texts:
+        assert k in files_covered, f"missing historical annual {k} in {files_covered}"
+    assert {"ma_divestiture", "capital_allocation", "strategy_candor"} <= cats_covered
+
+    # Transcript Q&A qualitative capital/candor keywords extracted
+    tr_file = tmp_path / "SPGI_2025_Q4_transcript.md"
+    tr_file.write_text(
+        "# SPGI 2025Q4 transcript\n来源: SEC\nURL: https://example.com\n拉取日: 2026-12-14\n层级: L1.5\n\n"
+        "Prepared Remarks\n" + "\n".join(["Opening overview line."] * 26) + "\n"
+        "Questions and Answers\n" + "\n".join(["General question on segments."] * 30) + "\n"
+        "Analyst: Could you explain your capital allocation priority between M&A, buyback timing, and past restructuring challenges?\n"
+        "CEO: We admitted missteps in our legacy divestiture pacing and now anchor executive ROIC targets directly to free cash flow.\n",
+        encoding="utf-8",
+    )
+    tr_entries, tr_meta = dossier_core.extract_transcript_excerpts([tr_file], "FY2025", budget_chars=7500)
+    assert tr_meta["has_qa"] is True
+    assert any("buyback timing" in e["excerpt"] or "admitted missteps" in e["excerpt"] for e in tr_entries)
+
+
+def test_dossier_note_index_announcements_and_balanced_md_retention(tmp_path: Path) -> None:
+    import dossier_core
+
+    # 1) Reverse-chronological build_note_index with per-file cap prevents old annuals from exhausting 80 slots
+    filings: list[Path] = []
+    for yr in (2018, 2019, 2020):
+        p = tmp_path / f"COMP_{yr}_an.txt"
+        p.write_text("\n".join(f"Note {i}. Old Accounting Schedule {yr}" for i in range(1, 55)), encoding="utf-8")
+        filings.append(p)
+    p_2025 = tmp_path / "COMP_2025_an.txt"
+    p_2025.write_text("Note 1. Accounting Policies\nNote 14. Goodwill and Audit Committee 2025\n", encoding="utf-8")
+    p_q3 = tmp_path / "COMP_2026_q3.txt"
+    p_q3.write_text("Note 2. Revenue Disaggregation 2026Q3\nNote 9. Commitments and Contingencies 2026Q3\n", encoding="utf-8")
+    filings.extend([p_2025, p_q3])
+
+    # Sort ascending by path (worst-case alphabetical order)
+    note_idx = dossier_core.build_note_index(sorted(filings), market="us", max_entries=80)
+    idx_files = {item["file"] for item in note_idx}
+    assert "COMP_2026_q3.txt" in idx_files
+    assert "COMP_2025_an.txt" in idx_files
+    assert any("Commitments and Contingencies 2026Q3" in item["heading"] for item in note_idx)
+    assert sum(1 for item in note_idx if item["file"] == "COMP_2018_an.txt") <= 20
+
+    # 2) extract_announcements keeps L0 flagged first, newest date first within buckets, & avoids English 'st' false alarms
+    manifest = {
+        "events": {
+            "notices": [
+                {"title": "常规股东大会决议公告", "date": "2024-02-01"},
+                {"title": "Routine First Quarter Cost Statement", "date": "2026-08-01"},
+                {"title": "常规经营月报更新", "date": "2026-11-15"},
+                {"title": "公司收到SEC问询函 comment letter", "date": "2026-10-01"},
+                {"title": "财务总监离任及变更公告", "date": "2026-09-01"},
+                {"title": "公司股票交易被实施*ST退市风险警示", "date": "2025-05-01"},
+            ],
+            "risks": [],
+        }
+    }
+    anns = dossier_core.extract_announcements(manifest, materials_dir=None, max_items=120)
+    by_title = {a["title"]: a for a in anns}
+    assert by_title["公司收到SEC问询函 comment letter"]["l0_flagged"] is True
+    assert by_title["财务总监离任及变更公告"]["l0_flagged"] is True
+    assert by_title["公司股票交易被实施*ST退市风险警示"]["l0_flagged"] is True
+    assert by_title["Routine First Quarter Cost Statement"]["l0_flagged"] is False
+    # All L0 precede routine; newest routine (2026-11-15) precedes older routine (2024-02-01)
+    first_routine_idx = next(i for i, a in enumerate(anns) if not a["l0_flagged"])
+    assert all(a["l0_flagged"] for a in anns[:first_routine_idx])
+    routine_dates = [a["date"] for a in anns[first_routine_idx:]]
+    assert routine_dates == sorted(routine_dates, reverse=True)
+
+    # 3) render_dossier_markdown keeps category-balanced evidence (audit + transcript) within <= 24,576 UTF-8 bytes
+    heavy_body = "\n".join(f"L{k}: Detail disclosure paragraph line with financial numbers {k * 17}." for k in range(1, 35))
+    registry = [
+        {
+            "id": f"E{i}",
+            "ref_num": i,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": i * 40,
+            "line_end": i * 40 + 34,
+            "section": f"Income Item {i}",
+            "category": "income_opex",
+            "excerpt": heavy_body,
+        }
+        for i in range(1, 13)
+    ] + [
+        {
+            "id": "E13",
+            "ref_num": 13,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": 600,
+            "line_end": 620,
+            "section": "Report of Independent Auditor",
+            "category": "audit_governance",
+            "excerpt": "L600: Unqualified audit opinion issued by Deloitte.",
+        },
+        {
+            "id": "E14",
+            "ref_num": 14,
+            "level": "L1",
+            "file": "COMP_2025_an.txt",
+            "line_start": 700,
+            "line_end": 720,
+            "section": "Commitments",
+            "category": "commitments",
+            "excerpt": "L700: Total unconditional purchase obligations $45 billion.",
+        },
+        {
+            "id": "E15",
+            "ref_num": 15,
+            "level": "L1.5",
+            "file": "2026Q3_transcript.md",
+            "line_start": 20,
+            "line_end": 45,
+            "section": "Prepared Remarks",
+            "category": "transcript_remarks",
+            "excerpt": "L20: CEO prepared remarks highlight cloud demand acceleration.",
+        },
+    ]
+    dossier = {
+        "meta": {"company": "Test Co", "code": "TEST", "market": "us", "currency": "USD", "quote_currency": "USD", "period": "FY2026Q3", "as_of": "2026-12-14"},
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript.md", "body_period": "FY2026Q3", "has_qa": True},
+        "issues": [],
+        "anomaly_triggers": [],
+        "peer_summaries": [],
+        "announcements": anns,
+        "note_index": note_idx[:20],
+        "evidence_registry": registry,
+    }
+    md = dossier_core.render_dossier_markdown(dossier)
+    assert len(md.encode("utf-8")) <= 24_576
+    assert md.count("```") % 2 == 0
+    assert "CEO prepared remarks highlight cloud demand acceleration" in md
+    assert "Unqualified audit opinion issued by Deloitte" in md
+    assert "受 24 KB 上限限制" in md
+

@@ -32,6 +32,7 @@ def build_manifest(
     transcript_index: Optional[list[dict[str, Any]]] = None,
     reconciliation_warnings: Optional[list[dict[str, Any]]] = None,
     built_date: Optional[str] = None,
+    xbrl_supplemental: Optional[dict[str, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Assemble companion manifest.json with events, ir_materials, fx, invest_db inventory, and validation."""
     canon = canonical_symbol(symbol)
@@ -93,7 +94,7 @@ def build_manifest(
     else:
         resolved_transcript_index = []
 
-    return {
+    out: dict[str, Any] = {
         "schema_version": "1.0",
         "symbol": canon,
         "period": period,
@@ -108,3 +109,6 @@ def build_manifest(
         "reconciliation_warnings": list(reconciliation_warnings or []),
         "validation": validation or {},
     }
+    if xbrl_supplemental:
+        out["xbrl_supplemental"] = xbrl_supplemental
+    return out

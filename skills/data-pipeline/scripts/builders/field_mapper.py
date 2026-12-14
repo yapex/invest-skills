@@ -506,12 +506,15 @@ def _canonical_period_end(pkey: str, fiscal_year_end: str) -> Optional[str]:
 
 def infer_fiscal_year_end(rows: list[dict[str, Any]]) -> Optional[str]:
     """Infer MM-DD fiscal_year_end from annual rows when not explicitly provided."""
-    for row in rows:
-        fp = str(row.get("fp") or row.get("ReportType") or "").strip().upper()
-        if fp in ("FY", "ANNUAL", "Q4"):
-            d = _parse_iso_date(row.get("_date") or row.get("date"))
-            if d is not None:
-                return f"{d.month:02d}-{d.day:02d}"
+    for skip_cover in (True, False):
+        for row in rows:
+            if skip_cover and row.get("fp_trusted"):
+                continue
+            fp = str(row.get("fp") or row.get("ReportType") or "").strip().upper()
+            if fp in ("FY", "ANNUAL", "Q4"):
+                d = _parse_iso_date(row.get("_date") or row.get("date"))
+                if d is not None:
+                    return f"{d.month:02d}-{d.day:02d}"
     return None
 
 
@@ -769,11 +772,24 @@ def map_financials_envelope(
                     continue
 
                 source_obj = _make_cell_source(provider, matched_key, row, period_ends[pkey])
+                cell_note: Optional[str] = None
+                if fname == "sga_expense" and isinstance(row.get("_sga_derived"), dict):
+                    sga_info = row["_sga_derived"]
+                    source_obj["derived"] = sga_info.get(
+                        "formula", "SellingAndMarketingExpense + GeneralAndAdministrativeExpense"
+                    )
+                    sm_mn = round(float(sga_info["sell_and_marketing"]) * row_scale / 1e6, 4)
+                    ga_mn = round(float(sga_info["general_and_admin"]) * row_scale / 1e6, 4)
+                    cell_note = f"S&M={sm_mn}, G&A={ga_mn} ({ccy}_mn)"
+                elif fname == "fixed_assets" and row.get("_fixed_assets_derived"):
+                    source_obj["derived"] = str(row["_fixed_assets_derived"])
                 cell: dict[str, Any] = {
                     "value": scaled,
                     "period_end": period_ends[pkey],
                     "source": source_obj,
                 }
+                if cell_note:
+                    cell["note"] = cell_note
                 if scaled == 0.0:
                     cell["asserted_zero"] = True
                 entry["values"][pkey] = cell

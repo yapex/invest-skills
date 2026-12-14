@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.0.4
+version: 3.1.2
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -78,3 +78,12 @@ description: >
 1. **语序、素净排版与归因纪律**：正文按 **Business > People > Price**（价格占正文 ≤10%，推导细节入附录）；十年序列**最新年在左**；仅 `**判断：**` 加粗、节间不画 `---`；非人民币一律写 `USD/HKD/JPY`；所有英文缩写/内部编号首现必附中文全称与简明释义；竞品对照严防数据易得性偏差（纳全球透明上市龙头与综合体 L1+定性互证）、披露黑箱下禁打包单因归因且严格隔离 L1 实锤与 L3 推论（`references/report-narrative.md`、`../invest-shared/attribution-protocol.md`）。
 2. **信源与图表**：🟢 L1 原文（`line` 行号 / `section` 段落）｜🟡 L2 结构化/电话会｜🔴 L3 禁判财务，正文保持叙事流畅，全部文件名与行号定位集中放文末附录；5 张固定图 `chart_roe.png` / `chart_gm.png` / `chart_cash.png` / `chart_capex.png` / `chart_pe.png`。
 3. **文末证伪表与防踩**：文末固定列 `条款 \| 监控指标 \| 数字阈值 \| 验证时点 \| 触发动作`（至少 `H1–H3`）；完整 11–41 坑点索引见 `references/pitfalls-full.md`。
+
+---
+
+## 六、预编译快路径（Compiled Fast-Path）
+
+支持「编译 → 单轮研判 → 本地水合计算与验收」加速模式（门禁规则与标准流程 100% 等价，禁任何放宽）：
+1. **预编译简报**：外部编排器调用 `../invest-shared/scripts/compile_dossier.py` 调度本技能 `scripts/compile_ring.py`，完成原件索引、全套 `run_3r_check.py` 10 年定量计算与异常锚点提取，生成紧凑上下文 `brief_3r.md` 与指标底稿 `precalc_3r.json`。
+2. **结构化研判（0–1 轮）**：大模型基于预编译简报一次输出 `<!-- BLOCK: ... -->` 分段判断及 `valuation_params` JSON 参数块（正文中以 `{{dcf.*}}` 占位），若遇未覆盖关键细节可先输出 `need_evidence` JSON 触发一次本地补抽。
+3. **声明式估值水合与硬门校验**：`../invest-shared/scripts/hydrate_report.py --ring 3r` 调用 `scripts/hydrate_ring.py` 在进程内实跑 `dcf_scenario.analyze(...)` 与 `implied_growth_revalue` 回填准确估值区间、`W1` 首现中文释义自动兜底及数值防篡改审计（`audit_numeric_grounding`），最后执行 `scripts/lint_report.py --mode local` 确保 `0 FAIL / 0 WARN`。

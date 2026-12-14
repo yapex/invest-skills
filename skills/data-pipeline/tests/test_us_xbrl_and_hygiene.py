@@ -1,0 +1,454 @@
+"""Red-first tests for US XBRL field completion, inline XBRL stripping, and transcript hygiene."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from builders.bundle_builder import build_bundle, validate_bundle_for_target
+from core.config import PipelineConfig
+from core.engine import FallbackEngine
+from core.protocol import Envelope
+from providers import sec_edgar as sec_edgar_mod
+from providers import sec_xbrl as sec_xbrl_mod
+from providers import transcript as transcript_mod
+from providers.sec_edgar import SecEdgarProvider
+from providers.sec_xbrl import SecXbrlProvider
+from providers.transcript import TranscriptProvider
+from storage.invest_db import InvestDbStore
+from storage.ir_materials import IrMaterialsStore
+
+
+def _make_cfg(tmp_path: Path) -> PipelineConfig:
+    return PipelineConfig(
+        ir_root=tmp_path / "ir_materials",
+        db_root=tmp_path / "invest_db",
+        cache_dir=tmp_path / "cache",
+        sec_user_agent="test-suite qa@example.com",
+        proxy=None,
+    )
+
+
+def _fact(start: str | None, end: str, val: float, *, form: str = "10-K", fy: int = 2025, fp: str = "FY", filed: str = "2026-02-01") -> dict[str, Any]:
+    out: dict[str, Any] = {"end": end, "val": val, "form": form, "fy": fy, "fp": fp, "filed": filed}
+    if start is not None:
+        out["start"] = start
+    return out
+
+
+class _DummyProvider:
+    def __init__(self, name: str, domain: str, data: dict[str, Any], as_of: str = "2026-11-05") -> None:
+        self.name = name
+        self._domain = domain
+        self._data = data
+        self._as_of = as_of
+
+    def supports(self, domain: str, symbol: str, **params: Any) -> bool:
+        return domain == self._domain
+
+    def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+        return Envelope(
+            domain=domain,
+            symbol=symbol,
+            provider=self.name,
+            data=self._data,
+            as_of=self._as_of,
+            ccy="USD",
+        )
+
+
+def test_us_xbrl_fills_split_sga_interest_ppe_and_manifest_supplemental(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    sec_provider = SecXbrlProvider(config=cfg)
+
+    # Build 10 annual periods (2016..2025) + 2026Q3 where SGA is split into S&M + G&A,
+    # InterestExpense uses InterestAndDebtExpense, 2026Q3 PPE uses Gross - AccumDep, and SBC exists.
+    us_gaap: dict[str, Any] = {
+        "Revenues": {"units": {"USD": []}},
+        "CostOfRevenue": {"units": {"USD": []}},
+        "GrossProfit": {"units": {"USD": []}},
+        "SellingAndMarketingExpense": {"units": {"USD": []}},
+        "GeneralAndAdministrativeExpense": {"units": {"USD": []}},
+        "ResearchAndDevelopmentExpense": {"units": {"USD": []}},
+        "OperatingIncomeLoss": {"units": {"USD": []}},
+        "InterestAndDebtExpense": {"units": {"USD": []}},
+        "IncomeTaxExpenseBenefit": {"units": {"USD": []}},
+        "NetIncomeLoss": {"units": {"USD": []}},
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": {"units": {"USD": []}},
+        "EarningsPerShareBasic": {"units": {"USD/shares": []}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": []}},
+        "WeightedAverageNumberOfSharesOutstandingBasic": {"units": {"shares": []}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": []}},
+        "Assets": {"units": {"USD": []}},
+        "AssetsCurrent": {"units": {"USD": []}},
+        "Liabilities": {"units": {"USD": []}},
+        "LiabilitiesCurrent": {"units": {"USD": []}},
+        "StockholdersEquity": {"units": {"USD": []}},
+        "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": []}},
+        "ShortTermInvestments": {"units": {"USD": []}},
+        "AccountsReceivableNetCurrent": {"units": {"USD": []}},
+        "InventoryNet": {"units": {"USD": []}},
+        "LongTermDebtNoncurrent": {"units": {"USD": []}},
+        "ShortTermBorrowings": {"units": {"USD": []}},
+        "PropertyPlantAndEquipmentNet": {"units": {"USD": []}},
+        "PropertyPlantAndEquipmentGross": {"units": {"USD": []}},
+        "AccumulatedDepreciationDepletionAndAmortizationPropertyPlantAndEquipment": {"units": {"USD": []}},
+        "AccountsPayableCurrent": {"units": {"USD": []}},
+        "ContractWithCustomerLiabilityCurrent": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": []}},
+        "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": []}},
+        "PaymentsOfDividends": {"units": {"USD": []}},
+        "PaymentsForRepurchaseOfCommonStock": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInInvestingActivities": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInFinancingActivities": {"units": {"USD": []}},
+        "DepreciationDepletionAndAmortization": {"units": {"USD": []}},
+        "ShareBasedCompensation": {"units": {"USD": []}},
+    }
+
+    for yr in range(2016, 2026):
+        s, e = f"{yr}-01-01", f"{yr}-12-31"
+        filed = f"{yr + 1}-02-15"
+        rev = 100e9 + (yr - 2016) * 20e9
+        cost = rev * 0.42
+        gp = rev - cost
+        sm = rev * 0.08
+        ga = rev * 0.05
+        rd = rev * 0.14
+        op = gp - sm - ga - rd
+        tax = op * 0.16
+        ni = op - tax
+        us_gaap["Revenues"]["units"]["USD"].append(_fact(s, e, rev, fy=yr, filed=filed))
+        us_gaap["CostOfRevenue"]["units"]["USD"].append(_fact(s, e, cost, fy=yr, filed=filed))
+        us_gaap["GrossProfit"]["units"]["USD"].append(_fact(s, e, gp, fy=yr, filed=filed))
+        us_gaap["SellingAndMarketingExpense"]["units"]["USD"].append(_fact(s, e, sm, fy=yr, filed=filed))
+        us_gaap["GeneralAndAdministrativeExpense"]["units"]["USD"].append(_fact(s, e, ga, fy=yr, filed=filed))
+        us_gaap["ResearchAndDevelopmentExpense"]["units"]["USD"].append(_fact(s, e, rd, fy=yr, filed=filed))
+        us_gaap["OperatingIncomeLoss"]["units"]["USD"].append(_fact(s, e, op, fy=yr, filed=filed))
+        us_gaap["InterestAndDebtExpense"]["units"]["USD"].append(_fact(s, e, 0.3e9, fy=yr, filed=filed))
+        us_gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"]["units"]["USD"].append(_fact(s, e, op, fy=yr, filed=filed))
+        us_gaap["IncomeTaxExpenseBenefit"]["units"]["USD"].append(_fact(s, e, tax, fy=yr, filed=filed))
+        us_gaap["NetIncomeLoss"]["units"]["USD"].append(_fact(s, e, ni, fy=yr, filed=filed))
+        us_gaap["EarningsPerShareBasic"]["units"]["USD/shares"].append(_fact(s, e, ni / 12e9, fy=yr, filed=filed))
+        us_gaap["EarningsPerShareDiluted"]["units"]["USD/shares"].append(_fact(s, e, ni / 12.2e9, fy=yr, filed=filed))
+        us_gaap["WeightedAverageNumberOfSharesOutstandingBasic"]["units"]["shares"].append(_fact(s, e, 12e9, fy=yr, filed=filed))
+        us_gaap["WeightedAverageNumberOfDilutedSharesOutstanding"]["units"]["shares"].append(_fact(s, e, 12.2e9, fy=yr, filed=filed))
+
+        us_gaap["Assets"]["units"]["USD"].append(_fact(None, e, 400e9, fy=yr, filed=filed))
+        us_gaap["AssetsCurrent"]["units"]["USD"].append(_fact(None, e, 160e9, fy=yr, filed=filed))
+        us_gaap["Liabilities"]["units"]["USD"].append(_fact(None, e, 120e9, fy=yr, filed=filed))
+        us_gaap["LiabilitiesCurrent"]["units"]["USD"].append(_fact(None, e, 80e9, fy=yr, filed=filed))
+        us_gaap["StockholdersEquity"]["units"]["USD"].append(_fact(None, e, 280e9, fy=yr, filed=filed))
+        us_gaap["CashAndCashEquivalentsAtCarryingValue"]["units"]["USD"].append(_fact(None, e, 30e9, fy=yr, filed=filed))
+        us_gaap["ShortTermInvestments"]["units"]["USD"].append(_fact(None, e, 70e9, fy=yr, filed=filed))
+        us_gaap["AccountsReceivableNetCurrent"]["units"]["USD"].append(_fact(None, e, 40e9, fy=yr, filed=filed))
+        us_gaap["InventoryNet"]["units"]["USD"].append(_fact(None, e, 3e9, fy=yr, filed=filed))
+        us_gaap["LongTermDebtNoncurrent"]["units"]["USD"].append(_fact(None, e, 15e9, fy=yr, filed=filed))
+        us_gaap["ShortTermBorrowings"]["units"]["USD"].append(_fact(None, e, 2e9, fy=yr, filed=filed))
+        us_gaap["PropertyPlantAndEquipmentNet"]["units"]["USD"].append(_fact(None, e, 100e9 + (yr - 2016) * 8e9, fy=yr, filed=filed))
+        us_gaap["AccountsPayableCurrent"]["units"]["USD"].append(_fact(None, e, 10e9, fy=yr, filed=filed))
+        us_gaap["ContractWithCustomerLiabilityCurrent"]["units"]["USD"].append(_fact(None, e, 5e9, fy=yr, filed=filed))
+
+        us_gaap["NetCashProvidedByUsedInOperatingActivities"]["units"]["USD"].append(_fact(s, e, ni * 1.15, fy=yr, filed=filed))
+        us_gaap["PaymentsToAcquirePropertyPlantAndEquipment"]["units"]["USD"].append(_fact(s, e, 30e9, fy=yr, filed=filed))
+        us_gaap["PaymentsOfDividends"]["units"]["USD"].append(_fact(s, e, 5e9, fy=yr, filed=filed))
+        us_gaap["PaymentsForRepurchaseOfCommonStock"]["units"]["USD"].append(_fact(s, e, 40e9, fy=yr, filed=filed))
+        us_gaap["NetCashProvidedByUsedInInvestingActivities"]["units"]["USD"].append(_fact(s, e, -35e9, fy=yr, filed=filed))
+        us_gaap["NetCashProvidedByUsedInFinancingActivities"]["units"]["USD"].append(_fact(s, e, -45e9, fy=yr, filed=filed))
+        us_gaap["DepreciationDepletionAndAmortization"]["units"]["USD"].append(_fact(s, e, 14e9, fy=yr, filed=filed))
+        us_gaap["ShareBasedCompensation"]["units"]["USD"].append(_fact(s, e, 22e9, fy=yr, filed=filed))
+
+    # Add 2025Q3 and 2026Q3 cumulative (10-Q) where PropertyPlantAndEquipmentNet is omitted and Gross - AccumDep is reported
+    for yr in (2025, 2026):
+        s, e = f"{yr}-01-01", f"{yr}-09-30"
+        filed = f"{yr}-10-30"
+        rev = 260e9 if yr == 2025 else 300e9
+        cost = rev * 0.40
+        gp = rev - cost
+        sm = rev * 0.075
+        ga = rev * 0.045
+        rd = rev * 0.14
+        op = gp - sm - ga - rd
+        tax = op * 0.16
+        ni = op - tax
+        us_gaap["Revenues"]["units"]["USD"].append(_fact(s, e, rev, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["CostOfRevenue"]["units"]["USD"].append(_fact(s, e, cost, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["GrossProfit"]["units"]["USD"].append(_fact(s, e, gp, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["SellingAndMarketingExpense"]["units"]["USD"].append(_fact(s, e, sm, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["GeneralAndAdministrativeExpense"]["units"]["USD"].append(_fact(s, e, ga, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["ResearchAndDevelopmentExpense"]["units"]["USD"].append(_fact(s, e, rd, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["OperatingIncomeLoss"]["units"]["USD"].append(_fact(s, e, op, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["InterestAndDebtExpense"]["units"]["USD"].append(_fact(s, e, 0.25e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"]["units"]["USD"].append(_fact(s, e, op, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["IncomeTaxExpenseBenefit"]["units"]["USD"].append(_fact(s, e, tax, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["NetIncomeLoss"]["units"]["USD"].append(_fact(s, e, ni, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["EarningsPerShareBasic"]["units"]["USD/shares"].append(_fact(s, e, ni / 12e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["EarningsPerShareDiluted"]["units"]["USD/shares"].append(_fact(s, e, ni / 12.2e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["WeightedAverageNumberOfSharesOutstandingBasic"]["units"]["shares"].append(_fact(s, e, 12e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["WeightedAverageNumberOfDilutedSharesOutstanding"]["units"]["shares"].append(_fact(s, e, 12.2e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["Assets"]["units"]["USD"].append(_fact(None, e, 480e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["AssetsCurrent"]["units"]["USD"].append(_fact(None, e, 175e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["Liabilities"]["units"]["USD"].append(_fact(None, e, 140e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["LiabilitiesCurrent"]["units"]["USD"].append(_fact(None, e, 85e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["StockholdersEquity"]["units"]["USD"].append(_fact(None, e, 340e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["CashAndCashEquivalentsAtCarryingValue"]["units"]["USD"].append(_fact(None, e, 35e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["ShortTermInvestments"]["units"]["USD"].append(_fact(None, e, 65e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["AccountsReceivableNetCurrent"]["units"]["USD"].append(_fact(None, e, 45e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["InventoryNet"]["units"]["USD"].append(_fact(None, e, 4e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["LongTermDebtNoncurrent"]["units"]["USD"].append(_fact(None, e, 25e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["ShortTermBorrowings"]["units"]["USD"].append(_fact(None, e, 2e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["PropertyPlantAndEquipmentGross"]["units"]["USD"].append(_fact(None, e, 280e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["AccumulatedDepreciationDepletionAndAmortizationPropertyPlantAndEquipment"]["units"]["USD"].append(_fact(None, e, 80e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["AccountsPayableCurrent"]["units"]["USD"].append(_fact(None, e, 11e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["ContractWithCustomerLiabilityCurrent"]["units"]["USD"].append(_fact(None, e, 6e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["NetCashProvidedByUsedInOperatingActivities"]["units"]["USD"].append(_fact(s, e, ni * 1.1, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["PaymentsToAcquirePropertyPlantAndEquipment"]["units"]["USD"].append(_fact(s, e, 50e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["PaymentsOfDividends"]["units"]["USD"].append(_fact(s, e, 4e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["PaymentsForRepurchaseOfCommonStock"]["units"]["USD"].append(_fact(s, e, 30e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["NetCashProvidedByUsedInInvestingActivities"]["units"]["USD"].append(_fact(s, e, -52e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["NetCashProvidedByUsedInFinancingActivities"]["units"]["USD"].append(_fact(s, e, -34e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["DepreciationDepletionAndAmortization"]["units"]["USD"].append(_fact(s, e, 15e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+        us_gaap["ShareBasedCompensation"]["units"]["USD"].append(_fact(s, e, 18e9, form="10-Q", fy=yr, fp="Q3", filed=filed))
+
+    companyfacts = {"entityName": "Alphabet Test Inc.", "facts": {"us-gaap": us_gaap}}
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 1652044, "ticker": "GOOGL", "title": "Alphabet Inc."}})
+        if "CIK0001652044.json" in url:
+            return json.dumps(companyfacts)
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(sec_xbrl_mod, "http_get", fake_get)
+
+    quote_prov = _DummyProvider("quote_direct", "quote", {"price": 180.0, "total_shares": 12e9, "market_cap": 2160e9})
+    kline_prov = _DummyProvider(
+        "sina_us_kline",
+        "kline",
+        {"bars": [{"date": "2026-11-05", "close": 180.0}, {"date": "2025-11-05", "close": 150.0}]},
+    )
+    engine = FallbackEngine(
+        providers={
+            "sec_xbrl": sec_provider,
+            "quote_direct": quote_prov,
+            "sina_us_kline": kline_prov,
+        },
+        domain_chains={"financials": ["sec_xbrl"], "quote": ["quote_direct"], "kline": ["sina_us_kline"]},
+    )
+
+    bundle, manifest, summary = build_bundle(
+        "usGOOGL",
+        target="all",
+        period="FY2026Q3",
+        config=cfg,
+        engine=engine,
+        ir_store=IrMaterialsStore(cfg.ir_root),
+        db_store=InvestDbStore(cfg.db_root),
+        fallback_filings=False,
+        auto_fetch_transcript=False,
+        save_db=False,
+    )
+
+    fields = bundle["fields"]
+    # 1) sga_expense derived cleanly from S&M + G&A; sell_expense / admin_expense absent per US contract
+    assert "sell_expense" not in fields
+    assert "admin_expense" not in fields
+    sga_q3 = fields["sga_expense"]["values"]["FY2026Q3"]
+    assert sga_q3["value"] == pytest.approx(36000.0, rel=1e-4)  # (0.075 + 0.045) * 300B = 36B = 36000M
+    assert "derived" in sga_q3["source"]
+    assert "SellingAndMarketingExpense" in sga_q3["source"]["derived"]
+
+    # 2) interest_expense captured via InterestAndDebtExpense
+    assert fields["interest_expense"]["values"]["FY2026Q3"]["value"] == pytest.approx(250.0, rel=1e-4)
+    assert fields["interest_expense"]["values"]["FY2025"]["value"] == pytest.approx(300.0, rel=1e-4)
+
+    # 3) fixed_assets@FY2026Q3 derived from Gross - AccumDep
+    assert fields["fixed_assets"]["values"]["FY2026Q3"]["value"] == pytest.approx(200000.0, rel=1e-4)
+
+    # 4) manifest carries supplemental S&M/G&A breakdown and SBC
+    supp = manifest.get("xbrl_supplemental") or {}
+    assert supp["FY2026Q3"]["sell_and_marketing"] == pytest.approx(22500.0, rel=1e-4)
+    assert supp["FY2026Q3"]["general_and_admin"] == pytest.approx(13500.0, rel=1e-4)
+    assert supp["FY2026Q3"]["sbc_expense"] == pytest.approx(18000.0, rel=1e-4)
+    assert supp["FY2026Q3"]["buyback_paid"] == pytest.approx(30000.0, rel=1e-4)
+
+    # 5) bundle passes strict 3-skill validation
+    assert summary["passed"] is True, summary["errors"]
+
+
+def test_ir_materials_strips_inline_xbrl_hidden_and_sec_edgar_regenerates_dirty_cache(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    cdir = store.company_dir("usGOOGL")
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    hidden_blob = " ".join(["us-gaap:Revenues 2026-09-30 1234567890"] * 1800)  # > 50 KB
+    html = (
+        "<html><head><title>10-Q</title></head><body>"
+        f"<ix:header><ix:hidden>{hidden_blob}</ix:hidden><ix:references>ref</ix:references></ix:header>"
+        f"<div style=\"display: none\">{hidden_blob}</div>"
+        f"<span style=\"visibility:hidden\">secret xbrl</span>"
+        "<h1>Item 1. Financial Statements</h1>"
+        "<p>Total Revenues: $100,000 million.</p>"
+        "</body></html>"
+    )
+    html_path = cdir / "GOOGL_谷歌_2026-09-30_10q.html"
+    txt_path = cdir / "GOOGL_谷歌_2026-09-30_10q.txt"
+    html_path.write_text(html, encoding="utf-8")
+
+    # Simulate a dirty legacy cached TXT with a 52KB line 1
+    txt_path.write_text(("X" * 52_000) + "\nOld content\n", encoding="utf-8")
+
+    provider = SecEdgarProvider(config=cfg, store=store)
+    env = provider.fetch("filings", "usGOOGL", kind="quarterly", year=2026)
+    cleaned_txt = Path(env.data["txt_path"]).read_text(encoding="utf-8")
+    first_line = cleaned_txt.splitlines()[0]
+    assert len(first_line) < 500
+    assert "us-gaap:Revenues" not in cleaned_txt
+    assert "secret xbrl" not in cleaned_txt
+    assert "Total Revenues: $100,000 million." in cleaned_txt
+
+    # Deduplication prefers clean Alphabet file over dirty duplicate if both exist
+    dirty_dup = cdir / "GOOGL_谷歌_2025_an.txt"
+    clean_dup = cdir / "GOOGL_Alphabet_2025_an.txt"
+    dirty_dup.write_text(("Y" * 37_000) + "\n2025 10-K\n", encoding="utf-8")
+    clean_dup.write_text("# Form 10-K 2025\nClean content\n", encoding="utf-8")
+    deduped = store.deduplicate_filing_paths([dirty_dup, clean_dup])
+    assert deduped == [clean_dup]
+
+
+def test_transcript_strips_yahoo_nav_noise_and_fixes_period_from_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = TranscriptProvider(config=cfg, store=store)
+
+    nav_lines = ["* [Home](https://finance.yahoo.com/)", "Oops, something went wrong", "Trending Tickers"] * 120
+    body_lines = [
+        "Title: Alphabet Inc. (GOOGL) Q3 2026 Earnings Call Transcript",
+        "URL Source: https://finance.yahoo.com/quote/GOOGL/earnings_call/q3-2026.html",
+        "",
+        *nav_lines,
+        "Prepared Remarks",
+        "Operator: Good afternoon, and welcome to Alphabet's third quarter 2026 earnings call.",
+        "Sundar Pichai: Search and Cloud delivered strong momentum in Q3 2026.",
+        "Questions and Answers",
+        "Analyst: Can you comment on CapEx?",
+        "Anat Ashkenazi: CapEx was $51.4 billion year-to-date.",
+        "Related Quotes",
+        "GOOGL 180.00 +1.2%",
+        "Terms and Privacy Policy",
+    ]
+    raw_jina = "\n".join(body_lines)
+
+    monkeypatch.setattr(provider, "_jina", lambda url, timeout=60.0: raw_jina)
+
+    env = provider.fetch(
+        "transcript",
+        "usGOOGL",
+        period="2026Q4",
+        transcript_url="https://finance.yahoo.com/quote/GOOGL/earnings_call/q3-2026.html",
+    )
+    saved_path = Path(env.data["path"])
+    assert saved_path.name == "2026Q3_transcript.md"
+    assert env.data["period"] == "2026Q3"
+
+    saved_text = saved_path.read_text(encoding="utf-8")
+    assert "Oops, something went wrong" not in saved_text
+    assert "Trending Tickers" not in saved_text
+    assert "Terms and Privacy Policy" not in saved_text
+    assert "Prepared Remarks" in saved_text
+    assert "Sundar Pichai" in saved_text
+    assert any("2026Q3" in n and "2026Q4" in n for n in env.notes)
+
+
+def test_sec_xbrl_dei_cover_rows_do_not_halve_balance_sheet_years(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-class US issuers report dei:EntityCommonStockSharesOutstanding on cover dates (~Feb);
+    _filter_by_years must count substantive FY balance-sheet rows instead of letting dei-only FY rows
+    consume half the requested year budget.
+    """
+    from builders.field_mapper import infer_fiscal_year_end, map_financials_envelope
+
+    cfg = _make_cfg(tmp_path)
+    provider = SecXbrlProvider(config=cfg)
+
+    assets: list[dict[str, Any]] = []
+    liab: list[dict[str, Any]] = []
+    equity: list[dict[str, Any]] = []
+    dei_shares: list[dict[str, Any]] = []
+    rev: list[dict[str, Any]] = []
+
+    for yr in range(2014, 2026):
+        pe = f"{yr}-12-31"
+        cover_dt = f"{yr + 1}-02-07"
+        filed = f"{yr + 1}-02-10"
+        rev.append(_fact(f"{yr}-01-01", pe, 10e9 + (yr - 2014) * 1e9, fy=yr, filed=filed))
+        assets.append(_fact(None, pe, 20e9 + (yr - 2014) * 2e9, fy=yr, filed=filed))
+        liab.append(_fact(None, pe, 8e9 + (yr - 2014) * 0.5e9, fy=yr, filed=filed))
+        equity.append(_fact(None, pe, 12e9 + (yr - 2014) * 1.5e9, fy=yr, filed=filed))
+        dei_shares.append(_fact(None, cover_dt, 315_000_000 - (yr - 2014) * 2_000_000, form="10-K", fy=yr, fp="FY", filed=filed))
+
+    # Add a 10-K/A DEI-only cover row landing on a quarter-end date + a real 10-Q row on the same date
+    dei_shares.append({"end": "2025-03-31", "val": 310_000_000, "form": "10-K/A", "fy": 2024, "fp": "FY", "filed": "2025-04-02"})
+    assets.append(_fact(None, "2025-03-31", 43e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+    liab.append(_fact(None, "2025-03-31", 14e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+    equity.append(_fact(None, "2025-03-31", 29e9, form="10-Q", fy=2025, fp="Q1", filed="2025-04-29"))
+
+    facts_payload = {
+        "entityName": "S&P Global Inc.",
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": rev}},
+                "Assets": {"units": {"USD": assets}},
+                "Liabilities": {"units": {"USD": liab}},
+                "StockholdersEquity": {"units": {"USD": equity}},
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {"units": {"shares": dei_shares}},
+            },
+        },
+    }
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 64040, "ticker": "SPGI", "title": "S&P Global Inc."}})
+        if "CIK0000064040.json" in url:
+            return json.dumps(facts_payload)
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(sec_xbrl_mod, "http_get", fake_get)
+
+    env = provider.fetch("financials", "SPGI", years=10)
+    bal_rows = env.data["balance"]
+
+    real_fy_dates = sorted(
+        r["_date"] for r in bal_rows if r.get("fp") == "FY" and r.get("TotalAssets") is not None
+    )
+    assert len(real_fy_dates) == 10, f"expected 10 real FY balance rows, got {real_fy_dates}"
+    assert real_fy_dates[0] == "2016-12-31"
+    assert real_fy_dates[-1] == "2025-12-31"
+
+    dei_fy_rows = [r for r in bal_rows if r.get("fp_trusted") and r.get("CommonSharesOutstanding") is not None]
+    assert len(dei_fy_rows) >= 10
+
+    q1_2025_rows = [r for r in bal_rows if r["_date"] == "2025-03-31" and r.get("TotalAssets") is not None]
+    assert len(q1_2025_rows) == 1
+
+    # infer_fiscal_year_end must skip fp_trusted DEI cover rows (e.g. 02-07 / 03-31)
+    assert infer_fiscal_year_end(bal_rows) == "12-31"
+
+    fields, _, _ = map_financials_envelope(env, market="us")
+    ta_vals = fields["total_assets"]["values"]
+    ts_vals = fields["total_shares"]["values"]
+    for yr in range(2016, 2026):
+        assert f"FY{yr}" in ta_vals, f"missing FY{yr} in total_assets"
+        assert f"FY{yr}" in ts_vals, f"missing FY{yr} in total_shares"

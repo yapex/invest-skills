@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+from html.parser import HTMLParser
 import os
 import re
 import threading
@@ -17,6 +19,152 @@ from core.symbols import bare_code, canonical_symbol
 
 _FILING_EXTS = frozenset({".pdf", ".txt", ".html", ".htm"})
 _TRANSCRIPT_EXTS = frozenset({".txt", ".md", ".pdf", ".html", ".htm"})
+
+_VOID_HTML_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+_HIDDEN_XBRL_TAGS = frozenset({
+    "script", "style", "ix:header", "ix:hidden", "ix:resources", "ix:references",
+})
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE
+)
+_DUP_FILING_RE = re.compile(
+    r"^([A-Za-z0-9._-]+?)_.*_(\d{4}(?:-\d{2}-\d{2})?)_(10q|an|hb|q[1-4]|ir|ar)\.(txt|html|htm|pdf)$",
+    re.IGNORECASE,
+)
+
+
+class _HiddenXbrlStripper(HTMLParser):
+    """Strip inline XBRL hidden blocks, scripts/styles, and display:none/visibility:hidden elements."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+        self._skip_stack: list[str] = []
+
+    def _should_skip(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> bool:
+        t = tag.lower()
+        if t in _HIDDEN_XBRL_TAGS:
+            return True
+        for k, v in attrs:
+            if (k or "").lower() == "style" and v and _HIDDEN_STYLE_RE.search(v):
+                return True
+        return False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t not in _VOID_HTML_TAGS:
+                self._skip_stack.append(t)
+            return
+        if self._should_skip(t, attrs):
+            if t not in _VOID_HTML_TAGS:
+                self._skip_stack.append(t)
+            return
+        attr_parts = []
+        for k, v in attrs:
+            if v is None:
+                attr_parts.append(k)
+            else:
+                attr_parts.append(f'{k}="{html.escape(v, quote=True)}"')
+        attr_str = (" " + " ".join(attr_parts)) if attr_parts else ""
+        self.parts.append(f"<{tag}{attr_str}>")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if self._skip_stack or self._should_skip(tag.lower(), attrs):
+            return
+        attr_parts = []
+        for k, v in attrs:
+            if v is None:
+                attr_parts.append(k)
+            else:
+                attr_parts.append(f'{k}="{html.escape(v, quote=True)}"')
+        attr_str = (" " + " ".join(attr_parts)) if attr_parts else ""
+        self.parts.append(f"<{tag}{attr_str}/>")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t == self._skip_stack[-1]:
+                self._skip_stack.pop()
+            elif t in self._skip_stack:
+                while self._skip_stack and self._skip_stack[-1] != t:
+                    self._skip_stack.pop()
+                if self._skip_stack:
+                    self._skip_stack.pop()
+            return
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_stack:
+            self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if not self._skip_stack:
+            self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if not self._skip_stack:
+            self.parts.append(f"&#{name};")
+
+    def handle_decl(self, decl: str) -> None:
+        if not self._skip_stack:
+            self.parts.append(f"<!{decl}>")
+
+
+def strip_hidden_xbrl_html(html_text: str) -> str:
+    """Remove <ix:header>/<ix:hidden>, script/style, and display:none elements from SEC HTML."""
+    if not html_text:
+        return html_text
+    parser = _HiddenXbrlStripper()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        return html_text
+    cleaned = "".join(parser.parts)
+    return cleaned if cleaned.strip() else html_text
+
+
+def _cleanliness_score(path: Path) -> tuple[int, int, int, str]:
+    """Lower tuple is cleaner (prefers line1 < 5000 chars and compact lines)."""
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as f:
+            head_lines = [f.readline() for _ in range(10)]
+        first_len = len(head_lines[0].rstrip("\r\n")) if head_lines else 0
+        max_head = max((len(ln.rstrip("\r\n")) for ln in head_lines), default=0)
+        return (
+            1 if first_len >= 5000 else 0,
+            1 if max_head >= 5000 else 0,
+            first_len,
+            path.name,
+        )
+    except OSError:
+        return (2, 2, 10**9, path.name)
+
+
+def deduplicate_filing_paths(paths: Sequence[Path]) -> list[Path]:
+    """Deduplicate duplicate same-(ticker, stamp, kind, ext) filings, keeping the cleanest version."""
+    grouped: dict[tuple[str, str, str, str], list[Path]] = {}
+    passthrough: list[Path] = []
+    for p in paths:
+        m = _DUP_FILING_RE.match(p.name)
+        if not m:
+            passthrough.append(p)
+            continue
+        key = (m.group(1).upper(), m.group(2), m.group(3).lower(), m.group(4).lower())
+        grouped.setdefault(key, []).append(p)
+
+    selected: list[Path] = list(passthrough)
+    for cands in grouped.values():
+        if len(cands) == 1:
+            selected.append(cands[0])
+        else:
+            selected.append(min(cands, key=_cleanliness_score))
+    selected.sort(key=lambda p: p.as_posix())
+    return selected
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -172,7 +320,7 @@ class IrMaterialsStore:
             raise FileNotFoundError(f"HTML file not found: {src}")
 
         dst = Path(txt_path) if txt_path is not None else src.with_suffix(".txt")
-        html_content = _read_html_text(src)
+        html_content = strip_hidden_xbrl_html(_read_html_text(src))
 
         converter = html2text.HTML2Text()
         converter.ignore_links = True
@@ -221,6 +369,10 @@ class IrMaterialsStore:
         matches.sort(key=lambda p: p.as_posix())
         return matches
 
+    def deduplicate_filing_paths(self, paths: Sequence[Path]) -> list[Path]:
+        """Deduplicate same-(ticker, period, kind, ext) filings, preferring clean non-XBRL-blob files."""
+        return deduplicate_filing_paths(paths)
+
     def find_transcripts(
         self,
         symbol: str,
@@ -246,3 +398,7 @@ class IrMaterialsStore:
 
         matches.sort(key=lambda p: p.as_posix())
         return matches
+
+    def deduplicate_filing_paths(self, paths: Sequence[Path]) -> list[Path]:
+        """Deduplicate same-(ticker, period, kind, ext) filings, preferring clean non-XBRL-blob files."""
+        return deduplicate_filing_paths(paths)
