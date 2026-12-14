@@ -225,6 +225,53 @@ def _render_ten_year_table(summary: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
+    cap = summary.get("outsiders_capital_allocation") or {}
+    years = cap.get("years") or []
+    py = cap.get("per_year") or {}
+    ct = cap.get("totals") or {}
+    amt_unit = summary.get("amount_unit") or "亿"
+    if not years or not py:
+        return ""
+
+    hdr = "| 资本配置五方向（" + amt_unit + " / 亿股） | " + " | ".join(str(y) for y in years) + " |"
+    sep = "|---|" + "|".join(["---:"] * len(years)) + "|"
+    rows = [
+        ("自由现金流（FCF）", "fcf_yi", lambda v: f"{v:.2f}"),
+        ("资本开支（CapEx）", "capex_yi", lambda v: f"{v:.2f}"),
+        ("非 CapEx 投资净流（并购代理）", "non_capex_cfi_yi", lambda v: f"{v:.2f}"),
+        ("商誉", "goodwill_yi", lambda v: f"{v:.2f}"),
+        ("现金分红", "dividends_yi", lambda v: f"{v:.2f}"),
+        ("股票回购", "buyback_yi", lambda v: f"{v:.2f}"),
+        ("期末总股本（亿股）", "shares_yi", lambda v: f"{v:.3f}"),
+        ("总有息负债", "total_debt_yi", lambda v: f"{v:.2f}"),
+    ]
+    out = [hdr, sep]
+    for lbl, key, fmt in rows:
+        cells = []
+        for y in years:
+            val = (py.get(str(y)) or {}).get(key)
+            cells.append(fmt(val) if val is not None else "—")
+        out.append(f"| {lbl} | " + " | ".join(cells) + " |")
+
+    notes: list[str] = []
+    if ct.get("div_sum_yi") is not None or ct.get("bb_sum_yi") is not None:
+        notes.append(
+            f"{ct.get('span_years', '统计窗')} 累计分红 {ct.get('div_sum_yi') if ct.get('div_sum_yi') is not None else '—'} {amt_unit}"
+            f"、累计回购 {ct.get('bb_sum_yi') if ct.get('bb_sum_yi') is not None else '—'} {amt_unit}"
+        )
+    if ct.get("shares_change_pct") is not None:
+        notes.append(f"期末股本净变动 {ct['shares_change_pct']:+.1f}%")
+    if ct.get("buyback_timing_verdict"):
+        notes.append(f"回购市盈率（PE）择时：{ct['buyback_timing_verdict']}")
+    if ct.get("net_financing_inflow_years"):
+        notes.append(f"融资净流入年份：{ct['net_financing_inflow_years']}")
+    if notes:
+        out.append("")
+        out.append("- **资本配置汇总**：" + "；".join(notes) + "。")
+    return "\n".join(out)
+
+
 def _render_price_section(
     dcf_ctx: dict[str, Any],
     raw_info: dict[str, Any],
@@ -436,6 +483,10 @@ def hydrate_ring(
         "## 2. Right People",
         "",
         people_blk,
+        "",
+        "**十年《商界局外人》五方向资本配置总账（最新年在左）**：",
+        "",
+        _render_capital_allocation_table(summary) or "（当前数据包暂无十年资本配置明细）",
         "",
         _render_price_section(dcf_ctx, raw_info, price_narrative, summary),
         "",

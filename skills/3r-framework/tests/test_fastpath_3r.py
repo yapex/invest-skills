@@ -365,3 +365,151 @@ def test_3r_unresolved_placeholder_emits_failed_code(tmp_path: Path) -> None:
     assert res["ok"] is False
     assert "dcf.nonexistent" in res["unresolved_placeholders"]
     assert "UNRESOLVED_PLACEHOLDER" in res["failed_codes"]
+
+
+def test_3r_outsiders_five_lever_ledger_untruncated_calculators_and_hydration(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    fields = b["fields"]
+    years_all = sorted(k for k in fields["parent_net_profit"]["values"] if k.startswith("FY"))
+    cap_unit = str((fields.get("capital_expenditure") or {}).get("unit") or "CNY")
+    cap_mult = 1e6 if cap_unit.endswith("_mn") else 1.0
+    # Enrich FY entries with goodwill, M&A/investing outflows, buybacks, debt, and monthly PE series
+    for idx, pk in enumerate(years_all):
+        pe = fields["parent_net_profit"]["values"][pk]["period_end"]
+        src = {"tier": "L1", "file": "sample_an.txt", "line": 100 + idx, "quote": pk}
+        gw_val = 450e8 if idx >= 2 else 80e8
+        fields.setdefault("goodwill", {"unit": "CNY", "cumulative": False, "values": {}})["values"][pk] = {
+            "value": gw_val, "period_end": pe, "source": src,
+        }
+        cap = abs(float((fields.get("capital_expenditure", {}).get("values", {}).get(pk) or {}).get("value") or 0.0)) * cap_mult
+        ma_out = 200e8 if idx == 2 else 10e8
+        fields.setdefault("investing_cash_flow", {"unit": "CNY", "cumulative": True, "values": {}})["values"][pk] = {
+            "value": -(cap + ma_out), "period_end": pe, "source": src,
+        }
+        fields.setdefault("buyback_paid", {"unit": "CNY", "cumulative": True, "values": {}})["values"][pk] = {
+            "value": 5e8, "period_end": pe, "source": src,
+        }
+        fields.setdefault("total_debt", {"unit": "CNY", "cumulative": False, "values": {}})["values"][pk] = {
+            "value": 120e8 if idx >= 2 else 30e8, "period_end": pe, "source": src,
+        }
+
+    # Build >= 24 monthly PE points so weighted buyback timing activates cleanly
+    pe_vals: dict[str, float] = {}
+    for pk in years_all:
+        yr = pk[2:6]
+        for m in ("03-31", "06-30", "09-30", "12-31"):
+            pe_vals[f"{yr}-{m}"] = 18.0 if int(yr) <= 2022 else 26.0
+    b.setdefault("market_series", {})["pe_ttm"] = {
+        "unit": "ratio", "freq": "quarterly", "source": "L2:test", "method": "contract", "values": pe_vals,
+    }
+
+    bpath = tmp_path / "enriched_bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    mat_dir = tmp_path / "materials"
+    mat_dir.mkdir()
+    (mat_dir / "sample_2025_an.txt").write_text(
+        "\n".join([
+            "2025 年年度报告",
+            "重大资产重组与商誉减值：并购整合后保持纪律，商誉未出现大额减值。",
+            "股东回报规划与股份回购：近三年回购注销与现金分红合计超自由现金流 80%。",
+            "战略调整与管理层反思：公司在 2023 年坦承前期扩张节奏过快并主动收缩非核心业务。",
+        ]),
+        encoding="utf-8",
+    )
+    tr_dir = mat_dir / "transcripts"
+    tr_dir.mkdir()
+    (tr_dir / "2025FY_transcript.md").write_text(
+        "# 2025FY transcript\n来源: 业绩会\nURL: https://example.com\n拉取日: 2026-12-14\n层级: L1.5\n\n"
+        "Prepared Remarks\n管理层回顾并购整合得失。\nQuestions and Answers\nCEO 回应战略调整与回购择时。\n",
+        encoding="utf-8",
+    )
+
+    dossier = dossier_core.build_shared_dossier(bpath, materials_dir=mat_dir, period="FY2025")
+    dossier["xbrl_supplemental"] = {"FY2025": {"unit": "CNY_mn", "sbc_expense": 120.0}}
+    out_dir = tmp_path / "compiled"
+    out_dir.mkdir()
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    c_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(bpath), "--dossier", str(dossier_path), "--out-dir", str(out_dir), "--period", "FY2025", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert c_proc.returncode == 0, c_proc.stderr
+
+    summary = json.loads((out_dir / "precalc" / "3r_summary.json").read_text(encoding="utf-8"))
+    cap = summary["outsiders_capital_allocation"]
+    assert len(cap["years"]) >= 5
+    totals = cap["totals"]
+    assert totals["max_goodwill_jump"]["delta_yi"] > 300.0
+    assert totals["non_capex_cfi_sum_yi"] < -100.0
+    assert totals["buyback_weighted_pe_pct"] is not None
+    assert totals["sbc_sum_yi"] == 1.2
+
+    brief_txt = (out_dir / "brief_3r.md").read_text(encoding="utf-8")
+    for idx in range(1, 7):
+        assert f"[{idx}/6]" in brief_txt, f"missing calculator [{idx}/6] in brief_3r.md"
+    assert "《商界局外人》十年资本配置五方向预计算总账" in brief_txt
+    assert "跨年定性与治理一手原文摘录" in brief_txt
+    assert "坦承前期扩张节奏过快" in brief_txt
+    assert "3–5 年战略承诺兑现与漂移核销" in brief_txt
+
+    j_rich = tmp_path / "j_rich.md"
+    j_rich.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "商业壁垒与资本配置稳健。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45, "base_reason": "常态化股东盈余 18 亿元。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳定 | ✅ | 多年营收平稳增长 | H1（2026–2027 年） |
+| 2. 独占与提价（B2/B3） | 壁垒稳固与 B 级提价权 | ✅ | 毛利率与毛销差稳定 | H2（年度监测） |
+| 3. 含金量与回报（B4/B5） | 高净现比与资本回报 | ✅ | 自由现金流充沛 | H3（2027 年） |
+| 4. Right People（P1/P2） | 五方向资本配置清晰 | ✅ | 分红与回购连续兑现，战略坦诚 | H4（年度股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：向客户收费提供高粘性服务（✅）。
+- **B1 需求长青与抹掉测试**：需求持续十年以上，对手无法短期替代（✅）。
+- **B2 护城河战史与鱼塘份额**：经历行业竞争后整合头部份额并筑高壁垒 [1]（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级（结构升级型）**。毛利率稳定且毛销差扩张（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流转化扎实，投入资本回报稳健（✅）。
+- **B6 侵蚀因子**：关注新竞争者对毛利率的冲击（⚠️）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：①有机再投资 CapEx 占比温和；②并购带来商誉跃升后整合未现减值 [1]；③连续多年稳定现金分红；④回购持续实施并跟踪市盈率分位择时；⑤负债率整体可控。
+- **P2 诚信、战略漂移与坦诚认错**：3–5 年战略承诺中管理层曾坦承 2023 年扩张过快并主动收缩（商业判断可辩护、披露纪律 🟢）[2]；本地材料未含独立代理声明（DEF 14A）明细，激励条款留作边界说明；能安心持有 5 年（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），隐含十年增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/极端高估 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 32% | FY2026–FY2027 年报 | 红线卖出 |
+| H2 | 毛销差与费率 | 毛销差跌破 25% | FY2027 年报 | 降仓复核 |
+| H3 | 净现比与商誉 | 净现比连续 2 年低于 0.70 或发生大额商誉减值 | FY2027 年报 | 联动排雷 |
+""",
+        encoding="utf-8",
+    )
+
+    for mode in ("local", "cloud"):
+        out_md = tmp_path / f"r_rich_{mode}.md"
+        h_proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_rich), "--out", str(out_md), "--mode", mode, "--run-lint", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        assert h_proc.returncode == 0, f"mode={mode} stderr={h_proc.stderr}\nstdout={h_proc.stdout}"
+        h_res = json.loads(h_proc.stdout)
+        assert h_res["ok"] is True
+        assert h_res["failed_codes"] == []
+        assert h_res["warn_codes"] == []
+        report_txt = out_md.read_text(encoding="utf-8")
+        assert "非 CapEx 投资净流（并购代理）" in report_txt
+        assert "资本配置汇总" in report_txt

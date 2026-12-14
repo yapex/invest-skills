@@ -412,3 +412,62 @@ def test_render_dossier_markdown_enforces_strict_utf8_byte_cap() -> None:
     assert len(md.encode("utf-8")) <= 24_576
     assert "[L0风险]" in md
     assert md.count("```") % 2 == 0
+
+
+def test_extract_evidence_prioritizes_multiyear_annual_qualitative_and_transcript_capital(tmp_path: Path) -> None:
+    import dossier_core
+
+    filings: list[Path] = []
+    for name in ("SPGI_2025_q1.txt", "SPGI_2025_q2.txt", "SPGI_2025_q3.txt", "SPGI_2026_q1.txt"):
+        p = tmp_path / name
+        p.write_text(f"Consolidated Statements of Income for {name}\nSales and marketing 100\n", encoding="utf-8")
+        filings.append(p)
+
+    pad = "\n".join(f"Supplemental filler disclosure paragraph {i}." for i in range(16))
+    annual_texts = {
+        "SPGI_2025_10k.txt": (
+            f"Consolidated Statements of Income 2025\nRevenues 15,000\n{pad}\n"
+            f"Note 4. Acquisitions and Divestitures\nCompleted Mobility spin-off evaluation and goodwill impairment test.\n{pad}\n"
+            f"Capital Allocation Framework\nCommitted to returning at least 85% of free cash flow via dividends and share repurchase program.\n{pad}\n"
+            "Management Discussion: Strategic Priorities and Headwinds\nManagement acknowledged execution challenges in Engineering Solutions and restated targets.\n"
+        ),
+        "SPGI_2024_10k.txt": (
+            f"Business Combinations and Goodwill\nCompleted integration of IHS Markit merger with cost synergies.\n{pad}\n"
+            "Capital Allocation: Announced accelerated share repurchase authorization and 2.5x leverage target.\n"
+        ),
+        "SPGI_2023_10k.txt": (
+            "Strategic Initiatives and Restructuring Charges\nRecorded $140 million restructuring plan following market headwinds.\n"
+        ),
+        "SPGI_2022_10k.txt": (
+            "Acquisition of IHS Markit\nClosed transformational merger on February 28, 2022 and initiated long-term financial framework.\n"
+        ),
+    }
+    for fname, txt in annual_texts.items():
+        p = tmp_path / fname
+        p.write_text(txt, encoding="utf-8")
+        filings.append(p)
+
+    entries = dossier_core.extract_evidence_windows(filings, "us", budget_chars=20000)
+    files_covered = {e["file"] for e in entries}
+    cats_covered = {e["category"] for e in entries}
+
+    # Newest 10-Q included, while old 10-Qs do NOT crowd out the 4 historical 10-Ks (2022..2025)
+    assert "SPGI_2026_q1.txt" in files_covered
+    assert "SPGI_2025_q1.txt" not in files_covered
+    for k in annual_texts:
+        assert k in files_covered, f"missing historical annual {k} in {files_covered}"
+    assert {"ma_divestiture", "capital_allocation", "strategy_candor"} <= cats_covered
+
+    # Transcript Q&A qualitative capital/candor keywords extracted
+    tr_file = tmp_path / "SPGI_2025_Q4_transcript.md"
+    tr_file.write_text(
+        "# SPGI 2025Q4 transcript\n来源: SEC\nURL: https://example.com\n拉取日: 2026-12-14\n层级: L1.5\n\n"
+        "Prepared Remarks\n" + "\n".join(["Opening overview line."] * 26) + "\n"
+        "Questions and Answers\n" + "\n".join(["General question on segments."] * 30) + "\n"
+        "Analyst: Could you explain your capital allocation priority between M&A, buyback timing, and past restructuring challenges?\n"
+        "CEO: We admitted missteps in our legacy divestiture pacing and now anchor executive ROIC targets directly to free cash flow.\n",
+        encoding="utf-8",
+    )
+    tr_entries, tr_meta = dossier_core.extract_transcript_excerpts([tr_file], "FY2025", budget_chars=7500)
+    assert tr_meta["has_qa"] is True
+    assert any("buyback timing" in e["excerpt"] or "admitted missteps" in e["excerpt"] for e in tr_entries)

@@ -66,6 +66,7 @@ _NOTE_HEADING_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|Consolidated\s+Balance\s+Sheets?"
         r"|Report\s+of\s+Independent\s+Registered"
         r"|Management['’]s\s+Discussion"
+        r"|(?:Acquisitions?|Business\s+Combinations|Divestitures?|Discontinued\s+Operations|Goodwill|Debt|Stockholders['’]?\s+Equity|Executive\s+Compensation)"
         r")",
         re.IGNORECASE,
     ),
@@ -78,6 +79,7 @@ _NOTE_HEADING_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|独立核数师报告|獨立核數師報告"
         r"|管理層討論與分析|管理层讨论与分析"
         r"|承擔及或然負債|承担及或然负债"
+        r"|(?:收購|出售|商譽|借貸|股息|股份購回|股份獎勵)"
         r")",
         re.IGNORECASE,
     ),
@@ -89,10 +91,13 @@ _NOTE_HEADING_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|管理层讨论与分析"
         r"|分部(?:信息|报告)|主营业务分行业"
         r"|重大事项|承诺及或有事项|股权质押"
+        r"|(?:收购|出售资产|重大资产重组|商誉|利润分配|股份回购|股权激励)"
         r")",
         re.IGNORECASE,
     ),
 }
+
+_LONGITUDINAL_CATEGORIES = frozenset({"ma_divestiture", "capital_allocation", "strategy_candor"})
 
 _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
     "us": (
@@ -102,6 +107,9 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
         ("rpo_backlog", re.compile(r"remaining\s+performance\s+obligations|backlog|deferred\s+revenue|unearned\s+revenue", re.I), 18),
         ("commitments", re.compile(r"Commitments\s+and\s+Contingencies|Unconditional\s+purchase\s+obligations|Operating\s+lease\s+liabilities|purchase\s+commitments", re.I), 22),
         ("audit_governance", re.compile(r"Report\s+of\s+Independent\s+Registered|Unqualified\s+opinion|Ernst\s*&\s*Young|Deloitte|PwC|KPMG|PricewaterhouseCoopers", re.I), 16),
+        ("ma_divestiture", re.compile(r"Business\s+Combinations|Acquisitions?\s+and\s+(?:Divestitures|Dispositions)|Divestiture|Discontinued\s+Operations|Goodwill\s+and\s+(?:Intangible|Impairment)|spin-?off|acquisition\s+of\b|merger\s+with\b", re.I), 22),
+        ("capital_allocation", re.compile(r"capital\s+allocation|share\s+repurchase\s+program|repurchase\s+authorization|dividend\s+policy|leverage\s+target|debt\s+repayment|credit\s+rating\s+target|return\s+of\s+capital", re.I), 20),
+        ("strategy_candor", re.compile(r"strategic\s+(?:priorities|initiatives|objectives|pivot|shift)|long-term\s+(?:targets?|financial\s+framework)|restructuring\s+(?:charges?|plan)|impairment\s+(?:charges?|of\s+goodwill)|headwinds?|challenges?\s+faced|discontinued|realigned", re.I), 22),
     ),
     "hk": (
         ("income_opex", re.compile(r"綜合(?:損益表|收益表)|營業額|毛利|銷售及市場推廣開支|一般及行政開支|其他收益", re.I), 26),
@@ -110,6 +118,9 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
         ("rpo_backlog", re.compile(r"合約負債|合同负债|遞延收入|递延收益|履約義務", re.I), 18),
         ("commitments", re.compile(r"資本承擔|承擔及或然負債|資產抵押|租賃負債|或有負債", re.I), 20),
         ("audit_governance", re.compile(r"獨立核數師報告|独立核数师报告|無保留意見|审计数师|羅兵咸|安永|畢馬威|德勤", re.I), 16),
+        ("ma_divestiture", re.compile(r"業務合併|業務收購|出售附屬|視作出售|商譽減值|終止經營|分拆上市", re.I), 22),
+        ("capital_allocation", re.compile(r"資本配置|資本管理|股份購回|回購授權|派息政策|淨負債比率|槓桿目標", re.I), 20),
+        ("strategy_candor", re.compile(r"戰略調整|戰略轉型|戰略目標|重組費用|減值虧損|撤出|業務調整|面臨挑戰|反思|不及預期|主席報告|行政總裁", re.I), 22),
     ),
     "cn": (
         ("income_opex", re.compile(r"合并利润表|营业收入|营业成本|销售费用|管理费用|研发费用|非经常性损益", re.I), 26),
@@ -118,6 +129,9 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
         ("rpo_backlog", re.compile(r"合同负债|预收款项|在建工程|存货跌价|应收账款账龄", re.I), 20),
         ("commitments", re.compile(r"重大承诺|或有事项|对外担保|关联方交易|受限资产|资产抵押", re.I), 20),
         ("audit_governance", re.compile(r"审计报告|标准无保留意见|股权质押|独立董事|控股股东|立案|留置|会计师事务所", re.I), 18),
+        ("ma_divestiture", re.compile(r"企业合并|非同一控制|重大资产重组|资产收购|出售股权|剥离|商誉减值|终止经营", re.I), 22),
+        ("capital_allocation", re.compile(r"资本配置|股东回报规划|利润分配预案|回购注销|股份回购方案|资产负债率目标|举债", re.I), 20),
+        ("strategy_candor", re.compile(r"战略调整|战略转型|经营目标|计划达成情况|董事长致辞|致股东|资产减值|退出|关停|坦承|反思|低于预期|挑战", re.I), 22),
     ),
 }
 
@@ -337,44 +351,71 @@ def extract_announcements(
     return out[:max_items]
 
 
-def _filing_sort_priority(path: Path) -> tuple[int, str]:
+def _filing_year_desc_key(path: Path) -> tuple[int, str]:
+    yrs = re.findall(r"(20\d{2})", path.name)
+    yr_val = int(yrs[-1]) if yrs else 0
+    return (-yr_val, path.name.lower())
+
+
+def _is_interim_filing(path: Path) -> bool:
     name = path.name.lower()
-    if "_10q" in name or "_q3" in name or "_hb" in name or "_ir" in name:
-        return (0, name)
-    if "_an" in name or "_10k" in name or "_ar" in name:
-        return (1, name)
-    return (2, name)
+    return any(tok in name for tok in ("_10q", "_q1", "_q2", "_q3", "_hb", "_ir", "季报", "中报", "半年报"))
+
+
+def _is_annual_filing(path: Path) -> bool:
+    name = path.name.lower()
+    return any(tok in name for tok in ("_10k", "_20f", "_an", "_ar", "年报"))
 
 
 def extract_evidence_windows(
     filing_paths: Sequence[Path],
     market: str,
-    budget_chars: int = 16000,
+    budget_chars: int = 20000,
 ) -> list[dict[str, Any]]:
-    """Extract budgeted L1 filing windows across market-specific anchor categories."""
+    """Extract budgeted L1 filing windows across newest interim + up to 4 historical annual filings."""
     mkt = (market or "cn").lower()
     anchors = _WINDOW_ANCHORS.get(mkt, _WINDOW_ANCHORS["cn"])
-    txt_files = sorted(
-        [p for p in filing_paths if p.suffix.lower() == ".txt" and p.is_file()],
-        key=_filing_sort_priority,
-    )
+    txt_files = [p for p in filing_paths if p.suffix.lower() == ".txt" and p.is_file()]
+    interim_files = sorted([p for p in txt_files if _is_interim_filing(p)], key=_filing_year_desc_key)
+    annual_files = sorted([p for p in txt_files if _is_annual_filing(p) and p not in interim_files], key=_filing_year_desc_key)
+    other_files = sorted([p for p in txt_files if p not in interim_files and p not in annual_files], key=_filing_year_desc_key)
+
+    # Primary pass: newest interim + newest annual report (all anchors, up to 2 hits each),
+    # reserving ~4,500 chars for longitudinal historical annual reports whenever available.
+    primary_files: list[Path] = []
+    if interim_files:
+        primary_files.append(interim_files[0])
+    if annual_files:
+        primary_files.append(annual_files[0])
+    if not primary_files:
+        primary_files = other_files[:2]
+
+    hist_annuals = [p for p in annual_files[1:4] if p not in primary_files]
+    reserve_longitudinal = min(4500, budget_chars // 3) if hist_annuals else 0
+    primary_budget = max(2000, budget_chars - reserve_longitudinal)
 
     entries: list[dict[str, Any]] = []
     used_chars = 0
     seen_ranges: set[tuple[str, int]] = set()
     ref_num = 1
 
-    # Prioritize recent filings (up to 4) so budget isn't exhausted on 10-year-old files
-    for fpath in txt_files[:4]:
+    def _scan_file(
+        fpath: Path,
+        allowed_categories: Optional[frozenset[str]],
+        max_hits_per_cat: int,
+        phase_budget: int,
+    ) -> None:
+        nonlocal used_chars, ref_num
         try:
             lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
         except OSError:
-            continue
+            return
         if not lines:
-            continue
-
+            return
         for category, rx, win_size in anchors:
-            if used_chars >= budget_chars:
+            if allowed_categories is not None and category not in allowed_categories:
+                continue
+            if used_chars >= phase_budget:
                 break
             hits = 0
             for idx, raw in enumerate(lines):
@@ -393,7 +434,7 @@ def extract_evidence_windows(
                 excerpt = "\n".join(excerpt_lines)
                 if not excerpt:
                     continue
-                if used_chars + len(excerpt) > budget_chars and entries:
+                if used_chars + len(excerpt) > phase_budget and entries:
                     break
                 used_chars += len(excerpt)
                 entries.append({
@@ -410,8 +451,15 @@ def extract_evidence_windows(
                 })
                 ref_num += 1
                 hits += 1
-                if hits >= 2:
+                if hits >= max_hits_per_cat:
                     break
+
+    for pf in primary_files:
+        _scan_file(pf, None, 2, primary_budget)
+
+    for hf in hist_annuals:
+        _scan_file(hf, _LONGITUDINAL_CATEGORIES, 1, budget_chars)
+
     return entries
 
 
@@ -512,13 +560,21 @@ def extract_transcript_excerpts(
     if qa_idx is not None:
         _emit_window(qa_idx, qa_idx + 28, "Q&A", "transcript_qa")
 
-    # Collect high-signal quantitative Q&A hits if budget remains
+    # Collect high-signal quantitative + capital allocation / strategic candor Q&A hits if budget remains
+    qa_kw = (
+        "guidance", "capex", "backlog", "margin", "buyback", "repurchase",
+        "dividend", "capital allocation", "m&a", "acquisition", "divest",
+        "spin-off", "impair", "miss", "mistake", "challenge", "headwind",
+        "strategic", "target", "roic", "incentive",
+        "指引", "资本开支", "毛利", "回购", "分红", "并购", "剥离",
+        "减值", "战略", "反思", "失误", "目标", "资本配置",
+    )
     if used < budget_chars:
         for pos, (_, ln) in enumerate(kept_lines):
-            if pos >= prep_pos and any(k in ln.lower() for k in ("guidance", "capex", "backlog", "margin", "指引", "资本开支", "毛利")):
+            if pos >= prep_pos and any(k in ln.lower() for k in qa_kw):
                 if any(e["line_start"] <= kept_lines[pos][0] <= e["line_end"] for e in entries):
                     continue
-                _emit_window(max(0, pos - 1), pos + 12, "Key Quantitative Commentary", "transcript_quant")
+                _emit_window(max(0, pos - 1), pos + 12, "Key Qualitative & Capital Commentary", "transcript_quant")
                 if used >= budget_chars:
                     break
 
@@ -956,10 +1012,10 @@ def build_shared_dossier(
     filings, transcripts = _discover_materials(materials_dir)
     note_index = build_note_index(filings, market)
     announcements = extract_announcements(manifest, materials_dir)
-    evidence_l1 = extract_evidence_windows(filings, market, budget_chars=16000)
+    evidence_l1 = extract_evidence_windows(filings, market, budget_chars=20000)
     next_ref = len(evidence_l1) + 1
     evidence_tr, tr_meta = extract_transcript_excerpts(
-        transcripts, target_period, budget_chars=6000, start_ref_num=next_ref
+        transcripts, target_period, budget_chars=7500, start_ref_num=next_ref
     )
     evidence_registry = evidence_l1 + evidence_tr
     anomalies = detect_anomaly_triggers(bundle, period=target_period, evidence=evidence_registry)
