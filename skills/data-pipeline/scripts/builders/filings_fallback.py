@@ -19,7 +19,7 @@ from builders.l1_cache import L1ParseCache
 from core.symbols import canonical_symbol, market_code
 from storage.ir_materials import IrMaterialsStore
 
-PARSER_VERSION = "2.6"
+PARSER_VERSION = "2.7"
 
 # Numeric token pattern: optional parens or minus, digits with optional commas and decimals
 _NUM_RE = re.compile(r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|-?\d[\d,]*(?:\.\d+)?")
@@ -385,16 +385,21 @@ _HK_INCOME_HINTS: tuple[str, ...] = (
     "合併損益表",
     "損益表",
     "收益表",
+    "簡明綜合收益表",
+    "簡明綜合損益表",
 )
 _HK_BALANCE_HINTS: tuple[str, ...] = (
     "綜合財務狀況表",
     "綜合資產負債表",
     "合併資產負債表",
     "資產負債表",
+    "簡明綜合財務狀況表",
+    "簡明綜合資產負債表",
 )
 _HK_CASHFLOW_HINTS: tuple[str, ...] = (
     "綜合現金流量表",
     "現金流量表",
+    "簡明綜合現金流量表",
 )
 
 _HK_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
@@ -1333,7 +1338,7 @@ def extract_hk_field_from_text(
     rel_file: str,
 ) -> tuple[Optional[ExtractionHit], Optional[str]]:
     """Extract a single HK standard field from filing plain text."""
-    return _extract_hk_field_from_doc(_compact(text.splitlines()), field_name, rel_file)
+    return _extract_one_field_from_doc(_compact(text.splitlines()), "hk", field_name, rel_file)
 
 
 def _extract_hk_total_shares_from_doc(
@@ -1593,12 +1598,188 @@ def _default_period_end(period: str) -> Optional[str]:
     return f"{y}-{md}" if md else None
 
 
+def _extract_hk_bs_multi_sum_from_doc(
+    doc: _Text,
+    rel_file: str,
+    *,
+    field_name: str,
+    row_re: re.Pattern[str],
+    exclude_substr: Optional[str] = None,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Sum matching current + non-current balance-sheet rows (e.g. term_deposits, prepayment)."""
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+    spans = _find_section_spans(
+        doc,
+        _HK_BALANCE_HINTS,
+        stop_hints_map=_HK_STATEMENT_STOP_HINTS,
+        skip_summary=True,
+    )
+    if not spans:
+        spans = [(0, len(doc.flat))]
+    for span_start, span_end in spans:
+        line_from = doc.line_of(span_start)
+        line_to = min(doc.line_of(span_end), len(doc.lines) - 1)
+        hits: list[tuple[float, int, str]] = []
+        for idx in range(line_from, line_to + 1):
+            s = doc.lines[idx].strip()
+            if not s or "。" in s or (exclude_substr and exclude_substr in s):
+                continue
+            if re.search(r"[\.·…]{3,}\s*\d+$", s):
+                continue
+            m = row_re.match(s)
+            if not m:
+                continue
+            nums: list[float] = []
+            for tok in _NUM_RE.findall(s[m.end() :]):
+                clean_tok = tok.strip()
+                if "," not in clean_tok and "." not in clean_tok and clean_tok.isdigit() and len(clean_tok) <= 2:
+                    continue
+                pv = _parse_amount_token(clean_tok)
+                if pv is not None:
+                    nums.append(pv)
+            if not nums:
+                continue
+            val = abs(nums[0])
+            if val < 1.0:
+                continue
+            hits.append((val, idx, s))
+            if len(hits) >= 2:
+                break
+        if hits:
+            first_line = hits[0][1]
+            unit_scale = _detect_unit_scale(
+                doc.lines,
+                first_line,
+                dominant_scale=doc.dominant_unit_scale,
+            )
+            total_mn = round((sum(h[0] for h in hits) * unit_scale) / 1e6, 4)
+            source = {
+                "tier": "L1",
+                "file": rel_file,
+                "line": first_line + 1,
+                "quote": _make_quote(hits[0][2]),
+            }
+            note = f"L1 BS 合计 ({len(hits)} 行): " + " + ".join(f"{h[0]:,.0f}(L{h[1] + 1})" for h in hits)
+            return ExtractionHit(value_mn=total_mn, source=source, note=note), None
+    return None, f"原文 {rel_file} 未匹配到 {field_name} 对应 BS 科目行"
+
+
+def _extract_hk_cumulative_row_from_doc(
+    doc: _Text,
+    rel_file: str,
+    *,
+    field_name: str,
+    label_re: re.Pattern[str],
+    join_next_line: bool = False,
+    abs_val: bool = True,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract YTD/annual column value for HK note/summary rows (supports 4/5-col & 3M vs 9M separate tables)."""
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+    cands: list[tuple[int, int, float, int, str]] = []
+    for i, raw in enumerate(doc.lines):
+        s = raw.strip()
+        if not s or "。" in s or re.search(r"[\.·…]{3,}\s*\d+$", s):
+            continue
+        match_str = s
+        if join_next_line:
+            parts = [s]
+            for j in range(i + 1, min(len(doc.lines), i + 5)):
+                sj = doc.lines[j].strip()
+                if sj:
+                    parts.append(sj)
+                    if len(parts) >= 2:
+                        break
+            match_str = re.sub(r"\s+", " ", " ".join(parts))
+        m = label_re.match(match_str)
+        if not m:
+            continue
+        num_line = s
+        src_line = i
+        tail = s[min(len(s), m.end()) :]
+        nums_raw: list[float] = []
+        for m_num in _NUM_RE.finditer(s):
+            after = s[m_num.end() : m_num.end() + 2]
+            if after and after[0] in ("%", "％"):
+                continue
+            tok = m_num.group(0).strip()
+            if "," not in tok and "." not in tok and tok.isdigit() and len(tok) <= 2:
+                continue
+            pv = _parse_amount_token(tok)
+            if pv is not None:
+                nums_raw.append(pv)
+        if not nums_raw and join_next_line:
+            for j in range(i + 1, min(len(doc.lines), i + 4)):
+                sj = doc.lines[j].strip()
+                if not sj:
+                    continue
+                for m_num in _NUM_RE.finditer(sj):
+                    after = sj[m_num.end() : m_num.end() + 2]
+                    if after and after[0] in ("%", "％"):
+                        continue
+                    tok = m_num.group(0).strip()
+                    if "," not in tok and "." not in tok and tok.isdigit() and len(tok) <= 2:
+                        continue
+                    pv = _parse_amount_token(tok)
+                    if pv is not None:
+                        nums_raw.append(pv)
+                if nums_raw:
+                    num_line = sj
+                    src_line = j
+                    break
+        if not nums_raw:
+            continue
+        hdr_win = "\n".join(doc.lines[max(0, i - 25) : i])
+        has_3m = ("三個月" in hdr_win or "三个月" in hdr_win)
+        has_cum = ("九個月" in hdr_win or "九个月" in hdr_win or "六個月" in hdr_win or "六个月" in hdr_win)
+        has_fy = ("年度" in hdr_win or "十二個月" in hdr_win or "全年" in hdr_win)
+        if len(nums_raw) >= 5 and has_3m and has_cum:
+            picked = nums_raw[3]
+        elif len(nums_raw) == 4 and has_3m and has_cum:
+            picked = nums_raw[2]
+        else:
+            picked = nums_raw[0]
+        if abs_val:
+            picked = abs(picked)
+        if abs(picked) < 1.0:
+            continue
+        unit_scale = _detect_unit_scale(
+            doc.lines,
+            src_line,
+            dominant_scale=doc.dominant_unit_scale,
+        )
+        val_mn = round((picked * unit_scale) / 1e6, 4)
+        prio = 2 if (has_cum or has_fy) else (0 if has_3m else 1)
+        cands.append((prio, -i, val_mn, src_line, num_line))
+    if not cands:
+        return None, f"原文 {rel_file} 未匹配到 {field_name} 对应科目行"
+    cands.sort(reverse=True)
+    _prio, _neg_i, val_mn, src_line, quote_line = cands[0]
+    source = {
+        "tier": "L1",
+        "file": rel_file,
+        "line": src_line + 1,
+        "quote": _make_quote(quote_line),
+    }
+    return ExtractionHit(value_mn=val_mn, source=source), None
+
+
 def _default_fields_for_market(mkt: str) -> list[str]:
     if mkt == "cn":
         return list(CN_EXTRACTION_RULES.keys())
     if mkt == "hk":
         hk_fields = list(HK_EXTRACTION_RULES.keys())
-        for special in ("capital_expenditure", "total_shares", "interest_bearing_debt"):
+        for special in (
+            "capital_expenditure",
+            "total_shares",
+            "interest_bearing_debt",
+            "term_deposits",
+            "prepayment",
+            "interest_expense",
+            "capital_expenditure_accrual",
+            "non_ifrs_net_profit",
+        ):
             if special not in hk_fields:
                 hk_fields.append(special)
         return hk_fields
@@ -1620,6 +1801,46 @@ def _extract_one_field_from_doc(
             return _extract_hk_total_shares_from_doc(doc, rel_file)
         if fname == "interest_bearing_debt":
             return _extract_hk_interest_bearing_debt_from_doc(doc, rel_file)
+        if fname == "term_deposits":
+            return _extract_hk_bs_multi_sum_from_doc(
+                doc,
+                rel_file,
+                field_name="term_deposits",
+                row_re=re.compile(r"^(?:定期存款|Term\s+deposits)\b", re.I),
+                exclude_substr="及其他",
+            )
+        if fname == "prepayment":
+            return _extract_hk_bs_multi_sum_from_doc(
+                doc,
+                rel_file,
+                field_name="prepayment",
+                row_re=re.compile(r"^(?:預付款項[、,，]?按金及其他資產|預付款項|預付賬款|Prepayments)\b", re.I),
+            )
+        if fname == "interest_expense":
+            return _extract_hk_cumulative_row_from_doc(
+                doc,
+                rel_file,
+                field_name="interest_expense",
+                label_re=re.compile(r"^(?:利息及相關開支|借款利息開支|利息支出)\b"),
+                abs_val=True,
+            )
+        if fname == "capital_expenditure_accrual":
+            return _extract_hk_cumulative_row_from_doc(
+                doc,
+                rel_file,
+                field_name="capital_expenditure_accrual",
+                label_re=re.compile(r"^資本開支\s*(?:\([a-z]\))?(?:\s|$)"),
+                abs_val=True,
+            )
+        if fname == "non_ifrs_net_profit":
+            return _extract_hk_cumulative_row_from_doc(
+                doc,
+                rel_file,
+                field_name="non_ifrs_net_profit",
+                label_re=re.compile(r"^非國際財務報告準則本公司\s*(?:權益持有人|擁有人)應佔(?:盈利|溢利)\b"),
+                join_next_line=True,
+                abs_val=False,
+            )
         hit, reason = _extract_hk_field_from_doc(doc, fname, rel_file)
         if hit is not None or fname not in _HK_SECTION_TOTAL_SPECS:
             return hit, reason

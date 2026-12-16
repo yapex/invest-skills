@@ -28,12 +28,12 @@
     {"any_of": ["contract_liab", "deferred_revenue"], "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
-    "investing_cash_flow", "net_profit", "minority_interest_income",
+    "investing_cash_flow", "net_profit", "minority_interest_income", "non_ifrs_net_profit",
     "admin_expense", "rd_expense", "depreciation_amortization", "basic_eps", "diluted_eps",
     "total_liabilities", "minority_interest_equity", "current_assets", "current_liabilities",
     "short_term_debt", "long_term_debt", "bond_payable", "non_current_liabilities_due_1y",
     "fixed_assets", "construction_in_progress", "intangible_assets", "goodwill", "long_term_investment",
-    "inventory", "accounts_payable",
+    "term_deposits", "inventory", "accounts_payable",
     "other_current_assets", "share_capital", "capital_reserve", "retained_earnings", "taxes_paid", "interest_paid",
     "market_cap", "circ_market_cap", "circ_shares", "dividend_per_share"
   ],

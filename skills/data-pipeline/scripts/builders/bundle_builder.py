@@ -1455,6 +1455,10 @@ def build_bundle(
         meta["fiscal_calendar"] = eff_calendar
     if disclosures:
         meta["disclosures"] = dict(sorted(disclosures.items()))
+    if qccy != report_ccy and isinstance(fx_rate, (int, float)) and fx_rate > 0:
+        meta["fx_rate"] = round(float(fx_rate), 6)
+        if fx_date:
+            meta["fx_date"] = str(fx_date)[:10]
 
     bundle: dict[str, Any] = {
         "schema_version": "1.0",

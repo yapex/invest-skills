@@ -42,10 +42,10 @@
     {"field": "weighted_avg_shares", "min_periods": 3, "need_yoy_base": false, "severity": "degraded"}
   ],
   "optional": [
-    "gross_profit", "investment_income", "other_income", "fair_value_change",
+    "gross_profit", "investment_income", "other_income", "non_ifrs_net_profit", "fair_value_change",
     "asset_impairment_loss", "credit_impairment_loss", "goodwill_impairment",
     "non_operating_income", "non_operating_expense", "interest_expense", "interest_income",
-    "depreciation_amortization", "goodwill", "prepayment", "other_receivables",
+    "depreciation_amortization", "goodwill", "prepayment", "term_deposits", "other_receivables",
     "short_term_debt", "long_term_debt", "bond_payable", "interest_bearing_debt",
     "dividends_paid", "buyback_paid", "market_cap", "circ_shares"
   ]

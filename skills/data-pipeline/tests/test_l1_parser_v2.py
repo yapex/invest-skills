@@ -629,7 +629,7 @@ def test_hk_basic_eps_not_scaled_by_1e6_and_uses_ps_unit(tmp_path: Path) -> None
 
 def test_parser_version_bumped_for_new_extraction_rules() -> None:
     """新增/修改抽取规则必须提升版本号，否则 l1_cache 会返回旧解析结果。"""
-    assert PARSER_VERSION >= "2.1"
+    assert PARSER_VERSION >= "2.7"
 
 
 def test_h2_period_maps_to_fy_without_keyerror(tmp_path: Path) -> None:
@@ -828,4 +828,48 @@ def test_hk_cell_per_line_revenue_subtotal_ignores_last_segment_row() -> None:
     hit, err = extract_hk_field_from_text(hk_cell_q3, "total_revenue", "hk00700/2025_q3.txt")
     assert err is None and hit is not None
     assert hit.value_mn == pytest.approx(557_395.0)
+
+
+def test_hk_l1_term_deposits_prepayment_interest_accrual_capex_and_non_ifrs() -> None:
+    hk_q3_supp = "\n".join([
+        "簡明綜合收益表",
+        "截至二零二六年九月三十日止三個月（未經審核）",
+        "人民幣百萬元 人民幣百萬元",
+        "非國際財務報告準則本公司",
+        " 權益持有人應佔盈利 66,519 59,813",
+        "",
+        "截至二零二六年九月三十日止九個月（未經審核）",
+        "人民幣百萬元 人民幣百萬元",
+        "非國際財務報告準則本公司",
+        " 權益持有人應佔盈利 202,839 194,932",
+        "",
+        "管理層討論及分析",
+        "截至九月三十日止三個月 截至九月三十日止九個月",
+        "二零二六年 二零二五年 二零二六年 二零二五年",
+        "人民幣百萬元 人民幣百萬元 人民幣百萬元 人民幣百萬元",
+        "利息及相關開支 3,672 3,212 10,018 10,133",
+        "資本開支 (d) 81,433 52,784 166,153 59,566",
+        "",
+        "簡明綜合財務狀況表（人民幣百萬元）",
+        "非流動資產",
+        "預付款項、按金及其他資產 162,901 24,540",
+        "定期存款 41,215 70,302",
+        "流動資產",
+        "預付款項、按金及其他資產 160,469 111,270",
+        "定期存款 215,944 236,801",
+        "現金及現金等價物 231,717 141,041",
+        "資產總額 2,346,717 2,038,986",
+        "",
+        "附註：定期存款及其他 294,010 304,224",
+    ])
+    for fname, expected_mn in (
+        ("term_deposits", 257_159.0),
+        ("prepayment", 323_370.0),
+        ("interest_expense", 10_018.0),
+        ("capital_expenditure_accrual", 166_153.0),
+        ("non_ifrs_net_profit", 202_839.0),
+    ):
+        hit, err = extract_hk_field_from_text(hk_q3_supp, fname, "hk00700/2026_q3.txt")
+        assert err is None and hit is not None, f"{fname}: {err}"
+        assert hit.value_mn == pytest.approx(expected_mn, abs=1.0), f"{fname}: got {hit.value_mn} != {expected_mn}"
 

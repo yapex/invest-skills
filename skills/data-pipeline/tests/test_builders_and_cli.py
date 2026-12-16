@@ -977,6 +977,8 @@ def test_three_market_bundles_pass_all_real_validate_market_scripts(
         )
         assert bundle["meta"]["currency"] == "CNY"
         assert bundle["meta"]["quote_currency"] == "HKD"
+        assert bundle["meta"]["fx_rate"] == pytest.approx(0.92, abs=1e-4)
+        assert bundle["meta"].get("fx_date")
         assert bundle["fields"]["capital_expenditure"]["values"]["FY2025"]["value"] == 57500.0
         assert "0.9200" in bundle["market_series"]["pe_ttm"]["note"]
     else:

@@ -22,6 +22,8 @@ POSITIVE_NORMALIZED_FIELDS: frozenset[str] = frozenset(
         "tax_surcharge",
         "income_tax",
         "capital_expenditure",
+        "capital_expenditure_accrual",
+        "interest_expense",
         "dividends_paid",
         "buyback_paid",
     }
@@ -162,6 +164,10 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
         "NPDeductNonRecurringPL",
         "AdjustedNetProfit",
     ),
+    "non_ifrs_net_profit": (
+        "NonIFRSNetProfit",
+        "NonGAAPNetIncome",
+    ),
     "basic_eps": ("BasicEPS",),
     "diluted_eps": ("DilutedEPS",),
     "weighted_avg_shares": (
@@ -206,6 +212,10 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
         "CashEquivalents",
         "Cash",
         "cash_end",
+    ),
+    "term_deposits": (
+        "TermDeposits",
+        "TimeDeposits",
     ),
     "inventory": ("Inventory", "Inventories"),
     "accounts_receivable": (

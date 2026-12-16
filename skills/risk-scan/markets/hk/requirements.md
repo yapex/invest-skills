@@ -48,11 +48,11 @@
     {"field": "short_term_debt", "min_periods": 10, "severity": "degraded"}
   ],
   "optional": [
-    "gross_profit", "other_income", "investment_income",
+    "gross_profit", "other_income", "investment_income", "non_ifrs_net_profit",
     "fair_value_change", "asset_impairment_loss", "credit_impairment_loss", "goodwill_impairment",
     "non_operating_income", "non_operating_expense", "interest_income", "basic_eps", "diluted_eps",
     "depreciation_amortization", "buyback_paid", "taxes_paid", "interest_paid",
-    "capital_expenditure_accrual", "other_current_assets", "intangible_assets", "long_term_investment",
+    "capital_expenditure_accrual", "term_deposits", "other_current_assets", "intangible_assets", "long_term_investment",
     "non_current_assets", "non_current_liabilities_due_1y", "long_term_debt", "bond_payable",
     "accounts_receivable_related_party", "accounts_payable_related_party",
     "market_cap", "circ_market_cap", "circ_shares", "dividend_per_share"
