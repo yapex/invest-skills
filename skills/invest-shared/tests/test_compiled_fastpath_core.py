@@ -1083,5 +1083,69 @@ def test_cross_market_unit_scale_us_bs_order_fx_direction_and_grounding_precisio
     assert good["ok"] is True
 
 
+def test_web_evidence_contract_grounding_isolation_and_prior_context_ingestion(tmp_path: Path) -> None:
+    import dossier_core
+    import hydrate_core
+
+    # 1) Markdown table parsing, validation, rendering
+    raw_tbl = """
+| W1 | 同业对标 | 2026 年 11 月 19 日阿里公告显示九月季资本开支 504.77 亿元（同比增 60%） | https://data.alibabagroup.com/q3-2026.pdf | L1-竞品 |
+| W2 | 反证搜索 | 2026 年 11 月第三方监测显示豆包月活达 3 亿级 | QuestMobile 2026-11 | L3-核 |
+"""
+    entries = hydrate_core.parse_web_evidence(raw_tbl)
+    assert len(entries) == 2
+    assert entries[0]["id"] == "W1" and entries[0]["level"] == "L1-竞品"
+    assert entries[1]["id"] == "W2" and entries[1]["level"] == "L3-核"
+
+    val_ok = hydrate_core.validate_web_evidence("同季阿里资本开支 504.77 亿元 [W1]，豆包月活领先 [W2]。", entries)
+    assert val_ok["ok"] is True and val_ok["cited_ids"] == ["W1", "W2"]
+
+    val_missing = hydrate_core.validate_web_evidence("引用不存在条目 [W9]。", entries)
+    assert val_missing["ok"] is False and val_missing["missing_ids"] == ["W9"]
+
+    bad_entries = hydrate_core.parse_web_evidence("| W1 | 竞品 | 未写年份的传闻 | — |")
+    val_bad = hydrate_core.validate_web_evidence("传闻 [W1]。", bad_entries)
+    assert val_bad["ok"] is False and val_bad["undated_or_unsourced"]
+
+    rendered = hydrate_core.render_web_evidence_section(entries)
+    assert "### 外部联网与竞品核查索引" in rendered and "| [W1] |" in rendered
+
+    # 2) [W1] / L1-竞品 / L3-核 clause exempts external peer numbers from target grounding, while unmarked target claims stay strict
+    gt = {"capex": [651.0], "revenue": [2073.36]}
+    peer_ok = hydrate_core.audit_numeric_grounding("阿里巴巴同季资本开支 504.77 亿元 [W1]。", gt)
+    assert peer_ok["ok"] is True
+    target_bad = hydrate_core.audit_numeric_grounding("公司当季资本开支 504.77 亿元。", gt)
+    assert target_bad["ok"] is False and target_bad["mismatches"][0]["metric"] == "capex"
+
+    # 3) prior_tracking.json (structured) + prior_moat_anchor.md ingestion in dossier_core
+    mat = tmp_path / "materials"
+    pc = mat / "prior_context"
+    pc.mkdir(parents=True)
+    (pc / "prior_tracking.json").write_text(
+        json.dumps(
+            {
+                "items": [
+                    {"id": "TX-005", "title": "新AI单季亏损是否收窄", "caliber": "剔除新AI非IFRS经营盈利差额", "status": "open"},
+                    {"id": "TX-006", "title": "算力预付款余额是否回落", "threshold": "<2286亿", "status": "open"},
+                    {"id": "TX-999", "title": "已关闭项", "status": "closed"},
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (pc / "prior_moat_anchor.md").write_text(
+        "# 历史双向战史锚点\n受攻史：米聊/来往/多闪/朝夕光年均未击穿关系链。\n出击史：拍拍/微视失利，微信红包/视频号胜出。\n",
+        encoding="utf-8",
+    )
+    comps = dossier_core._discover_companion_files(mat)
+    evs, t_items = dossier_core.extract_companion_materials(comps, budget_chars=8000, materials_dir=mat)
+    t_ids = [t["id"] for t in t_items]
+    assert t_ids == ["TX-005", "TX-006"]
+    assert "剔除新AI非IFRS经营盈利差额" in t_items[0]["text"]
+    assert any(e["category"] == "prior_moat_anchor" for e in evs)
+
+
+
 
 

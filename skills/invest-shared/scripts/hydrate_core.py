@@ -24,6 +24,9 @@ _RAW_FILE_RE = re.compile(r"`?[A-Za-z0-9_\-\u4e00-\u9fff]+\.(?:txt|htm|html|pdf)
 _LINE_ANCHOR_RE = re.compile(r"(?<![A-Za-z0-9])L[1-9]\d+(?:[-–—]L?\d+)?(?!\.\d|[A-Za-z0-9])|第\s*[1-9]\d*\s*行")
 _CALL_TAG_RE = re.compile(r"\[call\s+[^\]]+\]", re.IGNORECASE)
 _CITE_ID_RE = re.compile(r"\[(?:E)?(\d+)\]")
+_WEB_CITE_ID_RE = re.compile(r"\[(W\d+)\]", re.IGNORECASE)
+_WEB_DATE_RE = re.compile(r"20\d{2}(?:[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?|\s*Q[1-4]|Q[1-4]|H[12]|年)?")
+_EXTERNAL_WEB_CLAUSE_RE = re.compile(r"\[W\d+\]|L3-核|L1-竞品", re.IGNORECASE)
 _FENCE_RE = re.compile(r"^(```+|~~~+)")
 
 ABBR_DEFAULT_ZH: dict[str, str] = {
@@ -244,6 +247,137 @@ def compile_citations(
     return "\n".join(out_lines), cited_entries, notes
 
 
+def parse_web_evidence(raw_block: Any) -> list[dict[str, str]]:
+    """Parse `<!-- BLOCK: web_evidence -->` from JSON list or Markdown table into normalized entries."""
+    if not raw_block:
+        return []
+    entries: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+
+    def _add(wid: str, dim: str, fact: str, source: str, level: str = "") -> None:
+        cid = wid.strip().strip("[]` ").upper()
+        if not re.fullmatch(r"W\d+", cid):
+            cid = f"W{len(entries) + 1}"
+        if cid in seen_ids:
+            return
+        fact_s = fact.strip()
+        src_s = source.strip()
+        if not fact_s and not src_s:
+            return
+        lvl_s = level.strip()
+        if not lvl_s:
+            lvl_s = "L1-竞品" if re.search(r"10-[KQ]|20-F|公告|年报|季报|业绩|sec\.gov|hkexnews|cninfo|alibabagroup|ir\.", src_s + " " + fact_s, re.I) else "L3-核"
+        seen_ids.add(cid)
+        entries.append({
+            "id": cid,
+            "dimension": dim.strip() or "外部核查",
+            "fact": fact_s,
+            "source": src_s,
+            "level": lvl_s,
+        })
+
+    if isinstance(raw_block, list):
+        for idx, item in enumerate(raw_block, 1):
+            if not isinstance(item, dict):
+                continue
+            _add(
+                str(item.get("id") or f"W{idx}"),
+                str(item.get("dimension") or item.get("category") or "外部核查"),
+                str(item.get("fact") or item.get("summary") or ""),
+                str(item.get("source") or item.get("url") or ""),
+                str(item.get("level") or ""),
+            )
+        return entries
+
+    text = str(raw_block).strip()
+    if not text or re.fullmatch(r"(?:无|暂无|本期无外部联网核查|none|n/a)[。.]?", text, re.I):
+        return []
+
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("|"):
+            if re.match(r"^\|[\s:\-|]+\|?$", s):
+                continue
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            if len(cells) < 3:
+                continue
+            if re.search(r"编号|维度|事实|来源", cells[0] + cells[1]) and not re.search(r"W\d+", cells[0], re.I):
+                continue
+            if len(cells) >= 5:
+                _add(cells[0], cells[1], cells[2], cells[3], cells[4])
+            elif len(cells) == 4:
+                _add(cells[0], cells[1], cells[2], cells[3])
+            else:
+                _add(cells[0], "外部核查", cells[1], cells[2])
+        else:
+            m = re.match(r"^[-*+]?\s*\[?(W\d+)\]?\s*[：:｜|]\s*(.+)$", s, re.I)
+            if m:
+                wid, rest = m.group(1), m.group(2)
+                parts = [p.strip() for p in re.split(r"[｜|]", rest) if p.strip()]
+                if len(parts) >= 3:
+                    _add(wid, parts[0], parts[1], parts[2], parts[3] if len(parts) >= 4 else "")
+                elif len(parts) == 2:
+                    _add(wid, "外部核查", parts[0], parts[1])
+                else:
+                    url_m = re.search(r"(https?://\S+)", rest)
+                    _add(wid, "外部核查", rest, url_m.group(1) if url_m else "")
+    return entries
+
+
+def validate_web_evidence(body_text: str, entries: Sequence[dict[str, str]]) -> dict[str, Any]:
+    """Validate that cited `[W*]` references exist and every web evidence row carries source + date."""
+    by_id = {str(e.get("id") or "").upper(): e for e in entries if e.get("id")}
+    cited_ids: list[str] = []
+    for m in _WEB_CITE_ID_RE.finditer(body_text or ""):
+        wid = m.group(1).upper()
+        if wid not in cited_ids:
+            cited_ids.append(wid)
+    missing_ids = [wid for wid in cited_ids if wid not in by_id]
+    bad_entries: list[str] = []
+    for e in entries:
+        wid = str(e.get("id") or "W?")
+        src = str(e.get("source") or "").strip()
+        fact = str(e.get("fact") or "").strip()
+        has_src = len(src) >= 4 and not re.fullmatch(r"[—\-无暂无n/a]+", src, re.I)
+        has_date = bool(_WEB_DATE_RE.search(fact) or _WEB_DATE_RE.search(src))
+        if not has_src or not has_date:
+            bad_entries.append(f"{wid}(缺{'出处' if not has_src else ''}{'/' if (not has_src and not has_date) else ''}{'日期' if not has_date else ''})")
+    ok = (len(missing_ids) == 0) and (len(bad_entries) == 0)
+    return {
+        "ok": ok,
+        "count": len(entries),
+        "cited_ids": cited_ids,
+        "missing_ids": missing_ids,
+        "undated_or_unsourced": bad_entries,
+    }
+
+
+def render_web_evidence_section(
+    entries: Sequence[dict[str, str]],
+    *,
+    heading: str = "### 外部联网与竞品核查索引（W1–Wn）",
+) -> str:
+    """Render external web research evidence table cleanly for report appendix."""
+    if not entries:
+        return ""
+    lines = [
+        heading,
+        "",
+        "| 编号 | 核查维度 | 核实事实与日期 | 来源出处 / URL | 级别 |",
+        "|---|---|---|---|---|",
+    ]
+    for e in entries:
+        wid = e.get("id") or "W?"
+        dim = str(e.get("dimension") or "外部核查").replace("|", "/")
+        fact = str(e.get("fact") or "").replace("|", "/")
+        src = str(e.get("source") or "").replace("|", "/")
+        lvl = str(e.get("level") or "L3-核").replace("|", "/")
+        lines.append(f"| [{wid}] | {dim} | {fact} | {src} | {lvl} |")
+    return "\n".join(lines)
+
+
 def _find_unprotected_match(line: str, rx: re.Pattern[str]) -> Optional[re.Match[str]]:
     """Find first match of rx on line outside URLs, markdown link targets, and inline code spans."""
     protected: list[tuple[int, int]] = []
@@ -397,7 +531,7 @@ def audit_numeric_grounding(
         if raw.lstrip().startswith(("#", "|", "<!--", "```")):
             continue
         for clause in re.split(r"[。；;！？\n]", raw):
-            if not clause.strip() or _HYPOTHETICAL_CLAUSE_RE.search(clause):
+            if not clause.strip() or _HYPOTHETICAL_CLAUSE_RE.search(clause) or _EXTERNAL_WEB_CLAUSE_RE.search(clause):
                 continue
             for metric_key, kind, rx in _GROUNDING_METRICS:
                 candidates = gt_pool.get(metric_key)

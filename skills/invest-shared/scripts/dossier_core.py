@@ -121,14 +121,14 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
         ("strategy_candor", re.compile(r"strategic\s+(?:priorities|initiatives|objectives|pivot|shift)|long-term\s+(?:targets?|financial\s+framework)|restructuring\s+(?:charges?|plan)|impairment\s+(?:charges?|of\s+goodwill)|headwinds?|challenges?\s+faced|discontinued|realigned", re.I), 22),
     ),
     "hk": (
-        ("income_opex", re.compile(r"(?:簡明)?綜合(?:損益表|收益表)|非國際財務報告準則|營業額|毛利|銷售及市場推廣開支|一般及行政開支|其他收益", re.I), 28),
+        ("income_opex", re.compile(r"(?:簡明)?綜合(?:損益表|收益表)|非國際財務報告準則|營業額|毛利|銷售及市場推廣開支|一般及行政開支|其他收益|投資收益淨額|公允價值收益", re.I), 28),
         ("expense_nature", re.compile(r"按性質劃分的開支|僱員福利開支|技術基礎設施運營成本|Expenses\s+by\s+nature", re.I), 26),
         ("mda_profitability", re.compile(r"經營盈利。|銷售及市場推廣開支。|一般及行政開支。|財務成本。|若剔除(?:新|研發)", re.I), 22),
         ("cashflow_capital", re.compile(r"(?:簡明)?綜合現金流量表|自由現金流|股份回購及註銷|現金╱（債務）淨額|購置物業、廠房及設備|資本開支|購回股份|股份回購|股息|以股份為基礎", re.I), 28),
         ("balance_notes", re.compile(r"(?:簡明)?綜合財務狀況表|定期存款|預付款項|商譽|借款|應付票據|按公允價值", re.I), 28),
         ("segments", re.compile(r"分部[資资]料|可報告分部|按業務劃分|佔收入總額百分比|收入按業務劃分|分部業績|Segment\s+(?:information|reporting)", re.I), 28),
         ("rpo_backlog", re.compile(r"合約負債|合同负债|遞延收入|递延收益|履約義務", re.I), 18),
-        ("commitments", re.compile(r"資本承擔|承擔及或然負債|資產抵押|租賃負債|或有負債", re.I), 22),
+        ("commitments", re.compile(r"資本承擔|其他承擔|承擔及或然負債|資產抵押|租賃負債|或有負債", re.I), 22),
         ("audit_governance", re.compile(r"獨立核數師報告|独立核数师报告|我們的意見|我們認為|真實而中肯|無保留意見|审计数师|羅兵咸|安永|畢馬威|德勤", re.I), 24),
         ("ma_divestiture", re.compile(r"業務合併|業務收購|出售附屬|視作出售|商譽減值|終止經營|分拆上市", re.I), 28),
         ("capital_allocation", re.compile(r"資本配置|資本管理|股份購回|股份回購|回購及註銷|回購授權|派息政策|淨負債比率|槓桿目標", re.I), 24),
@@ -700,7 +700,7 @@ def extract_transcript_excerpts(
         other_cands.sort(key=_prior_sort_key)
         prior_cand = other_cands[0]
 
-    prior_budget = min(2400, max(1200, budget_chars // 5)) if prior_cand else 0
+    prior_budget = min(3200, max(1600, budget_chars // 4)) if prior_cand else 0
     main_budget = max(2500, budget_chars - prior_budget)
 
     entries: list[dict[str, Any]] = []
@@ -818,18 +818,19 @@ def extract_transcript_excerpts(
             cap=prior_budget,
             counter=p_counter,
         )
+        prior_kw_hits = 0
         for pos, (ln_num, ln) in enumerate(p_kept):
-            if p_counter[0] >= prior_budget:
+            if p_counter[0] >= prior_budget or prior_kw_hits >= 3:
                 break
             if pos <= p_prep or _TR_META_OR_TABLE_RE.match(ln):
                 continue
-            if any(k in ln.lower() for k in ("capex", "ai", "margin", "guidance", "prepayment", "cloud", "资本开支", "预付")):
+            if any(k in ln.lower() for k in ("capex", "peak", "lump sum", "ai", "margin", "guidance", "prepayment", "cloud", "yuan bao", "元宝", "资本开支", "预付")):
                 if any(
                     e["file"] == p_path.name and e["line_start"] <= ln_num <= e["line_end"]
                     for e in entries
                 ):
                     continue
-                _emit_window(
+                if _emit_window(
                     max(0, pos - 1),
                     pos + 12,
                     f"Prior Call Context ({p_period or p_path.stem})",
@@ -840,8 +841,8 @@ def extract_transcript_excerpts(
                     call_p=p_period,
                     cap=prior_budget,
                     counter=p_counter,
-                )
-                break
+                ):
+                    prior_kw_hits += 1
 
     meta = {
         "status": "ok",
@@ -1176,6 +1177,10 @@ _TRACK_ID_RE = re.compile(r"(?<![A-Za-z0-9\-])([A-Z]{2,4}-\d{2,4})(?![A-Za-z0-9\
 def _classify_companion(path: Path, rel_str: str) -> str:
     nl = path.name.lower()
     rl = rel_str.lower()
+    if any(k in nl for k in ("moat", "battle", "战史")):
+        return "prior_moat_anchor"
+    if any(k in nl for k in ("track", "ledger", "跟踪", "台账")):
+        return "companion_tracking"
     if any(k in nl for k in ("return", "dividend", "buyback", "shareholder", "回报", "分红", "回购")):
         return "companion_returns"
     if nl == "db.md" or any(k in nl for k in ("trap", "anchor", "坑点", "db_")):
@@ -1184,8 +1189,6 @@ def _classify_companion(path: Path, rel_str: str) -> str:
         return "companion_disclosure"
     if "quote" in rl:
         return "companion_quotes"
-    if any(k in nl for k in ("track", "ledger", "跟踪", "台账")):
-        return "companion_tracking"
     return "companion_note"
 
 
@@ -1199,12 +1202,13 @@ def extract_companion_materials(
     if not companion_paths:
         return [], []
     cat_order = {
-        "companion_db": 0,
-        "companion_returns": 1,
-        "companion_disclosure": 2,
-        "companion_quotes": 3,
-        "companion_tracking": 4,
-        "companion_note": 5,
+        "prior_moat_anchor": 0,
+        "companion_db": 1,
+        "companion_returns": 2,
+        "companion_tracking": 3,
+        "companion_disclosure": 4,
+        "companion_quotes": 5,
+        "companion_note": 6,
     }
     tagged: list[tuple[int, str, Path]] = []
     for p in companion_paths:
@@ -1232,21 +1236,54 @@ def extract_companion_materials(
             continue
 
         # Parse structured tracking items regardless of text budget
-        for lineno, ln in enumerate(lines, 1):
-            for tm in _TRACK_ID_RE.finditer(ln):
-                tid = tm.group(1)
-                prefix = tid.split("-", 1)[0]
-                if prefix in _TRACK_EXEMPT_PREFIXES:
-                    continue
-                if tid in seen_track_ids:
-                    continue
-                seen_track_ids.add(tid)
-                tracking_items.append({
-                    "id": tid,
-                    "file": p.name,
-                    "line": lineno,
-                    "text": _clip_line(ln, 180),
-                })
+        parsed_json_tracking = False
+        if cat == "companion_tracking" and p.suffix.lower() == ".json":
+            try:
+                jobj = json.loads(raw)
+                raw_items = jobj if isinstance(jobj, list) else (jobj.get("items") if isinstance(jobj, dict) else [])
+                if isinstance(raw_items, list):
+                    for idx_t, it in enumerate(raw_items, 1):
+                        if not isinstance(it, dict):
+                            continue
+                        tid = str(it.get("id") or "").strip()
+                        if not tid or tid in seen_track_ids:
+                            continue
+                        status_s = str(it.get("status") or "open").strip().lower()
+                        if status_s in ("closed", "resolved", "archived", "done"):
+                            continue
+                        seen_track_ids.add(tid)
+                        parts_t = [str(it.get("title") or it.get("item") or it.get("text") or "").strip()]
+                        for k_ext, lbl_ext in (("threshold", "阈值"), ("caliber", "原口径"), ("verify_at", "时点"), ("notes", "说明")):
+                            v_ext = str(it.get(k_ext) or "").strip()
+                            if v_ext:
+                                parts_t.append(f"{lbl_ext}:{v_ext}")
+                        txt_s = "｜".join(x for x in parts_t if x)
+                        tracking_items.append({
+                            "id": tid,
+                            "file": p.name,
+                            "line": idx_t,
+                            "text": _clip_line(txt_s, 220),
+                        })
+                    parsed_json_tracking = True
+            except ValueError:
+                parsed_json_tracking = False
+
+        if not parsed_json_tracking:
+            for lineno, ln in enumerate(lines, 1):
+                for tm in _TRACK_ID_RE.finditer(ln):
+                    tid = tm.group(1)
+                    prefix = tid.split("-", 1)[0]
+                    if prefix in _TRACK_EXEMPT_PREFIXES:
+                        continue
+                    if tid in seen_track_ids:
+                        continue
+                    seen_track_ids.add(tid)
+                    tracking_items.append({
+                        "id": tid,
+                        "file": p.name,
+                        "line": lineno,
+                        "text": _clip_line(ln, 180),
+                    })
 
         if used_chars >= budget_chars:
             continue
@@ -2164,6 +2201,7 @@ def render_dossier_markdown(
         "expense_nature",
         "mda_profitability",
         "balance_notes",
+        "prior_moat_anchor",
         "companion_returns",
         "companion_db",
         "companion_disclosure",
