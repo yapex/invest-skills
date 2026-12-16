@@ -225,6 +225,12 @@ def _render_ten_year_table(summary: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def _fmt_cell(val: Any, spec: str, suffix: str = "", prefix: str = "") -> str:
+    if not isinstance(val, (int, float)):
+        return "—"
+    return f"{prefix}{format(float(val), spec)}{suffix}"
+
+
 def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
     cap = summary.get("outsiders_capital_allocation") or {}
     years = cap.get("years") or []
@@ -234,38 +240,113 @@ def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
     if not years or not py:
         return ""
 
-    hdr = "| 资本配置五方向（" + amt_unit + " / 亿股） | " + " | ".join(str(y) for y in years) + " |"
-    sep = "|---|" + "|".join(["---:"] * len(years)) + "|"
-    rows = [
-        ("自由现金流（FCF）", "fcf_yi", lambda v: f"{v:.2f}"),
-        ("资本开支（CapEx）", "capex_yi", lambda v: f"{v:.2f}"),
-        ("非 CapEx 投资净流（并购代理）", "non_capex_cfi_yi", lambda v: f"{v:.2f}"),
-        ("商誉", "goodwill_yi", lambda v: f"{v:.2f}"),
-        ("现金分红", "dividends_yi", lambda v: f"{v:.2f}"),
-        ("股票回购", "buyback_yi", lambda v: f"{v:.2f}"),
-        ("期末总股本（亿股）", "shares_yi", lambda v: f"{v:.3f}"),
-        ("总有息负债", "total_debt_yi", lambda v: f"{v:.2f}"),
+    has_acq = any((py.get(str(y)) or {}).get("acquisitions_paid_yi") is not None for y in years)
+    has_sbc = any((py.get(str(y)) or {}).get("sbc_yi") is not None for y in years)
+    has_net_debt_iss = any((py.get(str(y)) or {}).get("net_debt_issued_yi") is not None for y in years)
+
+    hdr = "| 资本配置五方向（" + amt_unit + " / 亿股 / %） | " + " | ".join(str(y) for y in years) + " | 累计 / 变动 |"
+    sep = "|---|" + "|".join(["---:"] * (len(years) + 1)) + "|"
+
+    gw_tail = (
+        f"{ct['goodwill_start_yi']:.2f}→{ct['goodwill_end_yi']:.2f}"
+        if (ct.get("goodwill_start_yi") is not None and ct.get("goodwill_end_yi") is not None)
+        else "—"
+    )
+    rows: list[tuple[str, str, Any, str]] = [
+        ("经营现金流（OCF）", "ocf_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("ocf_sum_yi"), ".2f")),
+        ("资本开支（CapEx）", "capex_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("capex_sum_yi"), ".2f")),
+        ("自由现金流（FCF）", "fcf_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("fcf_sum_yi"), ".2f")),
+        ("非 CapEx 投资净流（并购代理）", "non_capex_cfi_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("non_capex_cfi_sum_yi"), ".2f")),
     ]
+    if has_acq:
+        rows.append(("直接并购净支出", "acquisitions_paid_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("acquisitions_paid_sum_yi"), ".2f")))
+    rows.extend([
+        ("商誉", "goodwill_yi", lambda v: f"{v:.2f}", gw_tail),
+        ("现金分红", "dividends_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("div_sum_yi"), ".2f")),
+        ("股票回购", "buyback_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("bb_sum_yi"), ".2f")),
+    ])
+    if has_sbc:
+        rows.append(("股权激励费用（SBC）", "sbc_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("sbc_sum_yi"), ".2f")))
+    if has_net_debt_iss:
+        rows.append(("净发债额", "net_debt_issued_yi", lambda v: f"{v:+.2f}", _fmt_cell(ct.get("net_debt_issued_sum_yi"), "+.2f")))
+    rows.extend([
+        ("净外部融资代理", "net_external_financing_yi", lambda v: f"{v:+.2f}", _fmt_cell(ct.get("net_external_financing_sum_yi"), "+.2f")),
+        ("期末总股本（亿股）", "shares_yi", lambda v: f"{v:.3f}", _fmt_cell(ct.get("shares_change_pct"), "+.1f", "%")),
+        ("总有息负债", "total_debt_yi", lambda v: f"{v:.2f}", _fmt_cell(ct.get("debt_delta_yi"), "+.2f")),
+        ("含商誉全投入资本回报率（ROIC）", "roic_incl_gw_pct", lambda v: f"{v:.1f}%", _fmt_cell(ct.get("roic_incl_gw_median_pct"), ".1f", "%", prefix="中位 ")),
+    ])
+
     out = [hdr, sep]
-    for lbl, key, fmt in rows:
+    for lbl, key, fmt, tail in rows:
         cells = []
         for y in years:
             val = (py.get(str(y)) or {}).get(key)
             cells.append(fmt(val) if val is not None else "—")
-        out.append(f"| {lbl} | " + " | ".join(cells) + " |")
+        out.append(f"| {lbl} | " + " | ".join(cells) + f" | {tail} |")
 
     notes: list[str] = []
-    if ct.get("div_sum_yi") is not None or ct.get("bb_sum_yi") is not None:
+    span = ct.get("span_years", "统计窗")
+    if ct.get("ocf_sum_yi") is not None and ct.get("fcf_sum_yi") is not None:
+        cap_s = f"{ct['capex_sum_yi']:.2f}" if ct.get("capex_sum_yi") is not None else "—"
+        cap_pct = f"{ct['capex_to_ocf_pct']:.1f}%" if ct.get("capex_to_ocf_pct") is not None else "—"
         notes.append(
-            f"{ct.get('span_years', '统计窗')} 累计分红 {ct.get('div_sum_yi') if ct.get('div_sum_yi') is not None else '—'} {amt_unit}"
-            f"、累计回购 {ct.get('bb_sum_yi') if ct.get('bb_sum_yi') is not None else '—'} {amt_unit}"
+            f"{span} 累计经营现金流（OCF）{ct['ocf_sum_yi']:.2f} {amt_unit}、"
+            f"资本开支（CapEx）{cap_s} {amt_unit}（占经营现金流 {cap_pct}）、"
+            f"自由现金流（FCF）{ct['fcf_sum_yi']:.2f} {amt_unit}"
         )
+    if ct.get("div_sum_yi") is not None or ct.get("bb_sum_yi") is not None:
+        div_s = f"{ct['div_sum_yi']:.2f}" if ct.get("div_sum_yi") is not None else "—"
+        bb_s = f"{ct['bb_sum_yi']:.2f}" if ct.get("bb_sum_yi") is not None else "—"
+        ret_part = ""
+        if ct.get("shareholder_return_sum_yi") is not None:
+            ret_pct = f"{ct['shareholder_return_to_fcf_pct']:.1f}%" if ct.get("shareholder_return_to_fcf_pct") is not None else "—"
+            ret_part = f"（分红与回购合计 {ct['shareholder_return_sum_yi']:.2f} {amt_unit}，占自由现金流 {ret_pct}）"
+        notes.append(f"累计分红 {div_s} {amt_unit}、累计回购 {bb_s} {amt_unit}{ret_part}")
+    if ct.get("funding_verdict"):
+        ext_bits: list[str] = []
+        if ct.get("net_external_financing_sum_yi") is not None:
+            ext_bits.append(f"净外部融资代理 {ct['net_external_financing_sum_yi']:+.2f} {amt_unit}")
+        if ct.get("debt_delta_yi") is not None:
+            ext_bits.append(f"有息负债（{ct.get('debt_span') or span}）净增 {ct['debt_delta_yi']:+.2f} {amt_unit}")
+        if ct.get("net_debt_issued_sum_yi") is not None:
+            ext_bits.append(f"直接发债净额 {ct['net_debt_issued_sum_yi']:+.2f} {amt_unit}")
+        ext_s = f"（{'，'.join(ext_bits)}）" if ext_bits else ""
+        notes.append(f"资金来源判定：{ct['funding_verdict']}{ext_s}")
     if ct.get("shares_change_pct") is not None:
-        notes.append(f"期末股本净变动 {ct['shares_change_pct']:+.1f}%")
+        wsh_s = (
+            f"（加权平均股数 {ct.get('weighted_shares_span')} 变动 {ct['weighted_shares_change_pct']:+.1f}%）"
+            if ct.get("weighted_shares_change_pct") is not None
+            else ""
+        )
+        notes.append(f"期末总股本（{ct.get('shares_span') or span}）净变动 {ct['shares_change_pct']:+.1f}%{wsh_s}")
+    if ct.get("sbc_sum_yi") is not None:
+        sbc_bits = [f"覆盖 {ct.get('sbc_years_count')} 年"]
+        if ct.get("sbc_to_ocf_pct") is not None:
+            sbc_bits.append(f"占同期经营现金流 {ct['sbc_to_ocf_pct']:.1f}%")
+        if ct.get("net_buyback_after_sbc_yi") is not None:
+            sbc_bits.append(f"扣激励后净回购 {ct['net_buyback_after_sbc_yi']:.2f} {amt_unit}")
+        notes.append(f"累计股权激励费用（SBC）{ct['sbc_sum_yi']:.2f} {amt_unit}（{'，'.join(sbc_bits)}）")
     if ct.get("buyback_timing_verdict"):
         notes.append(f"回购市盈率（PE）择时：{ct['buyback_timing_verdict']}")
-    if ct.get("net_financing_inflow_years"):
-        notes.append(f"融资净流入年份：{ct['net_financing_inflow_years']}")
+    if ct.get("roic_incl_gw_median_pct") is not None:
+        basis = str(ct.get("roic_incl_gw_basis") or "NOPAT ÷ 期末投入资本（含商誉）")
+        if "NOPAT" in basis and "税后净营业利润" not in basis:
+            basis = basis.replace("NOPAT", "税后净营业利润（NOPAT）", 1)
+        ma_evs = ct.get("major_ma_events") or []
+        ma_str = ""
+        if ma_evs:
+            parts = []
+            for ev in ma_evs:
+                pre_s = f"{ev['roic_pre_avg_pct']:.1f}%" if ev.get("roic_pre_avg_pct") is not None else "—"
+                cur_s = f"{ev['roic_year_pct']:.1f}%" if ev.get("roic_year_pct") is not None else "—"
+                post_s = f"{ev['roic_post_avg_pct']:.1f}%" if ev.get("roic_post_avg_pct") is not None else "—"
+                out_s = f"{ev['ma_outflow_yi']:.2f} {amt_unit}" if ev.get("ma_outflow_yi") is not None else "—"
+                parts.append(f"{ev['year']}年（{out_s}）：前 {pre_s} → 当年 {cur_s} → 后 {post_s}")
+            ma_str = "；重大并购前后含商誉 ROIC：" + " / ".join(parts)
+        notes.append(
+            f"含商誉投入资本回报率（ROIC，口径：{basis}）"
+            f"中位数 {ct['roic_incl_gw_median_pct']:.1f}%、最新 {ct['roic_incl_gw_latest_pct']:.1f}%{ma_str}"
+        )
     if notes:
         out.append("")
         out.append("- **资本配置汇总**：" + "；".join(notes) + "。")
@@ -387,6 +468,15 @@ def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, A
             val = row.get(src_k)
             if isinstance(val, (int, float)):
                 ring_gt.setdefault(dst_k, []).append(float(val))
+    cap_totals = (summary.get("outsiders_capital_allocation") or {}).get("totals") or {}
+    for src_k, dst_k in (
+        ("ocf_sum_yi", "ocf"),
+        ("capex_sum_yi", "capex"),
+        ("fcf_sum_yi", "fcf"),
+    ):
+        val = cap_totals.get(src_k)
+        if isinstance(val, (int, float)):
+            ring_gt.setdefault(dst_k, []).append(float(val))
     pool = (dossier or {}).get("ground_truth_pool") or {}
     return _HC.merge_ground_truth_pools(pool, ring_gt)
 

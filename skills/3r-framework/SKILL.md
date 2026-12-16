@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.1.2
+version: 3.1.3
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -31,7 +31,7 @@ description: >
    ```bash
    python3 scripts/run_3r_check.py <bundle.json>   # 先 validate_market.py，再跑 6 个核心计算器
    ```
-   依次运行 `scripts/consistency.py`（十年营收/净利一致性）、`scripts/pricing_power.py`（**B3 提价权量化检验**）、`scripts/gold_content.py`（含金量与留存 $1）、`scripts/shareholder_return.py`（融资与摊薄）、`scripts/roiic.py`（ROIIC 记分卡 v2）与 `scripts/pe_percentile.py`（10 年 PE 分位）。按需补充：`scripts/market_position.py`（鱼塘双份额，内置 `scripts/data/restated.json`）、`scripts/buyback_percentile.py`（回购买点分位）、`scripts/annual_cf_extract.py`（A 股原文 CF）或 `scripts/annual_series_extract.py`（港股 CapEx 两行合计）。
+   依次运行 `scripts/consistency.py`（十年营收/净利一致性）、`scripts/pricing_power.py`（**B3 提价权量化检验**）、`scripts/gold_content.py`（含金量与留存 $1）、`scripts/shareholder_return.py`（融资与摊薄）、`scripts/roiic.py`（ROIIC 记分卡 v2）与 `scripts/pe_percentile.py`（10 年 PE 分位）。按需补充：`scripts/capital_allocation.py`（P1 十年五方向资本配置与含商誉并购 ROIC 总账）、`scripts/market_position.py`（鱼塘双份额，内置 `scripts/data/restated.json`）、`scripts/buyback_percentile.py`（回购买点分位）、`scripts/annual_cf_extract.py`（A 股原文 CF）或 `scripts/annual_series_extract.py`（港股 CapEx 两行合计）。
 3. **Step 3 主线估值与温度计**：常态主线跑 `scripts/dcf_scenario.py`（三情景 DCF）与 `scripts/implied_growth_revalue.py`（Reverse DCF 反推现价隐含 10 年 `g`），重资产/周期/公用事业/烟蒂标的再触发 `adapters/heavy-asset-g3.md`（`scripts/g3_valuation.py`）。
 4. **Step 4 L1 原文与电话会核实**：用 `scripts/filings_grep.py` 与 `scripts/txt_table_windows.py` 核对近 2–4 期年报/电话会：提价纪录与 ASP 量价（对照 `pricing_power.py`）、未来 2–3 年 CapEx 指引（**没查纪要禁拍脑袋写悲观情景**）、3–5 年战略承诺兑现度（`references/strategy-drift-research.md`）、分红回购与 SBC。注：美港股 10-K 受法务审稿约束极少写「错误/遗憾」，错认词族仅作可选参考，不作否决依据。
 5. **Step 5 排雷联动与定级确认**：若净现比持续 `<0.7`、应收异常或商誉高企，调用 `../risk-scan/SKILL.md` 排雷核查；汇总形成 2×2 总表、定级、理想买入区间与卖出三线。
@@ -50,7 +50,7 @@ description: >
 | **B4** | 自由现金流转化与消耗 | 10 年 `OCF/归母净利 ≥ 0.8` 且 `CapEx/净利 ≤ 50%`（区分维持性 vs 扩张性，港股按现金两行合计）；持续 `<0.7` 踢去 `../risk-scan/SKILL.md`；特殊金融/平台并列替代现金流指标 | `gold_content.py` |
 | **B5** | 资本复利引擎（ROIC/ROIIC） | 10 年无杠杆 ROIC 与 ROE（拆杠杆/回购缩表双口径）>15%；增量 `ROIIC` 形态判档（`ΔE/ΔIC` 波动 `>±30%` 用 `--np-file` 清噪）；从「利润率 vs 周转率」归因「人无我有」还是「效率领先」 | `roiic.py` + `gold_content.py` |
 | **B6** | 护城河侵蚀因子 | 列出最可能杀死或啃食壁垒的 2–3 股结构力量，每条直接绑定可观测季度指标与文末 `H1–H5` 阈值 | 直连 `Q3` 证伪门 |
-| **P1** | **10 年资本配置总账** | FCF 五分账（主业再投 / 并购与商誉减值 / CFF 实付分红，禁 DPS×股本倒推 / 真注销回购与买点分位 / 增发融资）+ **留存 $1 创造 ≥ $1 市值**（含 PE 诚实性注）+ 股东总账 MOIC | `gold_content.py` `shareholder_return.py` `buyback_percentile.py` + **`Q2` 门** |
+| **P1** | **10 年资本配置总账** | FCF 五分账（主业再投 / 并购与商誉减值及含商誉 ROIC 追踪 / CFF 实付分红，禁 DPS×股本倒推 / 真注销回购、十年总股本缩减、SBC 占比与买点分位 / 增发发债与是否举债撑回购判定）+ **留存 $1 创造 ≥ $1 市值**（含 PE 诚实性注）+ 股东总账 MOIC；**严禁拿单季切片替代十年总账** | `capital_allocation.py` `gold_content.py` `shareholder_return.py` `buyback_percentile.py` + **`Q2` 门** |
 | **P2** | **诚信与利益一致三红线** | ① **小股东保护**（关联输送/资金占用/高溢价跨界/低位圈钱）；② **SBC 与激励**（SBC 占真实利润比、行权锚定 ROIC）；③ **3–5 年战略承诺兑现度**（`references/strategy-drift-research.md`）。收口两问：私有化会这么干吗？能安心睡 5 年吗？ | `filings_grep.py` / **掏空实锤 = ❌** |
 | **V1** | **Right Price（主线估值）** | 常态化扣非/扣 SBC 盈利基数；保守三情景 DCF（`r ≥ 10Y国债+溢价`，悲观绑电话会指引）；**Reverse DCF 反推现价隐含 10 年 g**（安全边际成立 = 买点对应 `g ≤ 0`）；10 年 PE 分位（>70% 收紧、>90% 禁买）→ 输出买入区间与卖出三线 | `dcf_scenario.py` `implied_growth_revalue.py` `pe_percentile.py` + **`V1` 门** |
 

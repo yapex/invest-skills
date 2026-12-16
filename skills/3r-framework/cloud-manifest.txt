@@ -24,6 +24,7 @@ scripts/consistency.py
 scripts/pricing_power.py
 scripts/gold_content.py
 scripts/shareholder_return.py
+scripts/capital_allocation.py
 scripts/roiic.py
 scripts/pe_percentile.py
 scripts/buyback_percentile.py

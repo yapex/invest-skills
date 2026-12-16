@@ -5,10 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
-import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +17,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import _common  # noqa: E402
+import capital_allocation  # noqa: E402
 import pricing_power  # noqa: E402
 
 SKILL_DIR = _SCRIPT_DIR.parent
@@ -137,173 +136,15 @@ def _compute_buyback_pe_timing(
     bb_by_year: dict[int, float],
 ) -> tuple[Optional[float], str]:
     """Compute value-weighted PE-TTM percentile across positive buyback years (Thorndike timing)."""
-    positive_years = {y: abs(v) for y, v in bb_by_year.items() if isinstance(v, (int, float)) and abs(v) > 0}
-    if not positive_years:
-        return None, "无显著回购"
-    monthly: dict[str, float] = {}
-    try:
-        pe_items = _common.market_series(bundle, "pe_ttm")
-    except ValueError:
-        return None, "PE 序列单位不合规，暂不判择时"
-    for d, v in pe_items:
-        if isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) > 0:
-            monthly[str(d)[:7]] = float(v)
-    seq_pes = list(monthly.values())
-    if len(seq_pes) < 20:
-        return None, f"PE 月度样本不足（{len(seq_pes)}<20 个月），暂不判择时"
-    weighted_pairs: list[tuple[float, float]] = []
-    for yr, amt in positive_years.items():
-        yr_pes = [pv for ym, pv in monthly.items() if ym.startswith(f"{yr}-")]
-        if not yr_pes:
-            continue
-        med_pe = statistics.median(yr_pes)
-        pct = sum(1 for p in seq_pes if p <= med_pe) / len(seq_pes) * 100.0
-        weighted_pairs.append((amt, pct))
-    if not weighted_pairs:
-        return None, "回购年份超出 10 年 PE 序列窗口，暂不判择时"
-    total_amt = sum(a for a, _ in weighted_pairs)
-    w_pct = round(sum(a * p for a, p in weighted_pairs) / total_amt, 1)
-    if w_pct < 30.0:
-        verdict = f"✅ 低位理性回购（金额加权 {w_pct:.1f}% 分位 <30%）"
-    elif w_pct <= 70.0:
-        verdict = f"⚠️ 中性择时（金额加权 {w_pct:.1f}% 分位，30–70%）"
-    else:
-        verdict = f"❌ 高位接盘隐患（金额加权 {w_pct:.1f}% 分位 >70%）"
-    return w_pct, verdict
+    return capital_allocation.compute_buyback_pe_timing(bundle, bb_by_year)
 
 
 def _build_outsiders_capital_ledger(bundle: dict[str, Any], dossier: dict[str, Any]) -> dict[str, Any]:
     """Compile 10-year 5-lever The Outsiders capital allocation ledger from bundle + manifest."""
-    yi = _common.YI
-    ocf_m = _common.fy(bundle, "operating_cash_flow")
-    cap_m = _common.fy(bundle, "capital_expenditure")
-    cfi_m = _common.fy(bundle, "investing_cash_flow")
-    rd_m = _common.fy(bundle, "rd_expense")
-    div_m = _common.fy(bundle, "dividends_paid")
-    bb_m = _common.fy(bundle, "buyback_paid")
-    sh_m = _common.fy(bundle, "total_shares")
-    gw_m = _common.fy(bundle, "goodwill")
-    ta_m = _common.fy(bundle, "total_assets")
-    eq_m = _common.fy(bundle, "parent_equity") or _common.fy(bundle, "total_equity")
-    td_m = _common.fy(bundle, "total_debt")
-    std_m = _common.fy(bundle, "short_term_debt")
-    ltd_m = _common.fy(bundle, "long_term_debt")
-    cash_m = _common.fy(bundle, "cash_and_equivalents")
-    cff_m = _common.fy(bundle, "financing_cash_flow")
-
-    years = sorted(
-        set(ocf_m) | set(cap_m) | set(div_m) | set(bb_m) | set(gw_m) | set(sh_m),
-        reverse=True,
-    )[:10]
-    if not years:
-        return {"years": [], "per_year": {}, "totals": {}}
-
-    per_year: dict[str, dict[str, Optional[float]]] = {}
-    for y in years:
-        ocf = ocf_m.get(y)
-        cap = abs(cap_m[y]) if y in cap_m else None
-        cfi = cfi_m.get(y)
-        fcf = (ocf - cap) if (ocf is not None and cap is not None) else None
-        # Investing cash flow is negative for outflows; adding back abs(CapEx) isolates net M&A/investment flows
-        non_capex_cfi = (cfi + cap) if (cfi is not None and cap is not None) else None
-        debt = td_m.get(y)
-        if debt is None and (y in std_m or y in ltd_m):
-            debt = float(std_m.get(y) or 0.0) + float(ltd_m.get(y) or 0.0)
-        cash = cash_m.get(y)
-        per_year[str(y)] = {
-            "ocf_yi": round(ocf / yi, 2) if ocf is not None else None,
-            "capex_yi": round(cap / yi, 2) if cap is not None else None,
-            "fcf_yi": round(fcf / yi, 2) if fcf is not None else None,
-            "non_capex_cfi_yi": round(non_capex_cfi / yi, 2) if non_capex_cfi is not None else None,
-            "goodwill_yi": round(abs(gw_m[y]) / yi, 2) if y in gw_m else None,
-            "dividends_yi": round(abs(div_m[y]) / yi, 2) if y in div_m else None,
-            "buyback_yi": round(abs(bb_m[y]) / yi, 2) if y in bb_m else None,
-            "shares_yi": round(sh_m[y] / yi, 3) if y in sh_m else None,
-            "total_debt_yi": round(debt / yi, 2) if debt is not None else None,
-            "net_debt_yi": round((debt - cash) / yi, 2) if (debt is not None and cash is not None) else None,
-            "cff_yi": round(cff_m[y] / yi, 2) if y in cff_m else None,
-            "rd_yi": round(abs(rd_m[y]) / yi, 2) if y in rd_m else None,
-        }
-
-    def _sum_col(key: str) -> Optional[float]:
-        vals = [per_year[str(y)][key] for y in years if per_year[str(y)][key] is not None]
-        return round(sum(vals), 2) if vals else None
-
-    ocf_sum = _sum_col("ocf_yi")
-    cap_sum = _sum_col("capex_yi")
-    fcf_sum = _sum_col("fcf_yi")
-    rd_sum = _sum_col("rd_yi")
-    non_cap_sum = _sum_col("non_capex_cfi_yi")
-    div_sum = _sum_col("dividends_yi")
-    bb_sum = _sum_col("buyback_yi")
-
-    yrs_asc = sorted(years)
-    gw_pairs = [(y, per_year[str(y)]["goodwill_yi"]) for y in yrs_asc if per_year[str(y)]["goodwill_yi"] is not None]
-    max_gw_jump: Optional[dict[str, Any]] = None
-    for idx in range(1, len(gw_pairs)):
-        y_cur, g_cur = gw_pairs[idx]
-        _, g_prev = gw_pairs[idx - 1]
-        delta = round(g_cur - g_prev, 2)
-        if max_gw_jump is None or delta > max_gw_jump["delta_yi"]:
-            max_gw_jump = {"year": y_cur, "delta_yi": delta}
-
-    sh_pairs = [per_year[str(y)]["shares_yi"] for y in yrs_asc if per_year[str(y)]["shares_yi"] is not None]
-    sh_chg_pct = round((sh_pairs[-1] - sh_pairs[0]) / sh_pairs[0] * 100.0, 1) if (len(sh_pairs) >= 2 and sh_pairs[0]) else None
-
-    xbrl_sup = dossier.get("xbrl_supplemental") or {}
-    sbc_vals: list[float] = []
-    for y in years:
-        rec = xbrl_sup.get(f"FY{y}")
-        if isinstance(rec, dict) and isinstance(rec.get("sbc_expense"), (int, float)):
-            # xbrl_supplemental records USD_mn; divide by 100 -> 亿
-            sbc_vals.append(float(rec["sbc_expense"]) / 100.0)
-    sbc_sum = round(sum(sbc_vals), 2) if sbc_vals else None
-
-    w_pe_pct, timing_verdict = _compute_buyback_pe_timing(bundle, bb_m)
-
-    debt_pairs = [per_year[str(y)]["total_debt_yi"] for y in yrs_asc if per_year[str(y)]["total_debt_yi"] is not None]
-    latest_y = years[0]
-    latest_gw = per_year[str(latest_y)]["goodwill_yi"]
-    latest_ta = (ta_m[latest_y] / yi) if latest_y in ta_m else None
-    latest_eq = (eq_m[latest_y] / yi) if latest_y in eq_m else None
-    latest_nd = per_year[str(latest_y)]["net_debt_yi"]
-    latest_ocf = per_year[str(latest_y)]["ocf_yi"]
-    inflow_years = [y for y in yrs_asc if (per_year[str(y)]["cff_yi"] or 0.0) > 0.1]
-
-    totals = {
-        "span_years": f"{yrs_asc[0]}–{yrs_asc[-1]}" if len(yrs_asc) >= 2 else str(yrs_asc[0]),
-        "years_count": len(years),
-        "ocf_sum_yi": ocf_sum,
-        "capex_sum_yi": cap_sum,
-        "capex_to_ocf_pct": round(cap_sum / ocf_sum * 100.0, 1) if (cap_sum is not None and ocf_sum) else None,
-        "fcf_sum_yi": fcf_sum,
-        "rd_sum_yi": rd_sum,
-        "non_capex_cfi_sum_yi": non_cap_sum,
-        "goodwill_start_yi": gw_pairs[0][1] if gw_pairs else None,
-        "goodwill_end_yi": gw_pairs[-1][1] if gw_pairs else None,
-        "goodwill_peak_yi": max((g for _, g in gw_pairs), default=None),
-        "max_goodwill_jump": max_gw_jump,
-        "latest_goodwill_to_assets_pct": round(latest_gw / latest_ta * 100.0, 1) if (latest_gw is not None and latest_ta) else None,
-        "latest_goodwill_to_equity_pct": round(latest_gw / latest_eq * 100.0, 1) if (latest_gw is not None and latest_eq) else None,
-        "div_sum_yi": div_sum,
-        "div_to_fcf_pct": round(div_sum / fcf_sum * 100.0, 1) if (div_sum is not None and fcf_sum and fcf_sum > 0) else None,
-        "positive_div_years": sum(1 for y in years if (per_year[str(y)]["dividends_yi"] or 0.0) > 0),
-        "bb_sum_yi": bb_sum,
-        "bb_to_fcf_pct": round(bb_sum / fcf_sum * 100.0, 1) if (bb_sum is not None and fcf_sum and fcf_sum > 0) else None,
-        "shares_start_yi": sh_pairs[0] if sh_pairs else None,
-        "shares_end_yi": sh_pairs[-1] if sh_pairs else None,
-        "shares_change_pct": sh_chg_pct,
-        "sbc_sum_yi": sbc_sum,
-        "buyback_weighted_pe_pct": w_pe_pct,
-        "buyback_timing_verdict": timing_verdict,
-        "debt_start_yi": debt_pairs[0] if debt_pairs else None,
-        "debt_end_yi": debt_pairs[-1] if debt_pairs else None,
-        "debt_peak_yi": max(debt_pairs, default=None),
-        "latest_net_debt_yi": latest_nd,
-        "net_debt_to_ocf": round(latest_nd / latest_ocf, 2) if (latest_nd is not None and latest_ocf) else None,
-        "net_financing_inflow_years": inflow_years,
-    }
-    return {"years": years, "per_year": per_year, "totals": totals}
+    return capital_allocation.compute_capital_allocation_ledger(
+        bundle,
+        xbrl_supplemental=dossier.get("xbrl_supplemental") or {},
+    )
 
 
 def _select_qualitative_evidence(
@@ -413,36 +254,10 @@ def _build_brief_3r(
     ])
 
     cap = summary.get("outsiders_capital_allocation") or {}
-    cap_years = cap.get("years") or []
-    cap_py = cap.get("per_year") or {}
-    ct = cap.get("totals") or {}
     amt_u = summary["amount_unit"]
-    if cap_years:
-        gw_jump = ct.get("max_goodwill_jump")
-        gw_jump_s = f"{gw_jump['year']}年 +{gw_jump['delta_yi']} {amt_u}" if gw_jump else "无显著跃升"
-        lines.extend([
-            "",
-            f"## 《商界局外人》十年资本配置五方向预计算总账（{ct.get('span_years', '')}）",
-            f"- **① 有机再投资**：累计 OCF {ct.get('ocf_sum_yi')} {amt_u} / CapEx {ct.get('capex_sum_yi')} {amt_u}（占 OCF {ct.get('capex_to_ocf_pct')}%）/ FCF {ct.get('fcf_sum_yi')} {amt_u}；累计研发 {ct.get('rd_sum_yi')} {amt_u}",
-            f"- **② 并购与剥离**：非 CapEx 投资现金净流合计 {ct.get('non_capex_cfi_sum_yi')} {amt_u}（负=净并购支出，正=剥离回笼）；商誉 {ct.get('goodwill_start_yi')} → 峰 {ct.get('goodwill_peak_yi')} → 末 {ct.get('goodwill_end_yi')} {amt_u}（最大单年跃升：{gw_jump_s}；商誉/总资产 {ct.get('latest_goodwill_to_assets_pct')}% / 占权益 {ct.get('latest_goodwill_to_equity_pct')}%）",
-            f"- **③ 现金分红**：累计实付分红 {ct.get('div_sum_yi')} {amt_u}（占 FCF {ct.get('div_to_fcf_pct')}%，正分红 {ct.get('positive_div_years')}/{ct.get('years_count')} 年）",
-            f"- **④ 回购与择时**：累计回购 {ct.get('bb_sum_yi')} {amt_u}（占 FCF {ct.get('bb_to_fcf_pct')}%）；期末总股本 {ct.get('shares_start_yi')} → {ct.get('shares_end_yi')} 亿股（净变动 {ct.get('shares_change_pct')}%）；已归集股权激励 SBC {ct.get('sbc_sum_yi')} {amt_u}；回购择时：{ct.get('buyback_timing_verdict')}",
-            f"- **⑤ 债务与股权融资纪律**：有息负债 {ct.get('debt_start_yi')} → 峰 {ct.get('debt_peak_yi')} → 末 {ct.get('debt_end_yi')} {amt_u}；最新净债务 {ct.get('latest_net_debt_yi')} {amt_u}（净债务/OCF = {ct.get('net_debt_to_ocf')}x）；筹资净流入（再融资/发债）年份：{ct.get('net_financing_inflow_years') or '无'}",
-            "",
-            f"| 资本配置科目（{amt_u} / 亿股） | " + " | ".join(str(y) for y in cap_years) + " |",
-            "|---|" + "|".join(["---:"] * len(cap_years)) + "|",
-        ])
-        for lbl, key in (
-            ("自由现金流(FCF)", "fcf_yi"),
-            ("非CapEx投资流(并购代理)", "non_capex_cfi_yi"),
-            ("商誉", "goodwill_yi"),
-            ("现金分红", "dividends_yi"),
-            ("股票回购", "buyback_yi"),
-            ("期末总股本(亿股)", "shares_yi"),
-            ("总有息负债", "total_debt_yi"),
-        ):
-            vals = [str(cap_py[str(y)].get(key) if cap_py[str(y)].get(key) is not None else "—") for y in cap_years]
-            lines.append(f"| {lbl} | " + " | ".join(vals) + " |")
+    cap_md = capital_allocation.format_ledger_markdown(cap, amt_u)
+    if cap_md:
+        lines.extend(["", cap_md])
 
     curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=6500)
     lines.extend([
@@ -499,7 +314,7 @@ def _build_brief_3r(
         "- **B4–B5 含金量与复利引擎**：...（含 FCF 转化与 ROIIC 形态/档位）",
         "- **B6 侵蚀因子**：...",
         "<!-- BLOCK: people -->",
-        "- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：分别逐一评价 ①有机再投资（CapEx/OCF 与 ROIIC 档位）、②并购与剥离（非 CapEx 投资流、商誉峰值/减值与代表性并购得失 [1]）、③现金分红占比、④回购真注销率与按 PE 分位加权择时表现、⑤有息负债/股权融资纪律，并给出留存 1 元创造市值与股东总账 MOIC。",
+        "- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：**严禁以最新单季/单期季报替代十年总账**（最新季报仅可在段落末用一句附注观察趋势是否延续）。必须按十年合计序列逐一回答：① 有机再投资（十年累计 OCF、CapEx、FCF、CapEx/OCF 占比与 ROIIC 档位）；② 并购与剥离（十年非 CapEx 投资流/直接并购支出、商誉跃升与重大并购年份前后含商誉 ROIC 验证 [1]，若更早并购标的超出本地年报窗口，必须引用 L1 金额与 ROIC 序列并显式声明「本地年报窗口边界」而**严禁编造**）；③ 分红+回购合计占 FCF 比例与资金来源闭环（是否靠净举债/发债撑起回购，照录或复核上方 `资金判定`）；④ 十年总股本净缩减幅度（注清起止年份并用加权股本交叉核验）、累计 SBC 及占 OCF/回购比、扣 SBC 后净回购与市盈率（PE）分位加权择时表现；⑤ 有息负债与外部融资纪律，并给出留存 1 元创造市值与股东总账 MOIC。",
         "- **P2 诚信、战略漂移与坦诚认错（三红线 + 跨年核销）**：① **3–5 年战略承诺兑现与漂移核销**（列出历史明确带年份的战略目标 → 实际结局[兑现/合理撤回/静默消失] → 理由可信度 → 核心指标是否停披，把「商业判断」与「披露纪律」分开打分并标 🟢/🟡/🔴 [2]）；② **坦诚认错与面对逆风**：核查年报/电话会管理层对失误、重组、减值或增速放缓的直面程度，若仅凭当前本地 10-K/电话会未见更早股东信或完整 CD&A，须显式声明「本地材料窗口边界」而**严禁编造**；③ 小股东保护与股权激励（SBC）考核锚点；④ 收口两问：若私有化全部自营会这样配资吗？能安心持有睡 5 年吗？",
         "<!-- BLOCK: price_narrative -->",
         "理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/极端高估 **{{dcf.sell_extreme}}**。",

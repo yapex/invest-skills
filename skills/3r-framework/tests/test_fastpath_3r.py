@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 SAMPLE_BUNDLE = SKILL_DIR / "examples" / "sample-bundle.json"
@@ -375,7 +377,7 @@ def test_3r_outsiders_five_lever_ledger_untruncated_calculators_and_hydration(tm
 
     b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
     fields = b["fields"]
-    years_all = sorted(k for k in fields["parent_net_profit"]["values"] if k.startswith("FY"))
+    years_all = sorted(k for k in fields["parent_net_profit"]["values"] if len(k) == 6 and k.startswith("FY"))
     cap_unit = str((fields.get("capital_expenditure") or {}).get("unit") or "CNY")
     cap_mult = 1e6 if cap_unit.endswith("_mn") else 1.0
     # Enrich FY entries with goodwill, M&A/investing outflows, buybacks, debt, and monthly PE series
@@ -513,3 +515,259 @@ def test_3r_outsiders_five_lever_ledger_untruncated_calculators_and_hydration(tm
         report_txt = out_md.read_text(encoding="utf-8")
         assert "非 CapEx 投资净流（并购代理）" in report_txt
         assert "资本配置汇总" in report_txt
+
+
+def test_3r_capital_allocation_full_ledger_debt_funding_sbc_and_ma_roic(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    cap_script = SCRIPTS_DIR / "capital_allocation.py"
+    assert cap_script.is_file(), f"missing {cap_script}"
+    help_proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(cap_script), "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert help_proc.returncode == 0, f"capital_allocation.py --help failed: {help_proc.stderr}"
+
+    raw_us = SAMPLE_BUNDLE.read_text(encoding="utf-8").replace("CNY", "USD")
+    b = json.loads(raw_us)
+    b["meta"]["market"] = "us"
+    b["meta"]["company"] = "US Capital Test Corp"
+    b["meta"]["code"] = "USCAP"
+    b["meta"]["currency"] = "USD"
+    b["meta"]["quote_currency"] = "USD"
+    b["meta"]["fiscal_year_end"] = "12-31"
+    b["meta"]["data_through"] = "FY2026Q3"
+
+    fields = b["fields"]
+    # US contract: use sga_expense instead of sell_expense, and remove CN-only deduct_profit
+    sell_entry = fields.pop("sell_expense", None)
+    if sell_entry:
+        fields["sga_expense"] = sell_entry
+    fields.pop("deduct_profit", None)
+    # Remove total_debt if present; rely strictly on interest_bearing_debt
+    fields.pop("total_debt", None)
+
+    years_all = sorted(k for k in fields["parent_net_profit"]["values"] if len(k) == 6 and k.startswith("FY"))
+    # Set deterministic 10y flows in USD_mn (100 USD_mn = 1 亿 USD):
+    # OCF ~ 20/yr -> 200 亿 total, CapEx ~ 2/yr -> 20 亿 total, FCF ~ 180 亿 total
+    # Dividends ~ 4/yr -> 40 亿, Buybacks ~ 10/yr -> 100 亿 (return = 140 亿 <= 180 亿 FCF)
+    # Major M&A in 2017 (35 亿) & 2021 (45 亿) -> total non-CapEx CFI = -80 亿 -> FCF after return & M&A = -40 亿
+    # Net debt issuance in 2017 (+20 亿) & 2021 (+25 亿) -> CFF > 0 in 2017 & 2021
+    ocf_yi_map = {2016: 12.0, 2017: 14.0, 2018: 16.0, 2019: 17.0, 2020: 19.0, 2021: 21.0, 2022: 22.0, 2023: 24.0, 2024: 26.0, 2025: 29.0}
+    cap_yi_map = {y: 2.0 for y in ocf_yi_map}
+    div_yi_map = {y: 4.0 for y in ocf_yi_map}
+    bb_yi_map = {y: 10.0 for y in ocf_yi_map}
+    ma_yi_map = {y: (35.0 if y == 2017 else (45.0 if y == 2021 else 0.0)) for y in ocf_yi_map}
+    cff_yi_map = {y: (12.0 if y == 2017 else (15.0 if y == 2021 else -14.0)) for y in ocf_yi_map}
+    gw_yi_map = {2017: 25.0, 2018: 25.0, 2019: 25.0, 2020: 25.0, 2021: 65.0, 2022: 65.0, 2023: 65.0, 2024: 65.0, 2025: 65.0}
+    debt_yi_map = {2017: 40.0, 2018: 40.0, 2019: 40.0, 2020: 40.0, 2021: 65.0, 2022: 65.0, 2023: 65.0, 2024: 65.0, 2025: 65.0}
+    sh_yi_map = {2017: 2.000, 2018: 1.980, 2019: 1.950, 2020: 1.920, 2021: 1.900, 2022: 1.870, 2023: 1.850, 2024: 1.820, 2025: 1.800}
+    wsh_yi_map = {2016: 2.040, 2017: 2.010, 2018: 1.990, 2019: 1.965, 2020: 1.935, 2021: 1.910, 2022: 1.885, 2023: 1.860, 2024: 1.835, 2025: 1.810}
+
+    fields["weighted_avg_shares"] = {"unit": "shares_mn", "cumulative": False, "values": {}}
+    fields["total_profit"] = {"unit": "USD_mn", "cumulative": True, "values": {}}
+    fields["income_tax"] = {"unit": "USD_mn", "cumulative": True, "values": {}}
+
+    for pk in years_all:
+        yr = int(pk[2:6])
+        pe = fields["parent_net_profit"]["values"][pk]["period_end"]
+        src = {"tier": "L1", "file": "uscap_an.txt", "line": 100 + yr, "quote": pk}
+        # USD_mn: 1 亿 = 100 mn
+        fields["operating_cash_flow"]["values"][pk] = {"value": ocf_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+        fields["capital_expenditure"]["values"][pk] = {"value": cap_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+        fields["dividends_paid"]["values"][pk] = {"value": div_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+        fields["buyback_paid"]["values"][pk] = {"value": bb_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+        fields["investing_cash_flow"]["values"][pk] = {"value": -(cap_yi_map[yr] + ma_yi_map[yr]) * 100.0, "period_end": pe, "source": src}
+        fields["financing_cash_flow"]["values"][pk] = {"value": cff_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+        op_yi = ocf_yi_map[yr] * 0.9
+        fields["operating_profit"]["values"][pk] = {"value": op_yi * 100.0, "period_end": pe, "source": src}
+        fields["total_profit"]["values"][pk] = {"value": op_yi * 100.0, "period_end": pe, "source": src}
+        fields["income_tax"]["values"][pk] = {"value": op_yi * 0.20 * 100.0, "period_end": pe, "source": src}
+        fields["parent_net_profit"]["values"][pk] = {"value": op_yi * 0.80 * 100.0, "period_end": pe, "source": src}
+        fields["total_equity"]["values"][pk] = {"value": 30.0 * 100.0, "period_end": pe, "source": src}
+        fields["parent_equity"]["values"][pk] = {"value": 30.0 * 100.0, "period_end": pe, "source": src}
+        fields["cash_and_equivalents"]["values"][pk] = {"value": 15.0 * 100.0, "period_end": pe, "source": src}
+        fields["total_assets"]["values"][pk] = {"value": 120.0 * 100.0, "period_end": pe, "source": src}
+        fields["weighted_avg_shares"]["values"][pk] = {"value": wsh_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+
+        if yr == 2016:
+            # Deliberately omit 2016 balance-sheet shares, goodwill, and debt (mirroring US SEC 10y reality)
+            fields["total_shares"]["values"].pop(pk, None)
+            fields["goodwill"]["values"].pop(pk, None)
+            fields["interest_bearing_debt"]["values"].pop(pk, None)
+            fields["short_term_debt"]["values"].pop(pk, None)
+            fields["long_term_debt"]["values"].pop(pk, None)
+        else:
+            fields["goodwill"]["values"][pk] = {"value": gw_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+            fields["interest_bearing_debt"]["values"][pk] = {"value": debt_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+            fields["short_term_debt"]["values"][pk] = {"value": 0.0, "period_end": pe, "source": src}
+            fields["long_term_debt"]["values"][pk] = {"value": debt_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+            fields["total_shares"]["values"][pk] = {"value": sh_yi_map[yr] * 100.0, "period_end": pe, "source": src}
+
+    # Add latest FY2026Q3 fields copied cleanly from FY2025 scaled to 9m + point-in-time balance
+    for fname, fobj in list(fields.items()):
+        vals = fobj.get("values") or {}
+        if "FY2025" in vals:
+            cell = dict(vals["FY2025"])
+            cell["period_end"] = "2026-09-30"
+            vals["FY2026Q3"] = cell
+            vals.pop("FY2026H1", None)
+    b["meta"]["disclosures"]["FY2026Q3"] = "2026-10-28"
+
+    pe_vals = {}
+    for yr in range(2016, 2026):
+        for m in ("03-31", "06-30", "09-30", "12-31"):
+            pe_vals[f"{yr}-{m}"] = 20.0 if yr <= 2020 else 32.0
+    b.setdefault("market_series", {})["pe_ttm"] = {
+        "unit": "ratio", "freq": "quarterly", "source": "L2:test", "method": "contract", "values": pe_vals,
+    }
+
+    bpath = tmp_path / "uscap_bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    xbrl_supp = {
+        f"FY{yr}": {
+            "unit": "USD_mn",
+            "sbc_expense": 150.0,  # 1.50 亿/yr -> 15.00 亿 over 10y
+            "acquisitions_paid": ma_yi_map[yr] * 100.0 if ma_yi_map[yr] > 0 else 0.0,
+            "debt_issued": 2000.0 if yr == 2017 else (2500.0 if yr == 2021 else 0.0),
+            "debt_repaid": 200.0 if yr in (2022, 2023) else 0.0,
+            "net_debt_issued": (2000.0 if yr == 2017 else (2500.0 if yr == 2021 else (-200.0 if yr in (2022, 2023) else 0.0))),
+        }
+        for yr in range(2016, 2026)
+    }
+    mpath = tmp_path / "uscap_manifest.json"
+    mpath.write_text(json.dumps({"xbrl_supplemental": xbrl_supp, "events": {"notices": [], "risks": []}}), encoding="utf-8")
+
+    # 1) Standalone CLI capital_allocation.py works
+    cli_proc = subprocess.run(
+        [sys.executable, "-B", str(cap_script), str(bpath), "--manifest", str(mpath), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert cli_proc.returncode == 0, cli_proc.stderr
+    cli_ledger = json.loads(cli_proc.stdout)
+    assert cli_ledger["totals"]["ocf_sum_yi"] == pytest.approx(200.0, abs=0.05)
+
+    # 2) Compile dossier + ring
+    mat_dir = tmp_path / "materials"
+    mat_dir.mkdir()
+    (mat_dir / "USCAP_2025_an.txt").write_text(
+        "Item 1. Business Overview\nNote 8. Business Combinations: 2021 acquisition integrated well.\n"
+        "Item 7. Capital Allocation: repurchases and dividends funded sustainably.\n",
+        encoding="utf-8",
+    )
+    dossier = dossier_core.build_shared_dossier(bpath, manifest_path=mpath, materials_dir=mat_dir, period="FY2026Q3")
+    out_dir = tmp_path / "compiled"
+    out_dir.mkdir()
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    c_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(bpath), "--dossier", str(dossier_path), "--out-dir", str(out_dir), "--period", "FY2026Q3", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert c_proc.returncode == 0, c_proc.stderr
+
+    summary = json.loads((out_dir / "precalc" / "3r_summary.json").read_text(encoding="utf-8"))
+    cap = summary["outsiders_capital_allocation"]
+    totals = cap["totals"]
+    per_year = cap["per_year"]
+
+    assert totals["debt_span"] == "2017–2025"
+    assert totals["debt_start_yi"] == pytest.approx(40.0, abs=0.05)
+    assert totals["debt_end_yi"] == pytest.approx(65.0, abs=0.05)
+    assert totals["debt_delta_yi"] == pytest.approx(25.0, abs=0.05)
+    assert totals["shareholder_return_sum_yi"] == pytest.approx(140.0, abs=0.05)
+    assert totals["shareholder_return_to_fcf_pct"] == pytest.approx(77.8, abs=0.2)
+    assert totals["net_external_financing_sum_yi"] == pytest.approx(55.0, abs=0.2)
+    assert totals["acquisitions_paid_sum_yi"] == pytest.approx(80.0, abs=0.05)
+    assert totals["net_debt_issued_sum_yi"] == pytest.approx(41.0, abs=0.05)
+    assert "并购" in totals["funding_verdict"] and ("发债" in totals["funding_verdict"] or "举债" in totals["funding_verdict"])
+    assert totals["sbc_sum_yi"] == pytest.approx(15.0, abs=0.05)
+    assert totals["sbc_to_ocf_pct"] == pytest.approx(7.5, abs=0.2)
+    assert totals["sbc_to_fcf_pct"] == pytest.approx(8.3, abs=0.2)
+    assert totals["sbc_to_buyback_pct"] == pytest.approx(15.0, abs=0.2)
+    assert totals["net_buyback_after_sbc_yi"] == pytest.approx(85.0, abs=0.05)
+    assert totals["shares_span"] == "2017–2025"
+    assert totals["shares_change_pct"] == pytest.approx(-10.0, abs=0.2)
+    assert totals["weighted_shares_span"] == "2016–2025"
+    assert totals["weighted_shares_change_pct"] == pytest.approx(-11.3, abs=0.2)
+    assert "期末投入资本" in totals["roic_incl_gw_basis"] and "含商誉" in totals["roic_incl_gw_basis"]
+    assert totals["roic_incl_gw_median_pct"] is not None
+    assert totals["roic_incl_gw_latest_pct"] is not None
+
+    ma_years = {ev["year"]: ev for ev in totals["major_ma_events"]}
+    assert {2017, 2021} <= set(ma_years), f"expected 2017 and 2021 in major_ma_events, got {ma_years}"
+    assert ma_years[2021]["roic_pre_avg_pct"] is not None
+    assert ma_years[2021]["roic_post_avg_pct"] is not None
+
+    assert per_year["2021"]["sbc_yi"] == pytest.approx(1.5, abs=0.01)
+    assert per_year["2021"]["net_external_financing_yi"] is not None
+    assert per_year["2021"]["roic_incl_gw_pct"] is not None
+    assert per_year["2021"]["acquisitions_paid_yi"] == pytest.approx(45.0, abs=0.05)
+    assert per_year["2021"]["net_debt_issued_yi"] == pytest.approx(25.0, abs=0.05)
+
+    # 3) Hydrate report citing 10y cumulative OCF/CapEx/FCF directly (even without '十年' in that clause)
+    j_full = tmp_path / "j_full.md"
+    j_full.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "优秀", "headline": "十年内生造血与资本配置纪律清晰。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 24.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.04, "certainty": "normal", "payout": 0.60, "base_reason": "常态化股东盈余 24.0 亿 USD。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳态 | ✅ | 十年营收平滑向上 | H1（2026–2027 年） |
+| 2. 独占与提价（B2/B3） | 壁垒稳固与 B 级提价权 | ✅ | 毛利率稳定，销售及管理费用可控 | H2（年度监测） |
+| 3. 含金量与回报（B4/B5） | 高净现比与含商誉回报稳健 | ✅ | 累计自由现金流充沛 | H3（2027 年） |
+| 4. Right People（P1/P2） | 十年五方向配置清晰 | ✅ | 2016–2025 累计分红 40 亿 USD、回购 100 亿 USD | H4（年度股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：向客户收费提供高粘性数据服务（✅）。
+- **B1 需求长青与抹掉测试**：十年需求连续增长，无法由对手短期替代（✅）。
+- **B2 护城河战史与鱼塘份额**：长期整合核心资产筑高壁垒 [1]（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级（结构升级型）**。毛利率与毛销差保持稳健（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：累计经营现金流 200.00 亿 USD，资本开支 20.00 亿 USD，自由现金流 180.00 亿 USD，无杠杆回报高于 15%（✅）。
+- **B6 侵蚀因子**：跟踪商誉整合与负债到期节奏（⚠️）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：2016–2025 年累计经营现金流 200.00 亿 USD，资本开支仅 20.00 亿 USD，累计自由现金流 180.00 亿 USD；累计现金分红 40.00 亿 USD、股票回购 100.00 亿 USD（合计占自由现金流 77.8%），日常股东回报全额由内生现金覆盖，仅 2017 与 2021 年大额并购（累计 80.00 亿 USD）通过发债补足缺口；2017–2025 年总股本净缩减 10.0%，累计股权激励费用（SBC）15.00 亿 USD 仅占经营现金流 7.5%；2021 年重大并购后含商誉投入资本回报率（ROIC）维持稳定 [1]（✅）。
+- **P2 诚信、战略漂移与坦诚认错**：3–5 年战略承诺兑现度良好，本地材料窗口边界仅覆盖近两年年报，未见关联掏空红旗，能安心持有 5 年（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/极端高估 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 32% | FY2026–FY2027 年报 | 红线卖出 |
+| H2 | 毛销差与费率 | 毛销差跌破 25% | FY2027 年报 | 降仓复核 |
+| H3 | 净现比与商誉 | 净现比连续 2 年低于 0.70 或发生大额商誉减值 | FY2027 年报 | 联动排雷 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_uscap.md"
+    h_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_full), "--out", str(out_md), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert h_proc.returncode == 0, f"stderr={h_proc.stderr}\nstdout={h_proc.stdout}"
+    h_res = json.loads(h_proc.stdout)
+    assert h_res["ok"] is True, h_res
+    assert h_res["grounding"]["ok"] is True, h_res["grounding"]
+    assert h_res["failed_codes"] == [], h_res["failed_codes"]
+    assert h_res["warn_codes"] == [], h_res["warn_codes"]
+
+    rep_txt = out_md.read_text(encoding="utf-8")
+    assert "累计 / 变动" in rep_txt
+    assert "经营现金流（OCF）" in rep_txt
+    assert "股权激励费用（SBC）" in rep_txt
+    assert "净发债额" in rep_txt or "净外部融资代理" in rep_txt
+    assert "含商誉全投入资本回报率（ROIC）" in rep_txt
+    assert "期末投入资本" in rep_txt
+    assert "资本配置汇总" in rep_txt

@@ -93,10 +93,18 @@ Q1_EVIDENCE_KW_RE = re.compile(r"毛利率|毛销差|SG&A|ASP|吨价|客单价|�
 Q1_NUM_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:%|pp|个百分点|元|港元|美元|CNY|HKD|USD|倍|次)")
 LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
-# ---- Q2：Right People 资本配置实绩门 ----
+# ---- Q2：Right People 资本配置实绩门（含反单季退化门） ----
 Q2_TITLE_RE = re.compile(r"Right\s*People", re.I)
 Q2_CAP_ALLOC_RE = re.compile(r"分红|派息|回购|留存|CapEx|资本开支|SBC|增发")
 Q2_MIN_NUMBERS = 2
+Q2_QUARTER_RE = re.compile(
+    r"本季|单季|当季|第[一二三四1-4]季度|(?<![A-Za-z])Q[1-4](?![0-9])",
+    re.IGNORECASE,
+)
+Q2_MULTI_YEAR_RE = re.compile(
+    r"(?:十年|10\s*年|多年|历年|累计|全窗|长周期|近\s*[3-9]\s*年|近\s*1\d\s*年|20\d{2}\s*[–—\-~→至]\s*20\d{2})"
+)
+Q2_LABEL_PREFIX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*\*{0,2}P[12][^：:\n]{0,60}[：:]\s*")
 
 # ---- Q3：证伪闭环门 ----
 Q3_SECTION_RE = re.compile(r"证伪")
@@ -462,8 +470,45 @@ def check_q1(lines, md_text, add):
         add("PASS", "Q1", "提价权定级与毛利率/毛销差/量价实证齐备")
 
 
+def _count_q2_prose_scopes(prose_lines):
+    """统计 Right People 正文论述行中的总财务数字、单季标签数字与多年度/累计数字。"""
+    prose_num_count = 0
+    q_prose_nums = 0
+    multi_prose_nums = 0
+    for raw in prose_lines:
+        body_line = Q2_LABEL_PREFIX_RE.sub("", raw).strip()
+        if not body_line:
+            continue
+        for clause in re.split(r"[。；;！？\n]", body_line):
+            c_txt = clause.strip()
+            if not c_txt:
+                continue
+            c_nums = len(_extract_line_fin_numbers(c_txt))
+            if c_nums == 0:
+                continue
+            prose_num_count += c_nums
+            has_q = bool(Q2_QUARTER_RE.search(c_txt))
+            has_multi = bool(Q2_MULTI_YEAR_RE.search(c_txt))
+            if has_q and not has_multi:
+                q_prose_nums += c_nums
+            elif has_multi and not has_q:
+                multi_prose_nums += c_nums
+            elif has_multi and has_q:
+                for sub in re.split(r"[，,、]", c_txt):
+                    s_nums = len(_extract_line_fin_numbers(sub))
+                    if s_nums == 0:
+                        continue
+                    sub_q = bool(Q2_QUARTER_RE.search(sub))
+                    sub_m = bool(Q2_MULTI_YEAR_RE.search(sub))
+                    if sub_q and not sub_m:
+                        q_prose_nums += s_nums
+                    elif sub_m or not sub_q:
+                        multi_prose_nums += s_nums
+    return prose_num_count, q_prose_nums, multi_prose_nums
+
+
 def check_q2(lines, add):
-    """Q2：Right People 资本配置实绩门（须含分红/回购/留存等资本配置关键词且至少 2 个财务数字）。"""
+    """Q2：Right People 资本配置实绩门（含反单季切面退化校验）。"""
     si, sj = _find_section(lines, Q2_TITLE_RE)
     if si == -1:
         add("FAIL", "Q2", "缺少 Right People 节，无法验收资本配置定量实绩")
@@ -474,11 +519,49 @@ def check_q2(lines, add):
     has_kw = bool(Q2_CAP_ALLOC_RE.search(sec_text))
     num_count = sum(len(_extract_line_fin_numbers(l)) for l in sec_lines)
 
+    table_lines = []
+    prose_lines = []
+    for raw in sec_lines:
+        st = raw.strip()
+        if not st or SEP_ROW_RE.match(st) or HEADING_RE.match(raw):
+            continue
+        if (
+            st.startswith("|")
+            or st.startswith("**十年《商界局外人》")
+            or re.match(r"^[-*+]\s+\*\*资本配置汇总\*\*", st)
+        ):
+            table_lines.append(raw)
+        else:
+            prose_lines.append(raw)
+
+    table_years = set()
+    table_num_count = 0
+    for tl in table_lines:
+        table_years.update(YEAR_TOKEN_RE.findall(tl))
+        table_num_count += len(_extract_line_fin_numbers(tl))
+    table_year_count = len(table_years)
+
+    prose_num_count, q_prose_nums, multi_prose_nums = _count_q2_prose_scopes(prose_lines)
+    total_multi_nums = multi_prose_nums + (table_num_count if table_year_count >= 3 else 0)
+
     missing = []
     if not has_kw:
         missing.append("分红/回购/留存/CapEx/SBC 等资本配置要素")
     if num_count < Q2_MIN_NUMBERS:
         missing.append(f"定量财务数字不足（检出 {num_count} 个，须 ≥{Q2_MIN_NUMBERS} 个）")
+    if (
+        prose_num_count >= Q2_MIN_NUMBERS
+        and q_prose_nums > 0
+        and (q_prose_nums / prose_num_count) >= 0.5
+        and multi_prose_nums == 0
+    ):
+        missing.append(
+            f"P1 正文退化为单季切面（检出 {q_prose_nums}/{prose_num_count} 个单季数字且无十年/多年度定量论述）"
+        )
+    elif table_year_count < 3 and q_prose_nums > 0 and total_multi_nums == 0:
+        missing.append(
+            f"P1 仅见单季切面数字（检出 {q_prose_nums} 个单季数字且缺少 ≥3 年资本配置表或十年定量论述）"
+        )
 
     if missing:
         add("FAIL", "Q2", "Right People 资本配置实绩不足：" + "；".join(missing))

@@ -429,3 +429,49 @@ def test_lint_cli_html_standalone_and_combined_w1_html(tmp_path):
     assert r_empty.returncode == 2
 
 
+def test_q2_rejects_single_quarter_degradation_in_right_people():
+    """Q2 反退化：Right People 正文仅举单季（如 Q1）资本配置数字而无十年/累计论述时，即使下方附水合表也须 FAIL。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, tail = text.split("## 2. Right People", 1)
+    _, after_people = tail.split("## 3. Right Price", 1)
+
+    degraded_prose = (
+        "- **P1 十年资本配置总账**：公司资本配置高度聚焦内生增长与持续股东回报。"
+        "以 2026 年第一季度为例，经营活动现金流 9.39 亿 USD 中仅 0.95 亿 USD 用于资本开支，"
+        "筹资端支出 14.71 亿 USD 回购库存股、1.85 亿 USD 支付现金股利，"
+        "第一季度股票期权激励费用（SBC）为 0.58 亿 USD。\n"
+        "- **P2 诚信与利益一致三红线**：未发现控股股东占款或财务造假迹象。"
+    )
+    hydrated_table = (
+        "\n\n**十年《商界局外人》五方向资本配置总账（最新年在左）**：\n\n"
+        "| 资本配置五方向（亿 USD / 亿股） | 2025 | 2024 | 2023 | 2022 | 2021 |\n"
+        "|---|---:|---:|---:|---:|---:|\n"
+        "| 自由现金流（FCF） | 25.75 | 25.21 | 18.80 | 11.91 | 18.66 |\n"
+        "| 现金分红 | 7.01 | 6.20 | 5.64 | 5.15 | 4.63 |\n"
+        "| 股票回购 | 16.07 | 12.92 | 4.90 | 9.83 | 7.50 |\n"
+    )
+
+    # 1) Standalone degraded P1 (no 10-year table) -> FAIL Q2
+    standalone_bad = f"{head}## 2. Right People\n\n{degraded_prose}\n\n## 3. Right Price{after_people}"
+    res1 = _by_code(R3.check(standalone_bad, mode="cloud"))
+    assert res1["Q2"][0] == "FAIL", res1["Q2"]
+    assert "单季" in res1["Q2"][1]
+
+    # 2) Hydrated-table degraded P1 (10y table appended below, prose still Q1-only) -> FAIL Q2
+    hydrated_bad = f"{head}## 2. Right People\n\n{degraded_prose}{hydrated_table}\n## 3. Right Price{after_people}"
+    res2 = _by_code(R3.check(hydrated_bad, mode="cloud"))
+    assert res2["Q2"][0] == "FAIL", res2["Q2"]
+    assert "单季" in res2["Q2"][1]
+
+    # 3) Multi-year 2016–2025 cumulative P1 prose + trailing Q3 update -> PASS Q2
+    good_prose = (
+        "- **P1 十年资本配置总账**：2016–2025 年累计自由现金流 168.60 亿 USD，"
+        "累计分红 45.73 亿 USD（占 FCF 27.1%）、累计回购 77.58 亿 USD（占 FCF 46.0%），"
+        "2017–2025 年总股本净缩减 7.2%；2026Q3 单季延续高回购节奏，新增回购支出 25.53 亿 USD。\n"
+        "- **P2 诚信与利益一致三红线**：未发现关联掏空红旗。"
+    )
+    good_report = f"{head}## 2. Right People\n\n{good_prose}{hydrated_table}\n## 3. Right Price{after_people}"
+    res3 = _by_code(R3.check(good_report, mode="cloud"))
+    assert res3["Q2"][0] == "PASS", res3["Q2"]
+
+
