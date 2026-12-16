@@ -317,15 +317,21 @@ def hydrate_ring(
     purified_body, cited_entries, purify_notes = _HC.compile_citations(
         body_text, dossier.get("evidence_registry") or []
     )
+    web_entries = _HC.parse_web_evidence(blocks.get("web_evidence"))
+    web_check = _HC.validate_web_evidence(purified_body, web_entries)
 
     ev_rows = _ensure_evidence_rows(str(blocks.get("evidence_rows") or ""), cited_entries)
-    ev_section = "\n".join([
+    ev_parts = [
         "## 五、关键证据索引表",
         "",
         "| 检查项 | 判定 | 关键数字 | 一手出处（财报章节/行号/公告） |",
         "|---|---|---|---|",
         ev_rows,
-    ])
+    ]
+    web_sec = _HC.render_web_evidence_section(web_entries, heading="### 外部联网风险雷达核查索引（W1–Wn）")
+    if web_sec:
+        ev_parts.extend(["", web_sec])
+    ev_section = "\n".join(ev_parts)
     scope_section = _render_data_scope_and_trace(mode, summary, calc_json, dossier, meta_blk)
 
     full_md = purified_body + "\n\n" + ev_section + "\n\n" + scope_section
@@ -378,6 +384,8 @@ def hydrate_ring(
 
     if not grounding["ok"]:
         failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
+    if not web_check["ok"]:
+        failed_codes.append("WEB_EVIDENCE_UNGROUNDED")
 
     return {
         "ok": len(failed_codes) == 0 and check_report_ok,
@@ -388,6 +396,7 @@ def hydrate_ring(
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,
+        "web_evidence": web_check,
         "lint": lint_items,
         "failed_codes": failed_codes,
         "warn_codes": warn_codes,

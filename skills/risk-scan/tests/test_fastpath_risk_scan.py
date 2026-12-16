@@ -593,3 +593,110 @@ def test_risk_scan_cash_gt_interest_gate_and_goodwill_period(tmp_path: Path) -> 
     assert "L1 利息支出附注" not in brief_b
 
 
+def test_risk_scan_web_radar_protocol_and_web_evidence_hydration(tmp_path: Path) -> None:
+    import importlib.util
+
+    cr_spec = importlib.util.spec_from_file_location("test_rs_cr_web", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    dossier = {
+        "meta": {"company": raw["meta"]["company"], "code": raw["meta"]["code"], "market": "cn", "currency": "CNY", "period": raw["meta"]["data_through"]},
+        "issues": [],
+        "announcements": [{"date": "2026-10-30", "title": "2026年第三季度报告", "l0_flagged": False}],
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "audit_governance", "file": "2025_an.txt", "line_start": 10, "line_end": 25, "section": "审计报告", "summary": "标准无保留意见", "excerpt": "标准无保留意见"},
+        ],
+    }
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=raw["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "google:search" in brief and "<!-- BLOCK: web_evidence -->" in brief
+
+    j_ok = tmp_path / "j_rs_web.md"
+    j_ok.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"risk_tier": "🟢 低风险", "headline": "盈利与现金匹配，外部监管检索零异常。", "enterprise_type": "常规制造业"}
+```
+<!-- BLOCK: conclusion_bullets -->
+- ✅ **硬伤红灯与公告全量扫描**：标准无保留审计意见，外部检索未见监管处罚或做空质疑 [1][W1]。
+- ✅ **核心财务印证**：主业营收与回款匹配，现金覆盖有息负债充分。
+- ❓ **主要关注点**：持续跟踪应收与存货周转。
+<!-- BLOCK: unexcluded_doubt -->
+本期三表、公告与外部联网检索齐全，未见重大盲区。
+<!-- BLOCK: l0_section -->
+**节首总判**：审计与合规扫描全部通过 [1][W1]。
+- ✅ **审计意见为标准无保留。** 2025 年报获标准无保留意见 [1]。
+- ✅ **审计机构连续稳定。** 无异常更换。
+- ✅ **大股东股权质押安全。** 公告与外部检索未见高比例质押 [W1]。
+- ✅ **独立董事无公开质疑或反对票。** 无异议记录。
+- ✅ **核心财务与董秘岗位稳定（已全量扫描报告期公告标题）。** 核心高管稳定。
+- ✅ **无监管立案、处罚或市场禁入记录。** 公告及外部监管网站核查零命中 [W1]。
+**节尾结论**：治理与外部合规层面无硬伤。
+<!-- BLOCK: signals_lead -->
+财务信号健康。
+<!-- BLOCK: signals_bullets -->
+- ✅ **利润质量与四分法正常。** 核心盈利扎实。
+- ✅ **货币资金与存贷结构健康。** 现金覆盖充足。
+- ✅ **应收、存货与资产结构无虚胖。** 周转平稳。
+- ✅ **收现回款与分红覆盖扎实。** 净现比稳健。
+- ✅ **未触发高危组合预警。** 各项比率正常。
+**节尾结论**：财务信号整体健康。
+<!-- BLOCK: penetration_lead -->
+偿债与现金流穿透安全。
+<!-- BLOCK: penetration_bullets -->
+- ✅ **主业利润变现比达标。** 获现率稳健。
+- ✅ **上下游资金占用能力清晰。** 营运资金良性。
+- ✅ **现金流肖像稳健。** 主业现金流为正。
+- ✅ **归属结构匹配，无体外藏亏迹象。** 权益匹配。
+- ✅ **母子公司资金往来清晰。** 无异常占用。
+- ✅ **排险偿债安全垫充裕。** 短债覆盖充分。
+**节尾结论**：流动性安全。
+<!-- BLOCK: premises_lead -->
+三大前提成立。
+<!-- BLOCK: premises_bullets -->
+- ✅ **利润为真：符合。** 现金与利润同步。
+- ✅ **利润可持续：符合。** 主业需求平稳。
+- ✅ **无需大量再投入：符合。** 资本开支可控。
+<!-- BLOCK: falsify_rows -->
+| 净现比 | 连续 2 年低于 0.70 | 2026–2027 年报 | 排险复核 |
+<!-- BLOCK: evidence_rows -->
+| 审计意见 | ✅ 通过 | 标准无保留 | 2025_an.txt L10-L25 [1] |
+<!-- BLOCK: web_evidence -->
+| W1 | 外部L0风险 | 2026 年 12 月 16 日证监会与交易所公开处罚检索零记录 | https://www.csrc.gov.cn/ | L3-核 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_rs_web.md"
+    hp = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_ok), "--out", str(out_md), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stderr + hp.stdout
+    res = json.loads(hp.stdout)
+    assert res["ok"] is True, res
+    assert res["web_evidence"]["ok"] is True and res["web_evidence"]["cited_ids"] == ["W1"]
+    assert "外部联网风险雷达核查索引" in out_md.read_text(encoding="utf-8")
+
+    # Missing [W9] triggers WEB_EVIDENCE_UNGROUNDED
+    j_bad = tmp_path / "j_rs_bad.md"
+    j_bad.write_text(j_ok.read_text(encoding="utf-8").replace("[W1]", "[W9]"), encoding="utf-8")
+    hp_bad = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_bad), "--out", str(tmp_path / "r_rs_bad.md"), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    res_bad = json.loads(hp_bad.stdout)
+    assert res_bad["ok"] is False and "WEB_EVIDENCE_UNGROUNDED" in res_bad["failed_codes"]
+
+
+
