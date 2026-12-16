@@ -834,3 +834,93 @@ def test_teardown_select_evidence_round_robin_preserves_prior_transcript_disclos
     assert {1, 2, 3, 7, 11, 12, 13} <= sel_refs
 
 
+def test_teardown_mobile_readability_splits_hypotheses_and_keeps_lint_green(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+    import importlib.util
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b_td_mob.json"
+    bpath.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    mat = tmp_path / "mat"
+    mat.mkdir()
+    dossier = dossier_core.build_shared_dossier(bpath, materials_dir=mat, period=raw["meta"]["data_through"])
+    dpath = tmp_path / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location("test_et_cr_mob", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=raw["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief_txt = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "移动端友好排版" in brief_txt
+
+    j_path = tmp_path / "j_td_mob.md"
+    j_path.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"accounting_standard": "中国企业会计准则", "report_period_label": "2026 年第二季度", "dynamic_lens": "收入增速与盈利质量", "verdict_summary": "公司主业经营平稳，费用投入保持稳定节奏。"}
+```
+<!-- BLOCK: core_overview -->
+单季核心业务收入延续增长，近 4 季滚动（TTM）趋势稳定 [1]。现金回款正常，资本开支维持审慎 [1]。
+<!-- BLOCK: issues_list -->
+1. **议题一（成本与投入节奏）**：当期研发费用同比增加 12%，同时基础设施开支保持高位运行，主业盈利保持稳定 [1]。
+2. **议题二（现金回款与周转）**：当季经营现金流实现净流入，应收账款周转天数稳定在 30 天以内 [1]。
+<!-- BLOCK: open_question -->
+季报未拆细部分分部成本，下期年报核实明细。
+<!-- BLOCK: issues_detail -->
+### 1.1 议题一：成本结构与费用节奏
+**异动起点**。单季营业成本同比增加，同时研发与常规运营开支同步变动 [1]。
+**核查路径与假设检验**。
+- **假设 A（费用结构投入扩张）→ 已证实。** 按性质划分的开支中，技术基础设施运营成本同比扩大，研发团队人员薪酬维持稳定增长 [1]。与此同时，常规销售及管理费用增速维持低位，主业运营效率未出现明显偏离 [1]。此外，同业公司同期也增加算力与基础设施预算，整体行业正处于阶段性投入窗口 [W1]。以上三方面共同推动费用占比调整，未动摇公司原有产品定价与盈利根基 [1]。
+- **假设 B（回款恶化）→ 已排除。** 期末应收账款周转健康，现金流指标正常 [1]。
+**分层判断与护城河含义**。
+- **L1 财报实锤层**：主表与附注确认核心营收及利润变动明细 [1]。
+- **L2/L3 推论与披露缺口**：同业趋势佐证行业共性投入周期 [W1]。
+- **对护城河的实质影响**：核心商业模式维持稳定，短期费用投入属于可控扩张。
+> **延伸关注点（暂未展开，可按需追问）**：
+> 1. **折旧转化进度**。下期年报核对固定资产与在建工程明细。
+<!-- BLOCK: baseline_and_valuation -->
+- **常规业务支柱**。主力分部收入稳定增长，高毛利产品占比提升带动结构向好 [1]。常规衍生服务收入平稳，客户端续约意愿保持稳定，长期需求底座稳固 [1]。此外海外合作渠道稳步推进，区域交付效率延续平稳表现，季度回款节奏正常 [1]。对比同业近期经营数据，公司主营业务韧性处于稳健区间，未出现客户流失信号 [W1]。整体来看基本盘收入结构多元，单项短期波动不影响全年盈利水平 [1]。
+- **费用控制与权益归属**。整体费用率符合预期，归母净利润归属结构清晰 [1]。
+- **资本开支与资产安全**。货币资金充足，偿债比率处于安全范围 [1]。
+- **当前估值参考**：市值与市盈率（PE）仅供客观对照，不构成买卖建议。
+**已核实、影响不大的次要波动（确认全表已查明，不占用正文篇幅）**：
+1. **利息收入微调**。受市场利率下行影响小幅回落，对利润影响极小。
+<!-- BLOCK: falsify_rows -->
+| 1. 费用投入可控 | 连续两季营业利润率低于 15% | FY2026 年报 | 重估投入效率 |
+| 2. 现金回款稳定 | 连续两季经营现金流低于 0 亿元 | FY2026 年报 | 复核现金调度 |
+<!-- BLOCK: silence_rows -->
+| 口径切换 | 本期无 | 下期年报核实 |
+<!-- BLOCK: prior_tracking -->
+1. **本期跟踪项**：本期无预置上期跟踪台账，新建下期跟踪项如下，持续关注费用投入效率。
+<!-- BLOCK: web_evidence -->
+| W1 | 同业对照 | 2026 年 11 月 19 日同业公司披露同期加大基础设施与研发投入 | https://example.com/peer-q2.pdf | L1-竞品 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_td_mob.md"
+    hp = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_path), "--out", str(out_md), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stdout + "\n" + hp.stderr
+    h_res = json.loads(hp.stdout)
+    assert h_res["ok"] is True, h_res
+    assert h_res["failed_codes"] == [], h_res["failed_codes"]
+    assert h_res["readability"]["bullets_split"] >= 2
+    rep = out_md.read_text(encoding="utf-8")
+    assert "### 1.1 议题一：成本结构与费用节奏\n\n**异动起点**" in rep
+    assert "**核查路径与假设检验**。\n\n- **假设 A" in rep
+    assert "**上期跟踪项复核（对照前期跟踪记录）**：\n\n1. **本期跟踪项**" in rep
+    assert "与此同时，常规销售及管理费用增速维持低位" in rep
+    assert "对比同业近期经营数据，公司主营业务韧性处于稳健区间" in rep
+
+
+

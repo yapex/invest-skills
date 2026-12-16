@@ -65,3 +65,4 @@
 
 - **分析与验收真源**：Markdown 文件 `{公司名}_{期间}财报拆解.md` 为分析、门禁验收与归档真源（MD 正文保持素净，不在 MD 真源中混写原始 HTML 标签；如需交付 HTML，由 Agent 基于成稿 MD 按自身审美直接生成，正文及可读字号不低于 `16px`、兼顾 `<meta name="color-scheme" content="light dark">` 浅/深色双模高对比度，且必跑 `python3 scripts/lint_report.py --html <报告.html>` 同时检查 `W1-HTML` 缩写首现与 `W2-HTML` STE 表达规范，不绑固定转换器或模板，见 `references/local-orchestration.md` §三）。
 - **草稿 vs 定稿**：草稿写临时工作区严禁归档；修订规则或发现口径缺陷后重跑全链，禁在旧稿上打补丁；交付前必须跑通 `scripts/lint_report.py`（或本机 `scripts/accept_report.py`）全部阻断门与 `W1`/`W2` 零告警校验。
+- **移动端友好短段排版（零删减）**：遵循 `../invest-shared/analysis-principles/SKILL.md` §六第 17 条，每段保持 2–3 句（≤ 150 字），标题、表格、引用块、列表与段落间必留空行；核心假设或基本盘单条超过 120 字时按结论与论据分段换行，不删减任何定量数字或出处引用。

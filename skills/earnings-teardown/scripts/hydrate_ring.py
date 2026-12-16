@@ -442,6 +442,7 @@ def hydrate_ring(
         silence_rows,
         "",
         "**上期跟踪项复核（对照前期跟踪记录）**：",
+        "",
         prior_tracking,
     ]
     body_text = "\n".join(body_sections)
@@ -455,6 +456,7 @@ def hydrate_ring(
     sources_sec, has_call = _render_appendix_sources(mode, summary, cited_entries, dossier, web_entries=web_entries)
 
     full_md = purified_body + "\n\n" + tables_sec + "\n\n" + sources_sec
+    full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)
 
@@ -524,6 +526,7 @@ def hydrate_ring(
             "has_violations": ste_diag["has_violations"],
         },
         "w1_auto_annotated": w1_added,
+        "readability": layout_stats,
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,
