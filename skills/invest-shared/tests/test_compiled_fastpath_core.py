@@ -1206,12 +1206,13 @@ def test_format_mobile_readability_zero_loss_and_structure_guards() -> None:
     assert formatted.splitlines()[-1] == "DONE"
     assert "https://example.com/a.pdf?x=1&y=2。安全留存完整。" in formatted
 
-    # 5) 3R Q1 guard: B3 first chunk must contain both 提价权 and B 级 in one block
-    import sys as _sys
-    r3_dir = str(Path(__file__).resolve().parents[2] / "3r-framework" / "scripts")
-    if r3_dir not in _sys.path:
-        _sys.path.insert(0, r3_dir)
-    import report_assertions as r3_ra
+    # 5) 3R Q1 guard: B3 first chunk must contain both 提价权 and B 级 in one block (isolated load, zero sys.path pollution)
+    import importlib.util as _ilu
+    r3_ra_path = Path(__file__).resolve().parents[2] / "3r-framework" / "scripts" / "report_assertions.py"
+    spec = _ilu.spec_from_file_location("isolated_3r_ra_mob", r3_ra_path)
+    assert spec is not None and spec.loader is not None
+    r3_ra = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(r3_ra)
     q1_res: list[tuple[str, str, str]] = []
     r3_ra.check_q1(formatted.splitlines(), formatted, lambda st, code, desc: q1_res.append((code, st, desc)))
     assert q1_res and q1_res[0][1] == "PASS", f"Q1 broke after split: {q1_res}"
