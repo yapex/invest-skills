@@ -87,9 +87,8 @@ def _resolve_shares_yi(
     supp_yi = supp.get("latest_shares_yi")
     if isinstance(supp_yi, (int, float)) and supp_yi > 0:
         src_file = ((supp.get("sources") or {}).get("latest_shares_yi") or {}).get("file") or ""
-        if bundle_yi is None or _period_ord_key(src_file) >= _period_ord_key(bundle_p) or (
-            bundle_p and _period_ord_key(eff_period) > _period_ord_key(bundle_p)
-        ):
+        src_ord = _period_ord_key(src_file)
+        if bundle_yi is None or (src_ord > (0, 0) and src_ord >= _period_ord_key(bundle_p)):
             return round(float(supp_yi), 4)
     return bundle_yi
 
@@ -432,7 +431,9 @@ def _build_brief_3r(
     if supp.get("non_ifrs_ex_ai_op_yi") is not None:
         supp_lines.append(f"剔除新AI产品经营盈利 {supp['non_ifrs_ex_ai_op_yi']} {amt_u}")
     if supp.get("goodwill_yi") is not None:
-        supp_lines.append(f"账面商誉 {supp['goodwill_yi']} {amt_u}")
+        gw_p = supp.get("goodwill_period")
+        gw_lbl = f"{gw_p}末账面商誉" if gw_p else "账面商誉"
+        supp_lines.append(f"{gw_lbl} {supp['goodwill_yi']} {amt_u}")
     if supp.get("goodwill_addition_yi") is not None:
         supp_lines.append(f"本期新增商誉约 {supp['goodwill_addition_yi']} {amt_u}")
     if supp.get("capex_accrual_ytd_yi") is not None:

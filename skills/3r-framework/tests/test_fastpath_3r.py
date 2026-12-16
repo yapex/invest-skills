@@ -1023,3 +1023,98 @@ def test_3r_select_qualitative_evidence_no_starvation_keeps_buyback_and_multiyea
     assert {3, 4} <= refs  # at least 2 years of strategy_candor preserved
     assert {7, 12, 13, 14} <= refs  # Note 16 M&A + Q3/prior transcripts preserved
 
+
+def test_3r_stale_shares_guard_charts_no_zero_fill_and_goodwill_period(tmp_path: Path) -> None:
+    import importlib.util
+
+    cr_spec = importlib.util.spec_from_file_location("test_3r_cr_fix", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    hr_spec = importlib.util.spec_from_file_location("test_3r_hr_fix", SCRIPTS_DIR / "hydrate_ring.py")
+    assert hr_spec is not None and hr_spec.loader is not None
+    hr = importlib.util.module_from_spec(hr_spec)
+    hr_spec.loader.exec_module(hr)
+
+    # 1) Stale comp_2024_an.txt shares must NOT overwrite newer FY2025 bundle shares when eff_period == FY2026Q3
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bundle["meta"] = dict(bundle["meta"], market="hk", currency="CNY", data_through="FY2026Q3")
+    bundle["fields"]["total_shares"] = {
+        "unit": "shares",
+        "cumulative": False,
+        "values": {"FY2025": {"value": 91.0e8, "period_end": "2025-12-31"}},
+    }
+    dossier_stale = {
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "period": "FY2026Q3"},
+        "issues": [],
+        "filing_supplemental": {
+            "latest_shares_yi": 95.0,
+            "goodwill_yi": 168.78,
+            "goodwill_period": "FY2025",
+            "sources": {"latest_shares_yi": {"file": "00700_comp_2024_an.txt", "line": 12}},
+        },
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "strategy_candor", "file": "2025_an.txt", "line_start": 1, "line_end": 10, "section": "MD&A", "summary": "MD&A", "excerpt": "AI 投入稳步推进"},
+        ],
+    }
+    assert cr._resolve_shares_yi(bundle, dossier_stale, "FY2026Q3") == pytest.approx(91.0, abs=0.001)
+
+    dossier_newer = json.loads(json.dumps(dossier_stale))
+    dossier_newer["filing_supplemental"]["latest_shares_yi"] = 90.2
+    dossier_newer["filing_supplemental"]["sources"]["latest_shares_yi"]["file"] = "00700_comp_2026_q3.txt"
+    assert cr._resolve_shares_yi(bundle, dossier_newer, "FY2026Q3") == pytest.approx(90.2, abs=0.001)
+
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier_newer, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period="FY2026Q3")
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "FY2025末账面商誉 168.78" in brief
+
+    # 2) Sparse ten_year_metrics must keep None in line charts (no 0.0 zero-fill) & exclude None years from bar charts
+    summary = {
+        "company": "测试公司",
+        "code": "00700.HK",
+        "amount_unit": "亿元",
+        "years": ["2023", "2022", "2021"],
+        "ten_year_metrics": {
+            "2023": {"roe_pct": 22.0, "gross_margin_pct": 52.0, "gross_sell_spread_pct": 44.0, "parent_np_yi": 180.0, "ocf_yi": 220.0, "capex_yi": 45.0},
+            "2022": {"roe_pct": 19.5, "gross_margin_pct": 49.0, "gross_sell_spread_pct": 41.0, "parent_np_yi": 150.0, "ocf_yi": 190.0, "capex_yi": 35.0},
+            "2021": {},
+        },
+    }
+    charts_dir = tmp_path / "charts_sparse"
+    ch_res = hr._render_charts_if_requested(charts_dir, summary)
+    assert ch_res["status"] == "ok", ch_res
+    assert set(ch_res["files"]) >= {"chart_roe.png", "chart_gm.png", "chart_cash.png", "chart_capex.png"}
+    spec_map = {c["file"]: c for c in json.loads((charts_dir / "charts.json").read_text(encoding="utf-8"))["charts"]}
+    assert spec_map["chart_roe.png"]["series"][0]["values"] == [None, 19.5, 22.0]
+    assert spec_map["chart_gm.png"]["series"][0]["values"] == [None, 49.0, 52.0]
+    assert spec_map["chart_gm.png"]["series"][1]["values"] == [None, 41.0, 44.0]
+    assert spec_map["chart_cash.png"]["x"] == ["2022", "2023"]
+    assert spec_map["chart_capex.png"]["x"] == ["2022", "2023"]
+
+    # Also verify single-series OCF bar fallback when parent_np_yi is absent across all years
+    summary_ocf_only = {
+        "company": "测试公司",
+        "code": "00700.HK",
+        "amount_unit": "亿元",
+        "years": ["2023", "2022", "2021"],
+        "ten_year_metrics": {
+            "2023": {"ocf_yi": 220.0},
+            "2022": {"ocf_yi": 190.0},
+            "2021": {},
+        },
+    }
+    charts_dir2 = tmp_path / "charts_ocf_only"
+    ch_res2 = hr._render_charts_if_requested(charts_dir2, summary_ocf_only)
+    assert ch_res2["status"] == "ok", ch_res2
+    spec_map2 = {c["file"]: c for c in json.loads((charts_dir2 / "charts.json").read_text(encoding="utf-8"))["charts"]}
+    assert spec_map2["chart_cash.png"]["kind"] == "bar"
+    assert spec_map2["chart_cash.png"]["x"] == ["2022", "2023"]
+    assert spec_map2["chart_cash.png"]["y"] == [190.0, 220.0]
+

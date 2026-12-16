@@ -545,15 +545,15 @@ def _render_charts_if_requested(
                 "title": f"{company} 长期 ROE 趋势（>15% 及格）",
                 "x": xs,
                 "y_label": "ROE (%)",
-                "series": [{"name": "账面 ROE", "values": [v if v is not None else 0.0 for v in roes], "color": "blue", "marker": "o"}],
+                "series": [{"name": "账面 ROE", "values": roes, "color": "blue", "marker": "o"}],
                 "ref_lines": [{"y": 15.0, "label": "15% 合格线", "color": "amber"}],
             })
         gms = [((metrics.get(y) or {}).get("gross_margin_pct")) for y in xs]
         spreads = [((metrics.get(y) or {}).get("gross_sell_spread_pct")) for y in xs]
         if any(v is not None for v in gms):
-            gm_series = [{"name": "毛利率", "values": [v if v is not None else 0.0 for v in gms], "color": "blue", "marker": "o"}]
+            gm_series = [{"name": "毛利率", "values": gms, "color": "blue", "marker": "o"}]
             if any(v is not None for v in spreads):
-                gm_series.append({"name": "毛销差", "values": [v if v is not None else 0.0 for v in spreads], "color": "amber", "marker": "s"})
+                gm_series.append({"name": "毛销差", "values": spreads, "color": "amber", "marker": "s"})
             charts.append({
                 "file": "chart_gm.png",
                 "kind": "line",
@@ -564,26 +564,41 @@ def _render_charts_if_requested(
             })
         nps = [((metrics.get(y) or {}).get("parent_np_yi")) for y in xs]
         ocfs = [((metrics.get(y) or {}).get("ocf_yi")) for y in xs]
-        if any(v is not None for v in ocfs):
+        cash_pts = [(y, n, o) for y, n, o in zip(xs, nps, ocfs) if n is not None and o is not None]
+        if cash_pts:
             charts.append({
                 "file": "chart_cash.png",
                 "kind": "bar_grouped",
                 "title": f"{company} 净利润与经营现金流对照",
-                "x": xs,
+                "x": [y for y, _, _ in cash_pts],
                 "y_label": amt_unit,
                 "series": [
-                    {"name": "归母净利", "values": [v if v is not None else 0.0 for v in nps], "color": "gray"},
-                    {"name": "经营现金流", "values": [v if v is not None else 0.0 for v in ocfs], "color": "blue"},
+                    {"name": "归母净利", "values": [n for _, n, _ in cash_pts], "color": "gray"},
+                    {"name": "经营现金流", "values": [o for _, _, o in cash_pts], "color": "blue"},
                 ],
             })
+        else:
+            ocf_pts = [(y, o) for y, o in zip(xs, ocfs) if o is not None]
+            if ocf_pts:
+                charts.append({
+                    "file": "chart_cash.png",
+                    "kind": "bar",
+                    "title": f"{company} 经营现金流年度表现",
+                    "x": [y for y, _ in ocf_pts],
+                    "y": [o for _, o in ocf_pts],
+                    "y_label": amt_unit,
+                    "bar_colors": "blue",
+                    "value_fmt": "{:.1f}",
+                })
         caps = [((metrics.get(y) or {}).get("capex_yi")) for y in xs]
-        if any(v is not None for v in caps):
+        cap_pts = [(y, c) for y, c in zip(xs, caps) if c is not None]
+        if cap_pts:
             charts.append({
                 "file": "chart_capex.png",
                 "kind": "bar",
                 "title": f"{company} 资本开支年度投入节奏",
-                "x": xs,
-                "y": [v if v is not None else 0.0 for v in caps],
+                "x": [y for y, _ in cap_pts],
+                "y": [c for _, c in cap_pts],
                 "y_label": amt_unit,
                 "bar_colors": "blue",
                 "value_fmt": "{:.1f}",
