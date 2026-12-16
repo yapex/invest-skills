@@ -466,6 +466,82 @@ def test_teardown_brief_full_context_and_hydrated_appendix_tables(tmp_path: Path
     assert "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |" in rep_md
 
 
+def test_teardown_table_c_no_narrow_fallback_and_goodwill_period(tmp_path: Path) -> None:
+    """Table C must emit '—' instead of mixing narrow net_cash when term_deposits_yi is None, and tag goodwill period."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("et_compile_tc", SCRIPTS_DIR / "compile_ring.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b = dict(raw)
+    b["meta"] = dict(raw["meta"], market="hk", currency="CNY", data_through="FY2026Q3")
+    b["fields"] = json.loads(json.dumps(raw["fields"]))
+    b_unit = b["fields"]["cash_and_equivalents"].get("unit", "CNY_mn")
+    mult = 100.0 if b_unit.endswith("_mn") else 1e8
+    b["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17 * mult, "period_end": "2026-09-30"}
+    b["fields"].setdefault("interest_bearing_debt", {"unit": b_unit, "cumulative": False, "values": {}})
+    b["fields"]["interest_bearing_debt"]["values"]["FY2026Q3"] = {"value": 5391.29 * mult, "period_end": "2026-09-30"}
+    for hp_p, hp_d in (("FY2026H1", "2026-06-30"), ("FY2025", "2025-12-31"), ("FY2025Q3", "2025-09-30")):
+        b["fields"]["interest_bearing_debt"]["values"][hp_p] = {"value": 10.0 * mult, "period_end": hp_d}
+
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "quote_currency": "HKD", "period": "FY2026Q3", "as_of": "2026-12-16"},
+        "issues": [],
+        "filing_supplemental": {
+            "term_deposits_total_yi": 2940.10,
+            "term_deposits_and_other_yi": 2940.10,
+            "goodwill_yi": 168.78,
+            "goodwill_period": "FY2025",
+        },
+        "ground_truth_pool": {"operating_profit": [591.0, 2200.0]},
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "balance_notes", "file": "2026_q3.txt", "line_start": 10, "line_end": 20, "section": "BS", "summary": "BS", "excerpt": "定期存款 294,010"},
+        ],
+    }
+
+    bs_5q = cr._build_bs_5q(b, "FY2026Q3", dossier=dossier)
+    hist_rows = [r for r in bs_5q if r["period"] != "FY2026Q3"]
+    assert hist_rows and any(r.get("net_cash_yi") is not None and r.get("term_deposits_yi") is None for r in hist_rows)
+
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period="FY2026Q3")
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "FY2025末账面商誉 168.78" in brief
+
+    # Verify Table C rows in brief_teardown.md never fall back to narrow net_cash_yi for historical rows
+    for r in hist_rows:
+        if r.get("term_deposits_yi") is None:
+            row_prefix = f"| {r['period']} |"
+            matching = [ln for ln in brief.splitlines() if ln.startswith(row_prefix)]
+            assert matching, f"missing row {row_prefix} in brief"
+            cols = [c.strip() for c in matching[-1].strip("|").split("|")]
+            assert cols[2] == "—" and cols[4] == "—", matching[-1]
+
+    # Also test hydrate_ring.py rendering Table C directly via summary JSON
+    import importlib.util as _iu
+    hspec = _iu.spec_from_file_location("et_hydrate_tc", SCRIPTS_DIR / "hydrate_ring.py")
+    hr = _iu.module_from_spec(hspec)
+    hspec.loader.exec_module(hr)
+    summary = json.loads((out_dir / "precalc" / "teardown_summary.json").read_text(encoding="utf-8"))
+    rendered = hr._render_appendix_tables(summary)
+    assert "历史期次缺定期存款明细时标「—」，不以狭义净现金混充。" in rendered
+    for r in hist_rows:
+        if r.get("term_deposits_yi") is None:
+            row_prefix = f"| {r['period']} |"
+            matching = [ln for ln in rendered.splitlines() if ln.startswith(row_prefix)]
+            assert matching
+            cols = [c.strip() for c in matching[-1].strip("|").split("|")]
+            assert cols[2] == "—" and cols[4] == "—", matching[-1]
+
+
 def test_teardown_broad_net_cash_core_profit_fallback_and_prior_tracking(tmp_path: Path) -> None:
     import importlib.util
 

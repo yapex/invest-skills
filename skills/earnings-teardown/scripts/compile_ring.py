@@ -341,7 +341,7 @@ def _build_brief_teardown(
                 "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ])
             for row in bs_rows:
-                bnc = row.get("broad_net_cash_yi") if row.get("broad_net_cash_yi") is not None else row.get("net_cash_yi")
+                bnc = row.get("broad_net_cash_yi")
                 lines.append(
                     f"| {row['period']} | {_fmt_td(row.get('cash_yi'))} | {_fmt_td(row.get('term_deposits_yi'))} | {_fmt_td(row.get('debt_yi'))} | "
                     f"{_fmt_td(bnc)} | {_fmt_td(row.get('ar_yi'))} | {_fmt_td(row.get('inventory_yi'))} | "
@@ -434,7 +434,9 @@ def _build_brief_teardown(
         ("interest_expense_yi", "累计利息支出"),
     ):
         if supp.get(sk) is not None:
-            supp_bits.append(f"{lbl} {supp[sk]} {amt}")
+            gw_p = supp.get("goodwill_period")
+            lbl_eff = f"{gw_p}末{lbl}" if sk == "goodwill_yi" and gw_p else lbl
+            supp_bits.append(f"{lbl_eff} {supp[sk]} {amt}")
     if supp_bits:
         lines.extend(["", "## L1 附注与经营补充数据（原文直抽，已纳入真值池）", "- " + "｜".join(supp_bits)])
 

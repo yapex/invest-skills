@@ -193,14 +193,14 @@ def _render_appendix_tables(summary: dict[str, Any]) -> str:
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for row in bs_rows:
-            bnc = row.get("broad_net_cash_yi") if row.get("broad_net_cash_yi") is not None else row.get("net_cash_yi")
+            bnc = row.get("broad_net_cash_yi")
             lines.append(
                 f"| {row['period']} | {_fmt_num(row.get('cash_yi'))} | {_fmt_num(row.get('term_deposits_yi'))} | {_fmt_num(row.get('debt_yi'))} | "
                 f"{_fmt_num(bnc)} | {_fmt_num(row.get('ar_yi'))} | "
                 f"{_fmt_num(row.get('inventory_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} | "
                 f"{_fmt_num(row.get('fixed_assets_yi'))} |"
             )
-        lines.extend(["", "注：广义净现金 = 现金及等价物 + 定期存款及其他 - 总有息负债。"])
+        lines.extend(["", "注：广义净现金 = 现金及等价物 + 定期存款及其他 - 总有息负债；历史期次缺定期存款明细时标「—」，不以狭义净现金混充。"])
     else:
         lines.extend([
             "",
