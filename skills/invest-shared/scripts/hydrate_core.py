@@ -238,7 +238,8 @@ def compile_citations(
             notes.append(f"L{idx}: 已净化正文 [call ...] 标记")
         # Clean stray double spaces or empty parens caused by stripping
         cur = re.sub(r"[（(]\s*[）)]", "", cur)
-        cur = re.sub(r"  +", " ", cur).rstrip()
+        lead_len = len(cur) - len(cur.lstrip(" "))
+        cur = cur[:lead_len] + re.sub(r"  +", " ", cur[lead_len:]).rstrip()
         out_lines.append(cur)
 
     cited_entries = [by_num[n] for n in cited_nums if n in by_num]
@@ -458,6 +459,670 @@ def auto_annotate_w1(md_text: str) -> tuple[str, list[str]]:
             added.append(f"{tok}（内部跟踪编号）@L{hit['line']}")
 
     return "\n".join(lines), added
+
+
+_HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_LIST_LINE_RE = re.compile(r"^([ \t]*)([-*+]|\d+[.)])[ \t]+(.*)$")
+_JUDGE_EMOJI_BULLET_RE = re.compile(r"^\s*[-*+]\s*[✅❓❌➖]")
+_STOP_SPLIT_HEADING_RE = re.compile(
+    r"^(?:数据口径|3\.3\b|一手证据来源索引|外部联网(?:与竞品核查索引|风险雷达核查索引)|计算留痕|免责声明)"
+)
+_TRAILING_CITE_BADGE_RE = re.compile(
+    r"^(?:\s*\[(?:W|E)?\d+\])+(?:\s*[（(]\s*[✅⚠️❌🟢🟡🟠🔴]\s*[）)])?"
+    r"|^(?:\s*[（(]\s*[✅⚠️❌🟢🟡🟠🔴]\s*[）)])+"
+)
+_CIRCLED_ENUM_CHARS = "①②③④⑤⑥⑦⑧⑨⑩"
+_Q1_PRICING_TOPIC_RE = re.compile(r"提价权|定价权|(?<![A-Za-z0-9])B3(?![0-9])")
+_Q1_PRICING_VERDICT_RE = re.compile(r"(?:[ABC]\s*级|✅✅|行业豁免|管制核价|不适用)")
+
+
+def _scan_depth0_matches(text: str, char_set: str) -> list[int]:
+    """Return 0-based indices of chars in char_set at paren/quote/backtick/bold depth 0."""
+    positions: list[int] = []
+    paren = 0
+    quote = 0
+    in_bt = False
+    in_bold = False
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "`":
+            in_bt = not in_bt
+            i += 1
+            continue
+        if not in_bt:
+            if text[i : i + 2] == "**":
+                in_bold = not in_bold
+                i += 2
+                continue
+            ch = text[i]
+            if ch in "（(":
+                paren += 1
+            elif ch in "）)":
+                paren = max(0, paren - 1)
+            elif ch in "「“":
+                quote += 1
+            elif ch in "」”":
+                quote = max(0, quote - 1)
+            elif paren == 0 and quote == 0 and not in_bold and ch in char_set:
+                positions.append(i)
+        i += 1
+    return positions
+
+
+def _split_sentences_keep_cites(text: str) -> list[str]:
+    """Split text at depth-0 sentence endings `[。！？]`, keeping trailing `[1]`/`[W1]` and `(✅)` attached."""
+    s = text.strip()
+    if not s:
+        return []
+    out: list[str] = []
+    n = len(s)
+    start = 0
+    i = 0
+    paren = 0
+    quote = 0
+    in_bt = False
+    while i < n:
+        ch = s[i]
+        if ch == "`":
+            in_bt = not in_bt
+            i += 1
+            continue
+        if not in_bt:
+            if s[i : i + 2] == "**":
+                i += 2
+                continue
+            if ch in "（(":
+                paren += 1
+            elif ch in "）)":
+                paren = max(0, paren - 1)
+            elif ch in "「“":
+                quote += 1
+            elif ch in "」”":
+                quote = max(0, quote - 1)
+            elif paren == 0 and quote == 0 and ch in "。！？":
+                end_pos = i + 1
+                bm = _TRAILING_CITE_BADGE_RE.match(s[end_pos:])
+                if bm:
+                    end_pos += bm.end()
+                chunk = s[start:end_pos].strip()
+                if chunk:
+                    out.append(chunk)
+                while end_pos < n and s[end_pos] in " \t":
+                    end_pos += 1
+                start = end_pos
+                i = end_pos
+                continue
+        i += 1
+    if start < n:
+        tail = s[start:].strip()
+        if tail:
+            out.append(tail)
+    return out
+
+
+def _split_long_sentence_on_semicolon(sent: str, max_chars: int) -> list[str]:
+    """Fallback split at depth-0 semicolons ONLY when a single sentence exceeds max_chars."""
+    if len(sent) <= max_chars:
+        return [sent]
+    positions = _scan_depth0_matches(sent, "；;")
+    if not positions:
+        return [sent]
+    segs: list[str] = []
+    start = 0
+    n = len(sent)
+    for pos in positions:
+        cut = pos + 1
+        bm = _TRAILING_CITE_BADGE_RE.match(sent[cut:])
+        if bm:
+            cut += bm.end()
+        part = sent[start:cut].strip()
+        if part:
+            segs.append(part)
+        while cut < n and sent[cut] in " \t":
+            cut += 1
+        start = cut
+    if start < n:
+        tail = sent[start:].strip()
+        if tail:
+            segs.append(tail)
+    if len(segs) <= 1:
+        return [sent]
+
+    # Merge overly tiny fragments (< 28 chars) or fragments with unbalanced ** markers
+    merged: list[str] = []
+    for seg in segs:
+        if merged and (len(seg) < 28 or len(merged[-1]) < 28 or merged[-1].count("**") % 2 == 1):
+            merged[-1] = f"{merged[-1]}{seg}"
+        else:
+            merged.append(seg)
+    if len(merged) <= 1:
+        return [sent]
+
+    # Greedy pack into <= max_chars blocks
+    packed: list[str] = [merged[0]]
+    for seg in merged[1:]:
+        if len(packed[-1]) + len(seg) <= max_chars:
+            packed[-1] = f"{packed[-1]}{seg}"
+        else:
+            packed.append(seg)
+    return packed
+
+
+def _pack_sentences_to_chunks(text: str, max_chars: int, *, preserve_q1: bool = False) -> list[str]:
+    """Group sentence/semicolon pieces into short chunks (~90-155 chars) with Q1 guard & orphan merge."""
+    sents = _split_sentences_keep_cites(text)
+    if not sents:
+        return [text.strip()] if text.strip() else []
+    pieces: list[str] = []
+    for s in sents:
+        pieces.extend(_split_long_sentence_on_semicolon(s, max_chars))
+    if len(pieces) <= 1:
+        return pieces
+
+    need_q1 = preserve_q1 and bool(_Q1_PRICING_TOPIC_RE.search(text) and _Q1_PRICING_VERDICT_RE.search(text))
+    groups: list[str] = []
+    cur = pieces[0]
+    for nxt in pieces[1:]:
+        q1_incomplete = (
+            need_q1
+            and len(groups) == 0
+            and not (_Q1_PRICING_TOPIC_RE.search(cur) and _Q1_PRICING_VERDICT_RE.search(cur))
+        )
+        if q1_incomplete or (len(cur) + 1 + len(nxt) <= max_chars):
+            sep = "" if cur.endswith(("。", "！", "？", "；", ";", "：", ":")) else " "
+            cur = f"{cur}{sep}{nxt}"
+        else:
+            groups.append(cur)
+            cur = nxt
+    groups.append(cur)
+
+    if len(groups) >= 2 and len(groups[-1]) < 25 and len(groups[-2]) + len(groups[-1]) <= max_chars + 40:
+        groups[-2] = f"{groups[-2]}{groups[-1]}"
+        groups.pop()
+    return groups
+
+
+def _find_inline_enumeration(text: str, max_chars: int) -> tuple[str, list[str], str] | None:
+    """Detect depth-0 inline enumerations (`①②...`, `其一/其二`, `首先/其次`) and return (lead, items, tail)."""
+    # 1) Circled enumerators ① ② ③ ...
+    c_positions = _scan_depth0_matches(text, _CIRCLED_ENUM_CHARS)
+    if len(c_positions) >= 2 and text[c_positions[0]] == "①":
+        # Find where the sentence containing the last circled item ends
+        enum_end = len(text)
+        paren = 0
+        quote = 0
+        in_bt = False
+        i = c_positions[-1] + 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "`":
+                in_bt = not in_bt
+                i += 1
+                continue
+            if not in_bt:
+                if ch in "（(":
+                    paren += 1
+                elif ch in "）)":
+                    paren = max(0, paren - 1)
+                elif ch in "「“":
+                    quote += 1
+                elif ch in "」”":
+                    quote = max(0, quote - 1)
+                elif paren == 0 and quote == 0 and ch in "。！？":
+                    enum_end = i + 1
+                    bm = _TRAILING_CITE_BADGE_RE.match(text[enum_end:])
+                    if bm:
+                        enum_end += bm.end()
+                    break
+            i += 1
+        lead = text[:c_positions[0]].strip()
+        items: list[str] = []
+        for idx, pos in enumerate(c_positions):
+            nxt_pos = c_positions[idx + 1] if idx + 1 < len(c_positions) else enum_end
+            item = text[pos:nxt_pos].strip()
+            if item:
+                items.append(item)
+        tail = text[enum_end:].strip()
+        if len(items) >= 2:
+            return lead, items, tail
+
+    if len(text) <= min(max_chars, 85):
+        return None
+
+    # 2) Text enumerators `其一/其二` or `首先/其次` at depth 0
+    t_starts: list[int] = []
+    paren = 0
+    quote = 0
+    in_bt = False
+    for idx, ch in enumerate(text):
+        if ch == "`":
+            in_bt = not in_bt
+            continue
+        if in_bt:
+            continue
+        if ch in "（(":
+            paren += 1
+        elif ch in "）)":
+            paren = max(0, paren - 1)
+        elif ch in "「“":
+            quote += 1
+        elif ch in "」”":
+            quote = max(0, quote - 1)
+        elif paren == 0 and quote == 0 and idx > 0:
+            prev_non_ws = text[:idx].rstrip()
+            if prev_non_ws and prev_non_ws[-1] in ":：；;。":
+                sub = text[idx:]
+                if re.match(r"^(?:其[一二三四五]|首先|其次|再次|最后)(?=[，,：:\s为是即])", sub):
+                    t_starts.append(idx)
+
+    if len(t_starts) >= 2:
+        first_tok = text[t_starts[0]:t_starts[0] + 2]
+        second_tok = text[t_starts[1]:t_starts[1] + 2]
+        valid_pair = (
+            (first_tok.startswith("其") and second_tok.startswith("其"))
+            or (first_tok == "首先" and second_tok in ("其次", "再次", "最后"))
+        )
+        if valid_pair:
+            # Find sentence boundary ending the last enumerated clause
+            enum_end = len(text)
+            paren = 0
+            quote = 0
+            in_bt = False
+            i = t_starts[-1]
+            while i < len(text):
+                ch = text[i]
+                if ch == "`":
+                    in_bt = not in_bt
+                    i += 1
+                    continue
+                if not in_bt:
+                    if ch in "（(":
+                        paren += 1
+                    elif ch in "）)":
+                        paren = max(0, paren - 1)
+                    elif ch in "「“":
+                        quote += 1
+                    elif ch in "」”":
+                        quote = max(0, quote - 1)
+                    elif paren == 0 and quote == 0 and ch in "。！？":
+                        enum_end = i + 1
+                        bm = _TRAILING_CITE_BADGE_RE.match(text[enum_end:])
+                        if bm:
+                            enum_end += bm.end()
+                        break
+                i += 1
+            lead = text[:t_starts[0]].strip()
+            items = []
+            for idx, pos in enumerate(t_starts):
+                nxt_pos = t_starts[idx + 1] if idx + 1 < len(t_starts) else enum_end
+                item = text[pos:nxt_pos].strip()
+                if item:
+                    items.append(item)
+            tail = text[enum_end:].strip()
+            if len(items) >= 2:
+                return lead, items, tail
+
+    return None
+
+
+def _render_prose_chunks(
+    text: str,
+    *,
+    max_chars: int,
+    preserve_q1: bool,
+    stats: dict[str, int],
+    as_list_prefix: Optional[tuple[str, str]] = None,
+    sub_bullet_indent: Optional[str] = None,
+) -> list[str]:
+    """Expand a prose paragraph or list item into readable short lines/sub-bullets with zero word loss."""
+    enum = _find_inline_enumeration(text, max_chars)
+    if enum is not None:
+        lead, items, tail = enum
+        stats["enumerations_split"] += 1
+        out: list[str] = []
+        if as_list_prefix is not None:
+            lws, marker = as_list_prefix
+            child_ind = " " * (len(lws) + len(marker))
+            if lead:
+                out.append(f"{lws}{marker}{lead}")
+            else:
+                out.append(f"{lws}{marker}{items[0]}")
+                items = items[1:]
+        elif sub_bullet_indent is not None:
+            child_ind = f"{sub_bullet_indent}  "
+            if lead:
+                out.append(f"{sub_bullet_indent}- {lead}")
+            else:
+                out.append(f"{sub_bullet_indent}- {items[0]}")
+                items = items[1:]
+        else:
+            child_ind = ""
+            if lead:
+                lead_chunks = _pack_sentences_to_chunks(lead, max_chars, preserve_q1=preserve_q1) if len(lead) > max_chars else [lead]
+                out.extend(lead_chunks)
+        for it in items:
+            if len(it) > max_chars:
+                it_chunks = _pack_sentences_to_chunks(it, max_chars, preserve_q1=False)
+                out.append(f"{child_ind}- {it_chunks[0]}")
+                nest_ind = f"{child_ind}  "
+                for extra in it_chunks[1:]:
+                    out.append(f"{nest_ind}- {extra}")
+            else:
+                out.append(f"{child_ind}- {it}")
+        if tail:
+            if as_list_prefix is not None:
+                lws, marker = as_list_prefix
+                t_ind = " " * (len(lws) + len(marker))
+                out.extend(
+                    _render_prose_chunks(
+                        tail,
+                        max_chars=max_chars,
+                        preserve_q1=False,
+                        stats=stats,
+                        as_list_prefix=None,
+                        sub_bullet_indent=t_ind,
+                    )
+                )
+            elif sub_bullet_indent is not None:
+                out.extend(
+                    _render_prose_chunks(
+                        tail,
+                        max_chars=max_chars,
+                        preserve_q1=False,
+                        stats=stats,
+                        as_list_prefix=None,
+                        sub_bullet_indent=sub_bullet_indent,
+                    )
+                )
+            else:
+                out.extend(
+                    _render_prose_chunks(
+                        tail,
+                        max_chars=max_chars,
+                        preserve_q1=False,
+                        stats=stats,
+                    )
+                )
+        return out
+
+    chunks = _pack_sentences_to_chunks(text, max_chars, preserve_q1=preserve_q1)
+    if len(chunks) <= 1:
+        if as_list_prefix is not None:
+            lws, marker = as_list_prefix
+            return [f"{lws}{marker}{chunks[0]}" if chunks else f"{lws}{marker}{text}"]
+        if sub_bullet_indent is not None:
+            return [f"{sub_bullet_indent}- {chunks[0]}" if chunks else f"{sub_bullet_indent}- {text}"]
+        return chunks if chunks else ([text] if text else [])
+
+    if as_list_prefix is not None:
+        lws, marker = as_list_prefix
+        stats["bullets_split"] += 1
+        cont_indent = " " * (len(lws) + len(marker))
+        out = [f"{lws}{marker}{chunks[0]}"]
+        for c in chunks[1:]:
+            if len(cont_indent) >= 4:
+                out.append(f"{cont_indent}- {c}")
+            else:
+                out.append(f"{cont_indent}{c}")
+        return out
+    if sub_bullet_indent is not None:
+        stats["bullets_split"] += 1
+        out = [f"{sub_bullet_indent}- {chunks[0]}"]
+        nest_ind = f"{sub_bullet_indent}  "
+        for c in chunks[1:]:
+            out.append(f"{nest_ind}- {c}")
+        return out
+    stats["paragraphs_split"] += 1
+    return chunks
+
+
+def format_mobile_readability(
+    md_text: str,
+    *,
+    max_para_chars: int = 160,
+    max_bullet_chars: int = 160,
+    loose_list_min_chars: int = 65,
+) -> tuple[str, dict[str, int]]:
+    """Split oversized paragraphs/bullets & enforce clean blank-line rhythm with zero word deletion."""
+    stats: dict[str, int] = {
+        "paragraphs_split": 0,
+        "bullets_split": 0,
+        "enumerations_split": 0,
+        "blank_lines_added": 0,
+    }
+    raw_lines = md_text.splitlines()
+    # Stage 1: line-level structured expansion (strictly skipping protected blocks & stop sections)
+    expanded: list[tuple[str, str]] = []  # (kind, line_text)
+    # kind in {"blank", "fence", "heading", "table", "quote", "list", "prose", "cont"}
+    fence: Optional[str] = None
+    stop_level: Optional[int] = None
+    has_trailing_done = bool(raw_lines and raw_lines[-1].strip() == "DONE")
+
+    for idx, line in enumerate(raw_lines):
+        if has_trailing_done and idx == len(raw_lines) - 1:
+            expanded.append(("prose", "DONE"))
+            continue
+        stripped = line.strip()
+        fm = _FENCE_RE.match(line.lstrip())
+        if fm:
+            marker = fm.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            expanded.append(("fence", line.rstrip()))
+            continue
+        if fence is not None:
+            expanded.append(("fence", line.rstrip()))
+            continue
+        if not stripped:
+            expanded.append(("blank", ""))
+            continue
+
+        hm = _HEADING_LINE_RE.match(stripped)
+        if hm:
+            lvl = len(hm.group(1))
+            htext = hm.group(2).strip()
+            if stop_level is not None and lvl <= stop_level:
+                stop_level = None
+            if _STOP_SPLIT_HEADING_RE.search(htext):
+                stop_level = lvl
+            expanded.append(("heading", line.rstrip()))
+            continue
+
+        if stripped.startswith("|"):
+            expanded.append(("table", line.rstrip()))
+            continue
+        if stripped.startswith(">"):
+            expanded.append(("quote", line.rstrip()))
+            continue
+
+        lm = _LIST_LINE_RE.match(line)
+        if lm:
+            lws, marker, body = lm.groups()
+            if stop_level is not None or _JUDGE_EMOJI_BULLET_RE.match(line):
+                expanded.append(("list", line.rstrip()))
+                continue
+            if len(body.strip()) > max_bullet_chars or _find_inline_enumeration(body.strip(), 85) is not None:
+                rendered = _render_prose_chunks(
+                    body.strip(),
+                    max_chars=max_bullet_chars,
+                    preserve_q1=True,
+                    stats=stats,
+                    as_list_prefix=(lws, f"{marker} "),
+                )
+                for r_i, rl in enumerate(rendered):
+                    if r_i == 0:
+                        expanded.append(("list", rl))
+                    elif _LIST_LINE_RE.match(rl):
+                        # Only add blank line between top-level siblings or long child items inside Stage 2
+                        expanded.append(("list", rl))
+                    else:
+                        expanded.append(("cont", rl))
+                continue
+            expanded.append(("list", line.rstrip()))
+            continue
+
+        # Normal prose line
+        if stop_level is None and not re.match(r"^\*?免责声明[：:]", stripped) and (
+            len(stripped) > max_para_chars or _find_inline_enumeration(stripped, 85) is not None
+        ):
+            rendered = _render_prose_chunks(
+                stripped,
+                max_chars=max_para_chars,
+                preserve_q1=True,
+                stats=stats,
+            )
+            for r_i, rl in enumerate(rendered):
+                if r_i > 0:
+                    expanded.append(("blank", ""))
+                expanded.append(("list" if _LIST_LINE_RE.match(rl) else "prose", rl))
+            continue
+
+        expanded.append(("prose", line.rstrip()))
+
+    # Stage 2: enforce breathing-room blank lines cleanly
+    out_lines: list[str] = []
+    prev_kind: Optional[str] = None
+    prev_text = ""
+    prev_indent = -1
+    fence_out: Optional[str] = None
+    in_meta_scope = False
+
+    def _emit_blank() -> None:
+        nonlocal prev_kind, prev_text, prev_indent
+        if out_lines and out_lines[-1] != "":
+            out_lines.append("")
+            stats["blank_lines_added"] += 1
+        prev_kind = "blank"
+        prev_text = ""
+        prev_indent = -1
+
+    for kind, text in expanded:
+        if kind == "fence":
+            fm = _FENCE_RE.match(text.lstrip())
+            if fm:
+                marker = fm.group(1)[0]
+                if fence_out is None:
+                    if prev_kind not in (None, "blank"):
+                        _emit_blank()
+                    fence_out = marker
+                    out_lines.append(text)
+                    prev_kind = "fence"
+                    continue
+                elif fence_out == marker:
+                    out_lines.append(text)
+                    fence_out = None
+                    prev_kind = "fence_end"
+                    prev_text = text
+                    continue
+            out_lines.append(text)
+            prev_kind = "fence"
+            continue
+
+        if fence_out is not None:
+            out_lines.append(text)
+            prev_kind = "fence"
+            continue
+
+        if kind == "blank":
+            if out_lines and out_lines[-1] != "":
+                out_lines.append("")
+            prev_kind = "blank"
+            prev_text = ""
+            prev_indent = -1
+            continue
+
+        if text.strip() == "DONE":
+            out_lines.append("DONE")
+            prev_kind = "prose"
+            prev_text = "DONE"
+            continue
+
+        if prev_kind == "fence_end" and prev_kind != "blank":
+            _emit_blank()
+
+        if kind == "heading":
+            hm = _HEADING_LINE_RE.match(text.strip())
+            htxt = hm.group(2).strip() if hm else ""
+            if "数据口径" in htxt:
+                in_meta_scope = True
+            elif hm and len(hm.group(1)) <= 2:
+                in_meta_scope = False
+            if prev_kind not in (None, "blank"):
+                _emit_blank()
+            out_lines.append(text)
+            prev_kind = "heading"
+            prev_text = text
+            prev_indent = -1
+            continue
+
+        if prev_kind == "heading":
+            _emit_blank()
+
+        if kind == "table":
+            if prev_kind not in (None, "blank", "table"):
+                _emit_blank()
+            out_lines.append(text)
+            prev_kind = "table"
+            prev_text = text
+            prev_indent = -1
+            continue
+        elif prev_kind == "table":
+            _emit_blank()
+
+        if kind == "quote":
+            if prev_kind not in (None, "blank", "quote"):
+                _emit_blank()
+            out_lines.append(text)
+            prev_kind = "quote"
+            prev_text = text
+            prev_indent = -1
+            continue
+        elif prev_kind == "quote":
+            _emit_blank()
+
+        if kind == "cont":
+            if prev_kind not in (None, "blank"):
+                _emit_blank()
+            out_lines.append(text)
+            prev_kind = "cont"
+            prev_text = text
+            continue
+
+        if kind == "list":
+            lm = _LIST_LINE_RE.match(text)
+            cur_ind = len(lm.group(1)) if lm else 0
+            if prev_kind == "prose":
+                _emit_blank()
+            elif prev_kind == "cont":
+                _emit_blank()
+            elif prev_kind == "list":
+                if cur_ind == prev_indent:
+                    if (not in_meta_scope and (len(prev_text.strip()) >= loose_list_min_chars or len(text.strip()) >= loose_list_min_chars)):
+                        _emit_blank()
+                elif cur_ind < prev_indent:
+                    _emit_blank()
+                elif cur_ind > prev_indent and len(prev_text.strip()) >= loose_list_min_chars:
+                    _emit_blank()
+            out_lines.append(text)
+            prev_kind = "list"
+            prev_text = text
+            prev_indent = cur_ind
+            continue
+
+        # prose
+        if prev_kind in ("list", "cont"):
+            _emit_blank()
+        out_lines.append(text)
+        prev_kind = "prose"
+        prev_text = text
+        prev_indent = -1
+
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
+    return "\n".join(out_lines) + ("\n" if md_text.endswith("\n") else ""), stats
 
 
 def normalize_currency_and_format(

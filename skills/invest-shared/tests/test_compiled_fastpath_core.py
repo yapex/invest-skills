@@ -1146,6 +1146,78 @@ def test_web_evidence_contract_grounding_isolation_and_prior_context_ingestion(t
     assert any(e["category"] == "prior_moat_anchor" for e in evs)
 
 
+def test_format_mobile_readability_zero_loss_and_structure_guards() -> None:
+    import re
+    import hydrate_core
+
+    def _strip_layout_tokens(s: str) -> str:
+        # Remove only layout whitespace, newlines, and list/sub-bullet markers added at line starts
+        lines = []
+        for ln in s.splitlines():
+            t = re.sub(r"^\s*-\s+", "", ln.strip())
+            lines.append(t)
+        return re.sub(r"\s+", "", "".join(lines))
+
+    sample = "\n".join([
+        "# 样本公司（00001）3R 分析",
+        "## 1. Right Business",
+        "- **M0 赚钱机制**：公司以「主平台 + 内容 + 支付」为底座，2026Q3 营收为 2073.36 亿元（同比增长 8%）[1]：其一为游戏收入 983.26 亿元，包括自研与代理流水 [1]；其二为广告收入 430.49 亿元，依托微信视频号生态变现 [1]；其三为金融科技收入 636.55 亿元，提供商业支付与云计算服务 [1][W1]。",
+        "- **B3 提价权（危机压力测试）**：过去十年毛利率从 45.0% 稳步升至 56.2%，毛销差同步扩至 50.7%，不存在高费用换增长的伪提价信号。2022 年行业逆风下营收微降 1.0%，但 2024 年迅速恢复至 52.9% 且无压货。综合判定为 **B 级（温和结构性提价权）** [1]。",
+        "- **反证搜索**：空头提出两大质疑：① **算力开支大增**：单季资本开支达 651.00 亿元且自由现金流转负为 -691.00 亿元 [W1]；② **外部管制收紧**：限制措施可能延长下代模型训练周期（含括号内①非列表②数字不受影响）[W2]。**实证回应**：首先，若剔除算力采购预付款，当季自由现金流仍为正 169.00 亿元；其次，非人工成本外主业利润率稳定在 40.2% [1]；再次，推理可迁移至替代算力平台 [W2]。",
+        "第一段超长散文说明公司本季营收达到 2073.36 亿元，同比增长 7.5%，毛利率维持在 55.9% 高位 [1]。同时经营活动现金流为 26.52 亿元，主要是算力预付款集中支付导致短期现金流出扩大，应收账款周转天数仍然保持在 22.8 天健康水平 [1]。另一方面期末净现金转为净债务 137.02 亿元，但广义现金储备高达 5257.27 亿元，流动性覆盖倍数充足且无短期违约风险 [1]。",
+        "**节首总判**：主线指标总体稳健，以下为核查明细。",
+        "- ✅ **审计意见为标准无保留。** 这是一条超长超过一百二十字的红旗判定文本但不得被拆行因为排雷门禁对判定条目按单行校验且已受一百二十字上线限制所以必须原样保护不被拆行 [1]。",
+        "**节尾结论**：内部防线完好。",
+        "| 指标 | 2026Q3 | 2025 |",
+        "|---|---:|---:|",
+        "| 营业收入 | 2073.36 | 7517.66 |",
+        "> 引用提示：长句超过 160 字的引用块应当保持紧凑不被拆散。这里特意凑足两百字确认引用保护机制严格生效，不会把连续引用行切开或改写里面的字符与标点符号，保持原文结构稳定。[1]",
+        "```python",
+        "long_code = '这里有一百六十多个字以上的代码字符串。第一句。第二句。①不应该拆分；②也不应该插入空行。' * 2",
+        "```",
+        "### 3.3 数据引用索引与验算记录",
+        "- `calc_verify.py` 复核 `2073.36 - 914.25 = 1159.11`。禁止拆分这里的长句即使超过两百字也是如此，以确保计算留痕和公网出处链接 https://example.com/a.pdf?x=1&y=2。安全留存完整。",
+        "DONE",
+    ]) + "\n"
+
+    formatted, stats = hydrate_core.format_mobile_readability(sample)
+    assert stats["enumerations_split"] >= 2
+    assert stats["paragraphs_split"] >= 1
+    assert stats["blank_lines_added"] >= 4
+
+    # 1) Zero character deletion guarantee across the document
+    assert _strip_layout_tokens(formatted) == _strip_layout_tokens(sample)
+
+    # 2) Leading/nested indentation preserved & no accidental >=4 space continuation paragraphs
+    assert "  - 其一为游戏收入" in formatted
+    assert "  - ① **算力开支大增**" in formatted
+    assert "  - **实证回应**：" in formatted
+    assert "    - 首先，若剔除算力采购预付款" in formatted
+    assert "含括号内①非列表②数字" in formatted  # parens untouched
+
+    # 3) Breathing blank lines around headings, tables, prose<->list, code fences, blockquotes
+    assert "## 1. Right Business\n\n-" in formatted
+    assert "**节首总判**：主线指标总体稳健，以下为核查明细。\n\n- ✅" in formatted
+    assert "\n\n**节尾结论**：内部防线完好。\n\n|" in formatted
+    assert "| 营业收入 | 2073.36 | 7517.66 |\n\n> 引用提示" in formatted
+
+    # 4) Protected blocks untouched: emoji bullet, code fence, blockquote, ### 3.3, DONE at last line
+    assert "- ✅ **审计意见为标准无保留。** 这是一条超长超过一百二十字" in formatted
+    assert formatted.splitlines()[-1] == "DONE"
+    assert "https://example.com/a.pdf?x=1&y=2。安全留存完整。" in formatted
+
+    # 5) 3R Q1 guard: B3 first chunk must contain both 提价权 and B 级 in one block
+    import sys as _sys
+    r3_dir = str(Path(__file__).resolve().parents[2] / "3r-framework" / "scripts")
+    if r3_dir not in _sys.path:
+        _sys.path.insert(0, r3_dir)
+    import report_assertions as r3_ra
+    q1_res: list[tuple[str, str, str]] = []
+    r3_ra.check_q1(formatted.splitlines(), formatted, lambda st, code, desc: q1_res.append((code, st, desc)))
+    assert q1_res and q1_res[0][1] == "PASS", f"Q1 broke after split: {q1_res}"
+
+
+
 
 
 

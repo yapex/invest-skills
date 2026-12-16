@@ -1,6 +1,6 @@
 ---
 name: invest-shared
-version: 1.5.0
+version: 1.5.1
 description: >
   投资业务 skill（财报拆解 / 排雷 / 3R / G3）的基础共享层：标准字段字典、数据包契约与校验器、
   判断准则、估值口径。业务 skill 只声明需要哪些标准字段，不关心数据从哪来；
@@ -30,7 +30,7 @@ metadata:
 | `scripts/market_base.py` | 三市场（CN/HK/US）辅助与 `validate_market.py` 路由引擎 |
 | `scripts/report_lint.py` | 报告 lint CLI（支持 `--html` 与可选 `with_ste`）、通用 Markdown 解析、共用 `W1` 告警（`check_w1_abbreviations`/`--check-abbr`）与 `W2` 中文 STE 100% 表达扫描告警（`scan_ste_violations`/`check_w2_ste`/`--check-ste`） |
 | `scripts/dossier_core.py` | **预编译内核（业务无关）**：`compute_cache_key`、原件去重与 `note_index` 附注索引、公告全量提取、异常关键词锚窗与逐字稿截取、同业汇总与 1 轮 `need_evidence` 补抽 |
-| `scripts/hydrate_core.py` | **回填内核（业务无关）**：`<!-- BLOCK -->` 混合判读解析、引用编号编译、W1 缩写自动释义兜底、`audit_numeric_grounding` 数值溯源硬校验与跨环一致性检查 |
+| `scripts/hydrate_core.py` | **回填内核（业务无关）**：`<!-- BLOCK -->` 混合判读解析、引用编号编译、W1 缩写自动释义兜底、`format_mobile_readability` 移动端短段与空行排版器、`audit_numeric_grounding` 数值溯源硬校验与跨环一致性检查 |
 | `scripts/compile_dossier.py` | 预编译统一编排入口（通过子进程调度各业务环 `compile_ring.py` 生成共享 `dossier` 与分环简化包） |
 | `scripts/hydrate_report.py` | 统一回填与门禁入口（通过子进程调度各业务环 `hydrate_ring.py` 并运行对应 `lint_report.py`，支持 `--check-cross-ring`） |
 | `scripts/path_checker.py` | 文档相对路径指针巡检引擎 |
