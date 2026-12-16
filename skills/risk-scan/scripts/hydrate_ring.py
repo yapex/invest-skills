@@ -94,6 +94,43 @@ def _ensure_evidence_rows(raw_rows: str, cited_entries: Sequence[dict[str, Any]]
     return "\n".join(out)
 
 
+_PERIOD_GAP_RE = re.compile(r"^(.+?)\s+(FY\d{4}(?:Q[1-4]|H[12])?)\s*[:：]\s*(.+)$")
+
+
+def _compress_period_messages(items: Sequence[Any]) -> list[str]:
+    """Aggregate repeated per-period calculator gaps like `深度穿透层 FY2015: ...` into readable ranges."""
+    cleaned = [_clean_internal_tokens(str(g)).strip() for g in items if str(g).strip()]
+    order: list[tuple[Optional[tuple[str, str]], str]] = []
+    buckets: dict[tuple[str, str], list[str]] = {}
+    for msg in cleaned:
+        m = _PERIOD_GAP_RE.match(msg)
+        if not m:
+            order.append((None, msg))
+            continue
+        prefix, period, body = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+        key = (prefix, body)
+        if key not in buckets:
+            buckets[key] = []
+            order.append((key, ""))
+        if period not in buckets[key]:
+            buckets[key].append(period)
+
+    out: list[str] = []
+    for key, raw_msg in order:
+        if key is None:
+            out.append(raw_msg)
+            continue
+        prefix, body = key
+        periods = buckets[key]
+        if len(periods) == 1:
+            out.append(f"{prefix} {periods[0]}：{body}")
+        elif len(periods) <= 3:
+            out.append(f"{prefix}（{'、'.join(periods)}）：{body}")
+        else:
+            out.append(f"{prefix}（{periods[0]}–{periods[-1]} 共 {len(periods)} 期）：{body}")
+    return out
+
+
 def _render_data_scope_and_trace(
     mode: str,
     summary: dict[str, Any],
@@ -106,17 +143,11 @@ def _render_data_scope_and_trace(
     amt = summary.get("amount_unit") or "亿"
     cagr = (calc_json.get("cagr") or {}).get("value")
     cagr_str = f"{cagr:.2%}" if isinstance(cagr, (int, float)) else "—"
-    issues = dossier.get("issues") or []
-    if issues:
-        gap_text = "；".join(_clean_internal_tokens(str(x)) for x in issues[:12])
-        if len(issues) > 12:
-            gap_text += f"（共 {len(issues)} 条，其余见数据包声明）"
-    else:
-        gap_text = "本期核心科目与报告期公告全量备齐，无缺失项"
+    issues = [_clean_internal_tokens(str(x)).strip() for x in (dossier.get("issues") or []) if str(x).strip()]
 
-    calc_gaps = calc_json.get("gaps") or []
+    calc_gaps = _compress_period_messages(calc_json.get("gaps") or [])
     zero_defaults = calc_json.get("zero_defaults") or {}
-    calc_warnings = calc_json.get("warnings") or []
+    calc_warnings = _compress_period_messages(calc_json.get("warnings") or [])
 
     lines = [
         "## 数据口径",
@@ -126,24 +157,43 @@ def _render_data_scope_and_trace(
         "- 数据来源：公司历年定期报告原文、报告期公告全表与标准化数据包（遵循 `data-requirements.md` 与对应市场需求单）",
         f"- 单位：{amt}（{ccy}，比率保留 1 位小数，比率差写百分点）",
         f"- 企业类型：{meta_blk.get('enterprise_type', '常规运营企业')}",
-        f"- 口径限制与数据缺口：{gap_text}",
     ]
+    if not issues:
+        lines.append("- 口径限制与数据缺口：本期核心科目与报告期公告全量备齐，无缺失项")
+    elif len(issues) <= 2:
+        lines.append(f"- 口径限制与数据缺口：{'；'.join(issues)}")
+    else:
+        lines.append(f"- 口径限制与数据缺口（共 {len(issues)} 条，按数据包声明列表）：")
+        for it in issues[:12]:
+            lines.append(f"  - {it}")
+        if len(issues) > 12:
+            lines.append(f"  - （其余 {len(issues) - 12} 条见数据包声明）")
+
     if calc_gaps or zero_defaults:
-        parts_gd: list[str] = []
+        sub_gd: list[str] = []
         if zero_defaults:
             z_txt = "；".join(
                 f"{k}（{','.join(str(p) for p in (ps or [])[:4])}{'等' if len(ps or []) > 4 else ''}）"
                 for k, ps in zero_defaults.items()
             )
-            parts_gd.append(f"按 0 计降级：{z_txt}")
-        if calc_gaps:
-            parts_gd.append("；".join(_clean_internal_tokens(str(g)) for g in calc_gaps[:12]))
-            if len(calc_gaps) > 12:
-                parts_gd.append(f"其余 {len(calc_gaps) - 12} 条见计算留痕")
-        lines.append(f"- 计算器缺口与按 0 计降级：{'｜'.join(parts_gd)}")
+            sub_gd.append(f"按 0 计降级：{z_txt}")
+        for g in calc_gaps[:12]:
+            sub_gd.append(g)
+        if len(calc_gaps) > 12:
+            sub_gd.append(f"其余 {len(calc_gaps) - 12} 条见计算留痕")
+        if len(sub_gd) <= 1:
+            lines.append(f"- 计算器缺口与按 0 计降级：{sub_gd[0] if sub_gd else ''}")
+        else:
+            lines.append("- 计算器缺口与按 0 计降级：")
+            for sg in sub_gd:
+                lines.append(f"  - {sg}")
     if calc_warnings:
-        w_txt = "；".join(_clean_internal_tokens(str(w)) for w in calc_warnings[:8])
-        lines.append(f"- 计算器异常告警：{w_txt}")
+        if len(calc_warnings) <= 2:
+            lines.append(f"- 计算器异常告警：{'；'.join(calc_warnings)}")
+        else:
+            lines.append("- 计算器异常告警：")
+            for w in calc_warnings[:8]:
+                lines.append(f"  - {w}")
     lines.extend([
         "- 免责声明：本报告为财报排雷工具输出，仅用于识别财务与生存风险，不构成买入建议、不推荐股票、不构成任何投资建议",
         "",
@@ -335,6 +385,7 @@ def hydrate_ring(
     scope_section = _render_data_scope_and_trace(mode, summary, calc_json, dossier, meta_blk)
 
     full_md = purified_body + "\n\n" + ev_section + "\n\n" + scope_section
+    full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(
         full_md, summary.get("currency") or "CNY", append_done=append_done
@@ -393,6 +444,7 @@ def hydrate_ring(
         "ring": "risk-scan",
         "report_path": str(out_path),
         "w1_auto_annotated": w1_added,
+        "readability": layout_stats,
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,
