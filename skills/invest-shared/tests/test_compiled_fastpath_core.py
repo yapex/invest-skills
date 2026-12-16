@@ -994,4 +994,94 @@ def test_select_evidence_by_priority_round_robin_and_audit_opinion_first() -> No
     assert 1 not in refs[:4]
 
 
+def test_cross_market_unit_scale_us_bs_order_fx_direction_and_grounding_precision(tmp_path: Path) -> None:
+    import bundle_io
+    import dossier_core
+    import hydrate_core
+
+    # 1) CN filing in yuan despite prose mentioning 百万 + TOC balance sheet line should be skipped
+    cn_q3 = tmp_path / "600519_测试_2026_q3.txt"
+    cn_q3.write_text(
+        "\n".join([
+            "目录",
+            "合并资产负债表 ...... 5",
+            "管理层讨论：去年投入约百万元级别研发。",
+            "合并资产负债表",
+            "单位：元 币种：人民币",
+            "流动资产",
+            "预付款项 120,000,000.00 100,000,000.00",
+            "非流动资产",
+            "商誉 50,000,000.00 50,000,000.00",
+            "负债合计 10,000,000.00 10,000,000.00",
+            "合并利润表",
+            "2026年 1—9月",
+            "单位：元 币种：人民币",
+            "利息支出 131,040,110.66 136,006,174.86",
+        ]),
+        encoding="utf-8",
+    )
+    supp_cn = dossier_core.extract_filing_supplemental([cn_q3], "cn", target_period="FY2026Q3")
+    assert supp_cn["interest_expense_yi"] == pytest.approx(1.31, abs=0.01)
+    assert supp_cn["interest_expense_horizon"] == "ytd"
+    assert supp_cn["prepayments_yi"] == pytest.approx(1.20, abs=0.01)
+    assert supp_cn["goodwill_yi"] == pytest.approx(0.50, abs=0.01)
+    assert supp_cn["goodwill_period"] == "FY2026Q3"
+
+    # 2) US 10-Q BS in millions with ascending date columns (older left -> newer right)
+    us_q3 = tmp_path / "GOOGL_谷歌_2026-09-30_10q.txt"
+    us_q3.write_text(
+        "\n".join([
+            "CONSOLIDATED BALANCE SHEETS",
+            "(in millions, except per share amounts)",
+            "| As of December 31, 2025 | As of September 30, 2026 |",
+            "Current assets:",
+            "Prepayments 1,200 | 1,800",
+            "Non-current assets:",
+            "Goodwill| 33,380 | | | 58,117 |",
+            "Liabilities and Stockholders' Equity",
+            "Goodwill 999 | 999",
+        ]),
+        encoding="utf-8",
+    )
+    supp_us = dossier_core.extract_filing_supplemental([us_q3], "us", target_period="FY2026Q3")
+    assert supp_us["goodwill_yi"] == pytest.approx(581.17, abs=0.01)
+    assert supp_us["goodwill_period"] == "FY2026Q3"
+    assert supp_us["prepayments_yi"] == pytest.approx(18.00, abs=0.01)
+
+    # 3) HK filing in 千元 (1e-5) instead of default 百萬元 (0.01)
+    hk_ir = tmp_path / "01234_港股_2026_ir.txt"
+    hk_ir.write_text(
+        "\n".join([
+            "簡明綜合財務狀況表",
+            "（以人民幣千元計）",
+            "流動資產",
+            "定期存款 200,000 100,000",
+            "非流動負債",
+        ]),
+        encoding="utf-8",
+    )
+    supp_hk = dossier_core.extract_filing_supplemental([hk_ir], "hk")
+    assert supp_hk["term_deposits_current_yi"] == pytest.approx(2.00, abs=0.01)
+
+    # 4) FX direction check: inverted pair computes reciprocal; ambiguous note without currency pair returns None
+    b_inv = {
+        "meta": {"currency": "CNY", "quote_currency": "HKD"},
+        "market_series": {"pe_ttm": {"note": "即时汇率 CNY/HKD = 1.1675"}},
+    }
+    assert bundle_io.extract_fx_rate(b_inv) == pytest.approx(1.0 / 1.1675, rel=1e-4)
+    b_ambig = {
+        "meta": {"currency": "CNY", "quote_currency": "HKD"},
+        "market_series": {"pe_ttm": {"note": "汇率 0.8565 参考"}},
+    }
+    assert bundle_io.extract_fx_rate(b_ambig) is None
+
+    # 5) Grounding must reject broad `测算` / `按此` false claims while still allowing `扣除算力预付款`
+    gt = {"revenue": [2073.36], "fcf": [-691.0]}
+    bad = hydrate_core.audit_numeric_grounding("经我们测算，公司营业收入 99999 亿元。", gt)
+    assert bad["ok"] is False and bad["mismatches"][0]["metric"] == "revenue"
+    good = hydrate_core.audit_numeric_grounding("扣除算力采购预付款后第三季度自由现金流可转正至169亿元。", gt)
+    assert good["ok"] is True
+
+
+
 

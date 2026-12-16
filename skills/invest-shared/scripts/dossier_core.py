@@ -769,7 +769,7 @@ def extract_transcript_excerpts(
         "strategic", "target", "roic", "incentive",
         "ai", "gpu", "cloud", "video", "subscriber", "prepayment",
         "depreciation", "dram", "memory", "agent", "maas",
-        "advertising", "marketing", "no one knows",
+        "advertising", "marketing",
         "指引", "资本开支", "毛利", "回购", "分红", "并购", "剥离",
         "减值", "战略", "反思", "失误", "目标", "资本配置",
         "算力", "预付", "云", "广告", "营销", "商誉", "折旧", "基础设施", "退坡",
@@ -1322,20 +1322,140 @@ def _extract_row_numbers(line: str, *, allow_small_first: bool = False) -> list[
     return nums
 
 
-def _unit_to_yi_scale(lines: Sequence[str], idx: int, market: str) -> float:
-    win = "\n".join(lines[max(0, idx - 45) : min(len(lines), idx + 3)])
-    if re.search(r"人民幣百萬元|人民币百万元|港元百萬元|HK\$\s*million|US\$\s*million|RMB\s*million|百萬元|百万元", win, re.I):
+_CN_DIGIT_MAP: dict[str, str] = {
+    "〇": "0", "零": "0", "一": "1", "二": "2", "三": "3", "四": "4",
+    "五": "5", "六": "6", "七": "7", "八": "8", "九": "9",
+}
+_EN_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_UNIT_MILLION_RE = re.compile(
+    r"(?:人民幣|人民币|港幣|港元|美元|HK\$|US\$|RMB)\s*百萬(?:元)?"
+    r"|(?:单位|單位)\s*[：:]\s*[^\n]{0,16}百萬(?:元)?"
+    r"|(?:（|\()\s*[^\n（）()]{0,16}百萬(?:元)?"
+    r"|\(\s*in\s+millions?\b|\b(?:HK\$|US\$|RMB)\s*millions?\b",
+    re.I,
+)
+_UNIT_THOUSAND_RE = re.compile(
+    r"(?:人民幣|人民币|港幣|港元|美元|HK\$|US\$|RMB)\s*千元"
+    r"|(?:单位|單位)\s*[：:]\s*[^\n]{0,16}千元"
+    r"|(?:（|\()\s*[^\n（）()]{0,16}千元"
+    r"|\(\s*in\s+thousands?\b|\b(?:HK\$|US\$|RMB)\s*thousands?\b",
+    re.I,
+)
+_UNIT_BILLION_RE = re.compile(
+    r"(?:单位|單位)\s*[：:]\s*[^\n]{0,16}[億亿]元|\(\s*in\s+billions?\b",
+    re.I,
+)
+_UNIT_WAN_RE = re.compile(r"(?:单位|單位)\s*[：:]\s*[^\n]{0,16}[萬万]元")
+_UNIT_YUAN_RE = re.compile(
+    r"(?:单位|單位)\s*[：:]\s*(?:人民币|人民幣|港币|港幣|美元|RMB|CNY|HKD|USD)?\s*元(?![万萬千百亿億])"
+)
+
+
+def _match_line_unit_scale(line: str) -> Optional[float]:
+    if _UNIT_MILLION_RE.search(line):
         return 0.01
-    if re.search(r"人民幣千元|人民币千元|港元千元|千元|thousand", win, re.I):
+    if _UNIT_THOUSAND_RE.search(line):
         return 1e-5
-    if re.search(r"(?:單位|单位)\s*[：:]\s*[^\n]{0,16}[億亿]元", win):
+    if _UNIT_BILLION_RE.search(line):
         return 1.0
-    if re.search(r"(?:單位|单位)\s*[：:]\s*[^\n]{0,16}[萬万]元", win):
+    if _UNIT_WAN_RE.search(line):
         return 1e-4
-    head = "\n".join(lines[:220])
-    if re.search(r"人民幣百萬元|人民币百万元|百萬元|百万元", head):
+    if _UNIT_YUAN_RE.search(line):
+        return 1e-8
+    return None
+
+
+def _unit_to_yi_scale(lines: Sequence[str], idx: int, market: str) -> float:
+    # Walk upward from table row so nearest explicit statement unit wins over prose mentions
+    top = max(-1, idx - 61)
+    bot = min(len(lines) - 1, idx + 2)
+    for k in range(bot, top, -1):
+        sc = _match_line_unit_scale(lines[k])
+        if sc is not None:
+            return sc
+    counts: dict[float, int] = {}
+    for ln in lines[:350]:
+        sc = _match_line_unit_scale(ln)
+        if sc is not None:
+            counts[sc] = counts.get(sc, 0) + 1
+    if counts:
+        return max(counts.items(), key=lambda item: item[1])[0]
+    if market == "cn":
+        return 1e-8
+    if market == "us":
         return 0.01
-    return 0.01 if market == "hk" else 1e-4
+    head_txt = "\n".join(lines[:500])
+    if len(_UNIT_THOUSAND_RE.findall(head_txt)) > len(_UNIT_MILLION_RE.findall(head_txt)):
+        return 1e-5
+    return 0.01
+
+
+def _infer_filing_period(filename: str) -> str:
+    p = _detect_period_from_text(filename)
+    if p:
+        return p
+    name = filename.lower()
+    m_date = re.search(r"(20\d{2})[-_](\d{2})[-_](\d{2})", name)
+    if m_date:
+        yr, mo = int(m_date.group(1)), int(m_date.group(2))
+        if any(tok in name for tok in ("_10k", "_20f", "_an", "_ar", "年报")):
+            return f"FY{yr}"
+        if mo <= 3:
+            return f"FY{yr}Q1"
+        if mo <= 6:
+            return f"FY{yr}H1"
+        if mo <= 9:
+            return f"FY{yr}Q3"
+        return f"FY{yr}"
+    yrs = re.findall(r"(20\d{2})", name)
+    if not yrs:
+        return ""
+    yr = int(yrs[-1])
+    if re.search(r"(?:^|[_\-\s.\d])(q4|10k|20f|an|ar)(?:$|[_\-\s.])|年报", name):
+        return f"FY{yr}"
+    if re.search(r"(?:^|[_\-\s.\d])q3(?:$|[_\-\s.])|三季", name):
+        return f"FY{yr}Q3"
+    if re.search(r"(?:^|[_\-\s.\d])(q2|hb|ir|h1)(?:$|[_\-\s.])|中报|半年", name):
+        return f"FY{yr}H1"
+    if re.search(r"(?:^|[_\-\s.\d])q1(?:$|[_\-\s.])|一季", name):
+        return f"FY{yr}Q1"
+    return f"FY{yr}"
+
+
+def _parse_cn_num_token(tok: str) -> Optional[int]:
+    if tok.isdigit():
+        return int(tok)
+    if all(ch in _CN_DIGIT_MAP for ch in tok):
+        return int("".join(_CN_DIGIT_MAP[ch] for ch in tok))
+    if tok == "十":
+        return 10
+    if len(tok) == 2 and tok[0] == "十" and tok[1] in _CN_DIGIT_MAP:
+        return 10 + int(_CN_DIGIT_MAP[tok[1]])
+    return None
+
+
+def _detect_bs_pick_last(lines: Sequence[str], start_idx: int) -> bool:
+    """Detect ascending BS date column ordering (left older -> right newest, typical in US 10-Q/10-K)."""
+    hdr_block = "\n".join(lines[start_idx : min(len(lines), start_idx + 20)])
+    dates: list[tuple[int, tuple[int, int, int]]] = []
+    for m in re.finditer(r"\b([A-Za-z]+)\s+(\d{1,2}),?\s*(20\d{2})\b", hdr_block):
+        mo = _EN_MONTH_MAP.get(m.group(1).lower())
+        if mo:
+            dates.append((m.start(), (int(m.group(3)), mo, int(m.group(2)))))
+    for m in re.finditer(r"(20\d{2})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?", hdr_block):
+        dates.append((m.start(), (int(m.group(1)), int(m.group(2)), int(m.group(3) or 1))))
+    for m in re.finditer(r"(20\d{2}|[〇零一二三四五六七八九]{4})\s*年\s*(\d{1,2}|十[一二]?|[一二三四五六七八九])\s*月", hdr_block):
+        yv = _parse_cn_num_token(m.group(1))
+        mv = _parse_cn_num_token(m.group(2))
+        if yv and mv:
+            dates.append((m.start(), (yv, mv, 1)))
+    dates.sort(key=lambda item: item[0])
+    return len(dates) >= 2 and dates[-1][1] > dates[0][1]
 
 
 def _prose_amount_yi(num_s: str, unit_s: str) -> Optional[float]:
@@ -1391,21 +1511,27 @@ def extract_filing_supplemental(
             in_bs = False
             bs_sub = "noncurrent"
             bs_start_idx = -1
+            bs_pick_last = False
             td_noncur: Optional[float] = None
             td_cur: Optional[float] = None
-            prepay_sum = 0.0
-            prepay_hits = 0
+            prepay_cur: Optional[float] = None
+            prepay_noncur: Optional[float] = None
 
             for i, raw in enumerate(lines):
                 s = raw.strip()
                 if not s:
                     continue
 
-                # Track Balance Sheet section
-                if re.match(r"^(?:#+\s*)?(?:簡明|简明|合併|合并)?綜合(?:財務狀況表|資產負債表)|^合并资产负债表|^Consolidated\s+Balance\s+Sheets?", s, re.I):
+                # Track Balance Sheet section (skip TOC lines)
+                if not _is_toc_line(s) and re.match(
+                    r"^(?:#+\s*)?(?:(?:簡明|简明|合併|合并)?綜合(?:財務狀況表|資產負債表)|合并资产负债表|Consolidated\s+Balance\s+Sheets?|Consolidated\s+Statements?\s+of\s+Financial\s+Position)",
+                    s,
+                    re.I,
+                ):
                     in_bs = True
                     bs_sub = "noncurrent"
                     bs_start_idx = i
+                    bs_pick_last = _detect_bs_pick_last(lines, i)
                     continue
                 if in_bs:
                     if (
@@ -1417,31 +1543,39 @@ def extract_filing_supplemental(
                         bs_sub = "current"
                     elif re.match(r"^(?:非流動資產|非流动资产|Non-current\s+assets)\b", s, re.I):
                         bs_sub = "noncurrent"
-                    elif re.match(r"^(?:非流動負債|流動負債|非流动负债|流动负债|Current\s+liabilities|權益|負債)", s, re.I):
+                    elif re.match(r"^(?:非流動負債|流動負債|非流动负债|流动负债|Liabilities|Current\s+liabilities|Stockholders'|權益|負債)", s, re.I):
                         bs_sub = "other"
 
-                    if re.match(r"^(?:定期存款|Term\s+deposits)\b", s, re.I) and "及其他" not in s:
-                        nums = _extract_row_numbers(s)
-                        if nums:
-                            val_yi = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
-                            if bs_sub == "current" and td_cur is None:
-                                td_cur = val_yi
-                                _rec_src("term_deposits_current_yi", primary.name, i + 1, s)
-                            elif bs_sub == "noncurrent" and td_noncur is None:
-                                td_noncur = val_yi
-                                _rec_src("term_deposits_noncurrent_yi", primary.name, i + 1, s)
-                    elif re.match(r"^(?:預付款項[、,，]?按金及其他資產|預付款項|Prepayments)", s, re.I):
-                        nums = _extract_row_numbers(s)
-                        if nums:
-                            val_yi = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
-                            prepay_sum = round(prepay_sum + val_yi, 2)
-                            prepay_hits += 1
-                            _rec_src("prepayments_yi", primary.name, i + 1, s)
-                    elif re.match(r"^(?:商譽|商誉|Goodwill)\b", s, re.I) and "goodwill_yi" not in supp:
-                        nums = _extract_row_numbers(s)
-                        if nums:
-                            supp["goodwill_yi"] = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
-                            _rec_src("goodwill_yi", primary.name, i + 1, s)
+                    if bs_sub in ("current", "noncurrent"):
+                        if re.match(r"^(?:定期存款|Term\s+deposits)\b", s, re.I) and "及其他" not in s:
+                            nums = _extract_row_numbers(s)
+                            if nums:
+                                raw_v = nums[-1] if bs_pick_last else nums[0]
+                                val_yi = round(abs(raw_v) * _unit_to_yi_scale(lines, i, mkt), 2)
+                                if bs_sub == "current" and td_cur is None:
+                                    td_cur = val_yi
+                                    _rec_src("term_deposits_current_yi", primary.name, i + 1, s)
+                                elif bs_sub == "noncurrent" and td_noncur is None:
+                                    td_noncur = val_yi
+                                    _rec_src("term_deposits_noncurrent_yi", primary.name, i + 1, s)
+                        elif re.match(r"^(?:預付款項[、,，]?按金及其他資產|預付款項|预付款项[、,，]?按金|预付款项|Prepayments)\b", s, re.I):
+                            nums = _extract_row_numbers(s)
+                            if nums:
+                                raw_v = nums[-1] if bs_pick_last else nums[0]
+                                val_yi = round(abs(raw_v) * _unit_to_yi_scale(lines, i, mkt), 2)
+                                if bs_sub == "current" and prepay_cur is None:
+                                    prepay_cur = val_yi
+                                    _rec_src("prepayments_yi", primary.name, i + 1, s)
+                                elif bs_sub == "noncurrent" and prepay_noncur is None:
+                                    prepay_noncur = val_yi
+                                    _rec_src("prepayments_yi", primary.name, i + 1, s)
+                        elif re.match(r"^(?:商譽|商誉|Goodwill)\b", s, re.I) and "goodwill_yi" not in supp:
+                            nums = _extract_row_numbers(s)
+                            if nums:
+                                raw_v = nums[-1] if bs_pick_last else nums[0]
+                                supp["goodwill_yi"] = round(abs(raw_v) * _unit_to_yi_scale(lines, i, mkt), 2)
+                                supp["goodwill_period"] = _infer_filing_period(primary.name) or target_period
+                                _rec_src("goodwill_yi", primary.name, i + 1, s)
 
                 # MD&A Net Cash schedule line `定期存款及其他`
                 if "定期存款及其他" in s and "term_deposits_and_other_yi" not in supp:
@@ -1450,20 +1584,30 @@ def extract_filing_supplemental(
                         supp["term_deposits_and_other_yi"] = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
                         _rec_src("term_deposits_and_other_yi", primary.name, i + 1, s)
 
-                # Interest expense table row (both SQ & YTD if 4+ cols)
+                # Interest expense table row (both SQ & YTD if 4+ cols, record period & horizon)
                 if re.match(r"^(?:利息及相關開支|利息支出|借款利息開支)\b", s) and "interest_expense_yi" not in supp:
                     nums = _extract_row_numbers(s)
                     if nums:
                         scale = _unit_to_yi_scale(lines, i, mkt)
-                        hdr_win = "\n".join(lines[max(0, i - 25) : i])
+                        hdr_win = "\n".join(lines[max(0, i - 50) : i])
+                        has_3m = "三個月" in hdr_win or "三个月" in hdr_win
                         if len(nums) >= 5:
                             supp["interest_expense_sq_yi"] = round(abs(nums[0]) * scale, 2)
                             supp["interest_expense_yi"] = round(abs(nums[3]) * scale, 2)
-                        elif len(nums) == 4 and ("三個月" in hdr_win or "三个月" in hdr_win):
+                            supp["interest_expense_horizon"] = "fy" if ("年度" in hdr_win or "十二個月" in hdr_win) else "ytd"
+                        elif len(nums) == 4 and has_3m:
                             supp["interest_expense_sq_yi"] = round(abs(nums[0]) * scale, 2)
                             supp["interest_expense_yi"] = round(abs(nums[2]) * scale, 2)
+                            supp["interest_expense_horizon"] = "fy" if ("年度" in hdr_win or "十二個月" in hdr_win) else "ytd"
                         else:
                             supp["interest_expense_yi"] = round(abs(nums[0]) * scale, 2)
+                            if "年度" in hdr_win or "十二個月" in hdr_win:
+                                supp["interest_expense_horizon"] = "fy"
+                            elif re.search(r"九個月|六個月|1[—\-]9\s*月|1[—\-]6\s*月|前三季|半年度|Months\s+Ended", hdr_win, re.I):
+                                supp["interest_expense_horizon"] = "ytd"
+                            elif has_3m or "Quarter" in hdr_win:
+                                supp["interest_expense_horizon"] = "sq"
+                        supp["interest_expense_period"] = _infer_filing_period(primary.name) or target_period
                         _rec_src("interest_expense_yi", primary.name, i + 1, s)
 
                 # Accrual CapEx table row (SQ & YTD)
@@ -1537,7 +1681,10 @@ def extract_filing_supplemental(
                             supp["fcf_ex_prepay_sq_yi"] = pv
                             _rec_src("fcf_ex_prepay_sq_yi", primary.name, i + 1, s)
                 if "non_ifrs_ex_ai_op_yi" not in supp:
-                    m_ai = re.search(r"若剔除新AI產品[^。]{0,35}?非國際財務報告準則經營盈利[^。]{0,25}?([\d,]+(?:\.\d+)?)\s*([億亿])", prose_w)
+                    m_ai = re.search(
+                        r"(?:若剔除|剔除)[^。]{0,20}?(?:新.{0,12}?[產产]品|新.{0,12}?[業业]務|一次性)[^。]{0,30}?(?:非國際財務報告準則|非国际财务报告准则|經調整|经调整)?經營盈利[^。]{0,25}?([\d,]+(?:\.\d+)?)\s*([億亿])",
+                        prose_w,
+                    )
                     if m_ai:
                         pv = _prose_amount_yi(m_ai.group(1), m_ai.group(2))
                         if pv is not None:
@@ -1560,8 +1707,8 @@ def extract_filing_supplemental(
             total_td = supp.get("term_deposits_and_other_yi") or supp.get("term_deposits_bs_total_yi")
             if total_td is not None:
                 supp["term_deposits_total_yi"] = total_td
-            if prepay_hits > 0:
-                supp["prepayments_yi"] = round(prepay_sum, 2)
+            if prepay_cur is not None or prepay_noncur is not None:
+                supp["prepayments_yi"] = round((prepay_cur or 0.0) + (prepay_noncur or 0.0), 2)
 
     # Latest issued shares across newest filings (interim preferred over older annual)
     for fp in sorted(txt_files, key=_filing_year_desc_key):
@@ -1638,6 +1785,7 @@ def extract_filing_supplemental(
                                     best_gw = (j + 1, round(abs(nums[gw_col]) * scale, 2), sj)
                         if best_gw is not None:
                             supp["goodwill_yi"] = best_gw[1]
+                            supp["goodwill_period"] = _infer_filing_period(newest_annual.name)
                             _rec_src("goodwill_yi", newest_annual.name, best_gw[0], best_gw[2])
                             break
 

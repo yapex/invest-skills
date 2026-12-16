@@ -148,13 +148,17 @@ def extract_fx_rate(bundle):
         note = str(((bundle.get("market_series") or {}).get("pe_ttm") or {}).get("note") or "")
         if note:
             m = re.search(rf"{re.escape(qccy)}\s*/\s*{re.escape(ccy)}\s*=\s*([0-9]+(?:\.[0-9]+)?)", note, re.I)
+            inverted = False
             if not m:
-                m = re.search(r"汇率[^0-9]{0,16}([0-9]+\.[0-9]+)", note)
+                m = re.search(rf"{re.escape(ccy)}\s*/\s*{re.escape(qccy)}\s*=\s*([0-9]+(?:\.[0-9]+)?)", note, re.I)
+                inverted = bool(m)
             if m:
                 try:
                     val = float(m.group(1))
                 except ValueError:
                     val = 0.0
+                if inverted and val > 0:
+                    val = 1.0 / val
                 if math.isfinite(val) and val > 0:
                     return round(val, 6)
     return None
