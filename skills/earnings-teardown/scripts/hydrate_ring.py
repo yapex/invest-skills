@@ -224,6 +224,7 @@ def _render_appendix_sources(
     summary: dict[str, Any],
     cited_entries: Sequence[dict[str, Any]],
     dossier: dict[str, Any],
+    web_entries: Sequence[dict[str, str]] = (),
 ) -> tuple[str, bool]:
     """Render ### 3.3 section. Returns (markdown_text, has_call_tags)."""
     sq_v = (summary.get("sq") or {}).get("values") or {}
@@ -261,6 +262,10 @@ def _render_appendix_sources(
     if tr_ok and not has_call:
         lines.append(f"| [call] | 同期电话会管理层发言 | `{tr_meta.get('file')}` [call {call_period} 管理层] | {tr_meta.get('tier', 'L1.5')} |")
         has_call = True
+
+    web_sec = _HC.render_web_evidence_section(web_entries, heading="#### 外部联网与竞品核查索引（W1–Wn）")
+    if web_sec:
+        lines.extend(["", web_sec])
 
     ident_pass = sum(1 for x in (summary.get("identities") or []) if x.get("status") == "PASS")
     ident_total = len(summary.get("identities") or [])
@@ -444,8 +449,10 @@ def hydrate_ring(
     purified_body, cited_entries, purify_notes = _HC.compile_citations(
         body_text, dossier.get("evidence_registry") or []
     )
+    web_entries = _HC.parse_web_evidence(blocks.get("web_evidence"))
+    web_check = _HC.validate_web_evidence(purified_body, web_entries)
     tables_sec = _render_appendix_tables(summary)
-    sources_sec, has_call = _render_appendix_sources(mode, summary, cited_entries, dossier)
+    sources_sec, has_call = _render_appendix_sources(mode, summary, cited_entries, dossier, web_entries=web_entries)
 
     full_md = purified_body + "\n\n" + tables_sec + "\n\n" + sources_sec
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
@@ -489,8 +496,19 @@ def hydrate_ring(
         if p_lint.returncode != 0 and not failed_codes:
             failed_codes.append(f"LINT_EXIT_{p_lint.returncode}")
 
+    prior_items = dossier.get("prior_tracking_items") or []
+    missing_tracking_ids = [
+        str(it["id"])
+        for it in prior_items
+        if isinstance(it, dict) and it.get("id") and str(it["id"]) not in prior_tracking
+    ]
+
     if not grounding["ok"]:
         failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
+    if not web_check["ok"]:
+        failed_codes.append("WEB_EVIDENCE_UNGROUNDED")
+    if missing_tracking_ids:
+        failed_codes.append("PRIOR_TRACKING_OMITTED")
 
     return {
         "ok": len(failed_codes) == 0,
@@ -509,6 +527,8 @@ def hydrate_ring(
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,
+        "web_evidence": web_check,
+        "missing_tracking_ids": missing_tracking_ids,
         "lint": lint_items,
         "failed_codes": failed_codes,
         "warn_codes": warn_codes,

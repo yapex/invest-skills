@@ -466,6 +466,110 @@ def test_teardown_brief_full_context_and_hydrated_appendix_tables(tmp_path: Path
     assert "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |" in rep_md
 
 
+def test_teardown_detective_web_evidence_and_strict_tx_tracking_gate(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("et_compile_web", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": raw["meta"]["company"], "code": raw["meta"]["code"], "market": "cn", "currency": "CNY", "period": raw["meta"]["data_through"]},
+        "issues": [],
+        "prior_tracking_items": [
+            {"id": "TX-005", "file": "prior_tracking.json", "line": 1, "text": "新AI亏损是否收窄"},
+            {"id": "TX-006", "file": "prior_tracking.json", "line": 2, "text": "算力预付款是否回落"},
+        ],
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "income_opex", "file": "q3.txt", "line_start": 10, "line_end": 20, "section": "利润表", "summary": "利润表", "excerpt": "主业稳健"},
+        ],
+    }
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=raw["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "google:search" in brief and "PRIOR_TRACKING_OMITTED" in brief and "<!-- BLOCK: web_evidence -->" in brief
+
+    # 1) Omitting TX-006 triggers PRIOR_TRACKING_OMITTED
+    j_miss = tmp_path / "j_miss.md"
+    j_miss.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"accounting_standard": "中国企业会计准则", "report_period_label": "2026 年第三季度", "dynamic_lens": "盈利与现金流", "verdict_summary": "公司主业运行平稳。"}
+```
+<!-- BLOCK: core_overview -->
+单季主业保持增长，同季同行资本开支 504.77 亿元 [1][W1]。
+<!-- BLOCK: issues_list -->
+1. **议题一（成本与投入）**：核查成本结构 [1]。
+<!-- BLOCK: open_question -->
+下期年报核实明细。
+<!-- BLOCK: issues_detail -->
+### 1.1 议题一：成本与投入
+**异动起点**。主业保持增长 [1]。
+**核查路径与假设检验**。对比同行同季资本开支 504.77 亿元 [W1]。
+- **假设 A（行业共振）→ 已证实。** 同行同步扩投 [W1]。
+**分层判断与护城河含义**。
+- **L1 财报实锤层**：主表数据一致 [1]。
+- **L2/L3 推论与披露缺口**：同季同行数据佐证行业趋势 [W1]。
+- **对护城河的实质影响**：主业竞争力稳固。
+> **延伸关注点（暂未展开，可按需追问）**：
+> 1. **折旧节奏**。下期年报核查。
+<!-- BLOCK: baseline_and_valuation -->
+- **常规业务支柱**。稳健 [1]。
+- **费用控制与权益归属**。清晰。
+- **资本开支与资产安全**。可控。
+- **当前估值参考**：仅供客观对照，不构成买卖建议。
+**已核实、影响不大的次要波动（确认全表已查明，不占用正文篇幅）**：
+1. **其他微调**。影响有限。
+<!-- BLOCK: falsify_rows -->
+| 1. 主业盈利 | 连续两季毛利率跌破 30% | FY2026 年报 | 重估判断 |
+<!-- BLOCK: silence_rows -->
+| 口径切换 | 本期无 | 下期年报核实 |
+<!-- BLOCK: prior_tracking -->
+1. **TX-005**。本期已核查，继续跟踪。
+<!-- BLOCK: web_evidence -->
+| W1 | 同业对标 | 2026 年 11 月 19 日同行公告单季资本开支 504.77 亿元 | https://example.com/peer.pdf | L1-竞品 |
+""",
+        encoding="utf-8",
+    )
+    hp_miss = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_miss), "--out", str(tmp_path / "r_miss.md"), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    res_miss = json.loads(hp_miss.stdout)
+    assert res_miss["ok"] is False
+    assert "PRIOR_TRACKING_OMITTED" in res_miss["failed_codes"]
+    assert res_miss["missing_tracking_ids"] == ["TX-006"]
+
+    # 2) Addressing both TX-005 & TX-006 passes cleanly and renders web_evidence in ### 3.3
+    j_ok = tmp_path / "j_ok.md"
+    j_ok.write_text(
+        j_miss.read_text(encoding="utf-8").replace(
+            "1. **TX-005**。本期已核查，继续跟踪。",
+            "1. **TX-005**。本期已核查，继续跟踪。\n2. **TX-006**。本期预付款仍高，继续跟踪。",
+        ),
+        encoding="utf-8",
+    )
+    out_ok = tmp_path / "r_ok.md"
+    hp_ok = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_ok), "--out", str(out_ok), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    res_ok = json.loads(hp_ok.stdout)
+    assert res_ok["ok"] is True, res_ok
+    assert res_ok["web_evidence"]["ok"] is True and res_ok["missing_tracking_ids"] == []
+    assert "外部联网与竞品核查索引" in out_ok.read_text(encoding="utf-8")
+
+
 def test_teardown_table_c_no_narrow_fallback_and_goodwill_period(tmp_path: Path) -> None:
     """Table C must emit '—' instead of mixing narrow net_cash when term_deposits_yi is None, and tag goodwill period."""
     import importlib.util
