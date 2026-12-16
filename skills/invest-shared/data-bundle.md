@@ -50,6 +50,7 @@
 |---|---|
 | `company` / `code` / `market` | 公司名、规范码（`sh600519`/`hk00700`/`msft`）、`cn`/`hk`/`us` |
 | `currency` / `quote_currency` | `currency` 为 ISO 4217 报表币种；`quote_currency` 可选（行情币种，缺省= `currency`） |
+| `fx_rate` / `fx_date` | 可选（双币种时推荐）：`1 quote_currency = fx_rate currency` 及汇率日期 `YYYY-MM-DD` |
 | `data_through` / `as_of` | 最新报告期（行情字段以此为键）与生产日期 `YYYY-MM-DD` |
 | `report_type` | 可选：`quarterly` / `half_year` / `annual` |
 | `fiscal_label` / `period_end` | 可选；声明 `fiscal_label`（如 `"FY2026 Q3"`）须配 `period_end`（`YYYY-MM-DD`）用于校验期间落键 |

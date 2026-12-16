@@ -9,6 +9,7 @@
     b2 = merge_bundles(structured, filings_fallback)  # 只填 null，不覆盖有值
 """
 import json
+import math
 import re
 from pathlib import Path
 
@@ -123,6 +124,40 @@ def quote_currency(meta):
     """行情/估值类数据的计价币种：`meta.quote_currency` → 缺省回落 `meta.currency`。"""
     meta = meta or {}
     return meta.get("quote_currency") or meta.get("currency")
+
+
+def extract_fx_rate(bundle):
+    """解析双币种即期汇率 `1 quote_currency = fx currency`；单币种或缺失返回 None。
+
+    优先级：① `meta.fx_rate` / `meta.fx_direct`；② `market_series.pe_ttm.note` 汇率标注。
+    绝不返回硬编码假汇率。
+    """
+    if not isinstance(bundle, dict):
+        return None
+    meta = bundle.get("meta") or {}
+    for key in ("fx_rate", "fx_direct"):
+        raw = meta.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            if math.isfinite(val) and val > 0:
+                return round(val, 6)
+
+    ccy = str(meta.get("currency") or "").strip().upper()
+    qccy = str(quote_currency(meta) or ccy).strip().upper()
+    if ccy and qccy and ccy != qccy:
+        note = str(((bundle.get("market_series") or {}).get("pe_ttm") or {}).get("note") or "")
+        if note:
+            m = re.search(rf"{re.escape(qccy)}\s*/\s*{re.escape(ccy)}\s*=\s*([0-9]+(?:\.[0-9]+)?)", note, re.I)
+            if not m:
+                m = re.search(r"汇率[^0-9]{0,16}([0-9]+\.[0-9]+)", note)
+            if m:
+                try:
+                    val = float(m.group(1))
+                except ValueError:
+                    val = 0.0
+                if math.isfinite(val) and val > 0:
+                    return round(val, 6)
+    return None
 
 
 def metric_currency(meta, metric_entry):

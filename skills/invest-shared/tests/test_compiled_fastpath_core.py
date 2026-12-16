@@ -683,3 +683,289 @@ def test_filing_sort_picks_latest_quarter_and_interim_does_not_starve_annual(tmp
     cn_notes = dossier_core.build_note_index([cn_q1, cn_hb, cn_q3, cn_an], market="cn", max_entries=80)
     assert cn_notes[0]["file"] == "COMP_2026_q3.txt"
 
+
+def test_bundle_io_extract_fx_rate() -> None:
+    import bundle_io
+
+    assert bundle_io.extract_fx_rate({"meta": {"currency": "CNY", "quote_currency": "HKD", "fx_rate": 0.8565}}) == 0.8565
+    b_note = {
+        "meta": {"currency": "CNY", "quote_currency": "HKD"},
+        "market_series": {"pe_ttm": {"note": "行情币种 HKD 折算报表币种 CNY：汇率 HKD/CNY=0.8565（日期 2026-12-11）"}},
+    }
+    assert bundle_io.extract_fx_rate(b_note) == 0.8565
+    b_missing = {"meta": {"currency": "CNY", "quote_currency": "HKD"}, "market_series": {}}
+    assert bundle_io.extract_fx_rate(b_missing) is None
+
+
+def test_w1_ttm_twelve_months_and_inline_backtick_annotation() -> None:
+    import hydrate_core
+    import report_lint
+
+    ok_line = "近 12 个月即滚动十二个月（`TTM`）与滚动十二个月（TTM）口径一致。"
+    assert report_lint.scan_unexplained_abbreviations(ok_line, is_html=False) == []
+    assert report_lint.scan_unexplained_abbreviations("契约口径滚动十二个月（`TTM`）指标。", is_html=False) == []
+
+    bare_bt = "契约口径`TTM`市盈率指标。"
+    annotated, added = hydrate_core.auto_annotate_w1(bare_bt)
+    assert added
+    assert "`TTM`（近 4 季滚动）" in annotated
+    assert "TTM（TTM" not in annotated
+    assert report_lint.scan_unexplained_abbreviations(annotated, is_html=False) == []
+
+
+def test_hydrate_grounding_excludes_negation_and_deduction_clauses() -> None:
+    import hydrate_core
+
+    gt = {"capex": [651.0], "fcf": [-691.0]}
+    prose = (
+        "非资本开支投资现金净流出合计 7,791.06 亿 CNY。\n"
+        "扣除算力采购预付款后第三季度自由现金流可转正至169亿CNY。\n"
+    )
+    res = hydrate_core.audit_numeric_grounding(prose, gt)
+    assert res["ok"] is True, res["mismatches"]
+
+    bad = hydrate_core.audit_numeric_grounding("公司第三季度资本开支为 9,999 亿元。", gt)
+    assert bad["ok"] is False
+    assert bad["mismatches"][0]["metric"] == "capex"
+
+
+def test_dossier_transcript_skips_index_table_and_collects_prior_call(tmp_path: Path) -> None:
+    import dossier_core
+
+    tr_q3 = tmp_path / "2026Q3_transcript_L1.md"
+    filler = "\n".join(f"[{m:02d}:00] Opening management remark line {m}." for m in range(1, 35))
+    tr_q3.write_text(
+        "\n".join([
+            "# 2026Q3 Transcript",
+            "层级: L1",
+            "| 官方回放页章节索引 | Management Presentation 0:00、Q&A Session 26:13、AI ROI 69:06 |",
+            "---",
+            "## 0 · 开场与免责声明",
+            filler,
+            "## 5 · Q&A（录音 26:14）",
+            "### Q1 · Analyst",
+            "Analyst: What is your AI infrastructure CapEx and Cloud GPU utilization plan?",
+            "President: WorkBuddy revenue reached 500M USD, MaaS grew 3x+, and Cloud jumped +35%.",
+        ]),
+        encoding="utf-8",
+    )
+    tr_q2 = tmp_path / "2026Q2_transcript_ir.md"
+    tr_q2.write_text(
+        "\n".join([
+            "# 2026Q2 Transcript",
+            "层级: L1.5",
+            "## Management Presentation",
+            "President: Q2 AI capex is a lump sum investment to support cloud and ads.",
+            "## Q&A Session",
+            "Analyst: Why is AI capex shifting?",
+        ]),
+        encoding="utf-8",
+    )
+    tr_q1 = tmp_path / "2026Q1_transcript.md"
+    tr_q1.write_text(
+        "\n".join([
+            "# 2026Q1 Transcript",
+            "层级: L1.5",
+            "## Management Presentation",
+            "President: Q1 baseline commentary.",
+        ]),
+        encoding="utf-8",
+    )
+    entries, meta = dossier_core.extract_transcript_excerpts([tr_q1, tr_q2, tr_q3], "FY2026Q3", budget_chars=11000)
+    assert meta["file"] == "2026Q3_transcript_L1.md"
+    assert meta.get("prior_file") == "2026Q2_transcript_ir.md"
+    qa_entries = [e for e in entries if e["category"] == "transcript_qa"]
+    assert qa_entries and qa_entries[0]["line_start"] > 10
+    assert "WorkBuddy revenue reached 500M USD" in "\n".join(e["excerpt"] for e in entries)
+    prior_entries = [e for e in entries if e["category"] == "transcript_prior"]
+    assert prior_entries and "lump sum investment" in prior_entries[0]["excerpt"]
+
+
+def test_dossier_double_spaced_hk_pdf_layout_and_note3(tmp_path: Path) -> None:
+    import dossier_core
+
+    mat = tmp_path / "materials"
+    mat.mkdir(parents=True)
+    hk_q3 = mat / "00700_comp_2026_q3.txt"
+    hk_q3.write_text(
+        "\n".join([
+            "經營盈利。二零二六年第三季的經營盈利同比下降 7%至人民幣 591億元。非國際財",
+            "",
+            "務報告準則經營盈利同比下降 6%至人民幣 681億元。若剔除新AI產品 3貢獻，非國",
+            "",
+            "際財務報告準則經營盈利同比增長 8%至人民幣 833億元。",
+            "",
+            "收入 佔收入總額百分比",
+            "",
+            "增值服務 98,326 95,860 3% 47% 50%",
+            "",
+            "若剔除算力",
+            "",
+            "採購的預付款，我們的自由現金流將轉正至人民幣 169億元。",
+            "",
+            "按性質劃分的開支",
+            "",
+            "僱員福利開支 32,585 32,386",
+            "",
+            "技術基礎設施運營成本（不包括折舊） 19,991 8,623",
+        ]),
+        encoding="utf-8",
+    )
+    hk_an = mat / "00700_comp_2025_an.txt"
+    hk_an.write_text(
+        "\n".join([
+            "目錄",
+            "120 獨立核數師報告",
+            "",
+            "獨立核數師報告",
+            "我們的意見",
+            "我們認為財務報表真實而中肯。",
+        ]),
+        encoding="utf-8",
+    )
+    supp = dossier_core.extract_filing_supplemental([hk_q3, hk_an], "hk", "FY2026Q3")
+    assert pytest.approx(supp["non_ifrs_ex_ai_op_yi"], rel=1e-3) == 833.0
+    assert pytest.approx(supp["fcf_ex_prepay_sq_yi"], rel=1e-3) == 169.0
+    evs = dossier_core.extract_evidence_windows([hk_q3, hk_an], "hk", budget_chars=32000)
+    all_ex = "\n".join(e["excerpt"] for e in evs)
+    assert "833億元" in all_ex
+    assert "增值服務 98,326" in all_ex
+    assert "32,585" in all_ex and "19,991" in all_ex
+    assert not any(e["file"] == "00700_comp_2025_an.txt" and "120 獨立核數師報告" in e.get("section", "") for e in evs)
+
+
+def test_dossier_hk_windows_inventory_gate_companion_and_supplemental(tmp_path: Path) -> None:
+    import dossier_core
+
+    mat = tmp_path / "materials"
+    (mat / "disclosures").mkdir(parents=True)
+    (mat / "quotes").mkdir(parents=True)
+    (mat / "transcripts").mkdir(parents=True)
+
+    (mat / "DB.md").write_text(
+        "# DB\n- TX-001: 跟踪 AI 费用拐点\n- TX-002: 跟踪云业务增速\n",
+        encoding="utf-8",
+    )
+    (mat / "shareholder_returns.md").write_text(
+        "# 回报台账\nIPO 17.5 亿 -> 累计回报 6,542 亿（373 倍）\n",
+        encoding="utf-8",
+    )
+    (mat / "disclosures" / "2026H1.json").write_text('{"q2_ex_ai_op_yi": 861.0}\n', encoding="utf-8")
+    (mat / "quotes" / "2026H1.md").write_text("Management quote: AI compute rental priority.\n", encoding="utf-8")
+
+    hk_q3 = mat / "00700_comp_2026_q3.txt"
+    hk_q3.write_text(
+        "\n".join([
+            "釋義：獨立核數師報告指年報所載核數師意見。",
+            "截至二零二六年九月三十日止三個月（人民幣百萬元）",
+            "收入 207,336 192,869 8%",
+            "非國際財務報告準則經營盈利 68,073 72,570 -6% 75,636 -10%",
+            "非國際財務報告準則本公司",
+            " 權益持有人應佔盈利 66,519 70,551 -6% 68,415 -3%",
+            "若剔除新AI產品貢獻，非國際財務報告準則經營盈利同比增長 8%至人民幣 833億元。",
+            "利息及相關開支 3,672 3,212 3,206 10,018 10,133",
+            "資本開支 (d) 81,433 52,784 12,983 166,153 59,566",
+            "二零二六年第三季，本集團錄得負自由現金流人民幣 691億元，被資本開支付款人民幣 651億元超額抵銷。",
+            "若剔除算力採購的預付款，我們的自由現金流將轉正至人民幣 169億元。",
+            "簡明綜合財務狀況表（人民幣百萬元）",
+            "非流動資產",
+            " 無形資產 199,993 205,999",
+            " 預付款項、按金及其他資產 162,901 24,540",
+            " 定期存款 41,215 70,302",
+            "流動資產",
+            " 存貨 727 530",
+            " 預付款項、按金及其他資產 160,469 111,270",
+            " 定期存款 215,944 236,801",
+            " 現金及現金等價物 231,717 141,041",
+            "資產總額 2,346,717 2,038,986",
+            "簡明綜合權益變動表",
+            "股份回購及註銷 – – 3,450 – – (30,460) (27,010) – (27,010)",
+            "股份回購（將註銷） – – (518) – – – (518) – (518)",
+            "業務合併產生的非控制性權益 – – – – – – – 5 5",
+            "分部資料",
+            "以下呈列可報告分部：",
+            "（人民幣百萬元）",
+            "增值服務 98,326 95,860 3%",
+            "營銷服務 43,049 36,242 19%",
+            "16 業務合併",
+            "總代價約為人民幣 140億元。",
+            "本集團因該交易確認商譽約人民幣 92億元。",
+        ]),
+        encoding="utf-8",
+    )
+    hk_h1 = mat / "00700_comp_2026_h1_zh.txt"
+    hk_h1.write_text(
+        "已發行股份總數為 9,092,234,841股。\n",
+        encoding="utf-8",
+    )
+    hk_an = mat / "00700_comp_2025_an.txt"
+    hk_an.write_text(
+        "\n".join([
+            "釋義 獨立核數師報告 指 核數師報告",
+            "目錄 獨立核數師報告 ...... 120",
+            "獨立核數師報告",
+            "致股東",
+            "我們的意見",
+            "我們認為，該等綜合財務報表已根據國際財務報告會計準則真實而中肯地反映財務狀況。",
+            "21 無形資產",
+            "商譽 及技術 合計",
+            "人民幣百萬元 人民幣百萬元 人民幣百萬元",
+            "年末賬面淨值 153,789 5,212 205,999",
+        ]),
+        encoding="utf-8",
+    )
+
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bundle["meta"]["market"] = "hk"
+    bundle["meta"]["currency"] = "CNY"
+    bundle["meta"]["quote_currency"] = "HKD"
+    bundle["meta"]["data_through"] = "FY2026Q3"
+    bundle["fields"]["inventory"]["values"]["FY2026Q3"] = {"value": 7.27e8, "period_end": "2026-09-30"}
+    bundle["fields"]["inventory"]["values"]["FY2025Q3"] = {"value": 5.30e8, "period_end": "2025-09-30"}
+    bundle["fields"]["total_assets"]["values"]["FY2026Q3"] = {"value": 23467.17e8, "period_end": "2026-09-30"}
+    bpath = tmp_path / "hk_bundle.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+
+    dossier = dossier_core.build_shared_dossier(bpath, materials_dir=mat, period="FY2026Q3")
+
+    # 1) Tiny inventory should NOT emit inventory_divergence; large inventory SHOULD
+    assert not any(t["code"] == "inventory_divergence" for t in dossier["anomaly_triggers"])
+    bundle["fields"]["inventory"]["values"]["FY2026Q3"] = {"value": 2000e8, "period_end": "2026-09-30"}
+    bundle["fields"]["inventory"]["values"]["FY2025Q3"] = {"value": 1000e8, "period_end": "2025-09-30"}
+    tr_large = dossier_core.detect_anomaly_triggers(bundle, period="FY2026Q3")
+    assert any(t["code"] == "inventory_divergence" for t in tr_large)
+
+    # 2) Buyback main line (27,010) preserved alongside (518); segment table rows & audit opinion body preserved
+    all_ex = "\n".join(e["excerpt"] for e in dossier["evidence_registry"])
+    assert "股份回購及註銷" in all_ex and "(27,010)" in all_ex
+    assert "增值服務 98,326" in all_ex
+    assert "真實而中肯" in all_ex
+    assert "累計回報 6,542" in all_ex or "6,542" in all_ex
+
+    # 3) Companion tracking items parsed
+    ids = {x["id"] for x in dossier.get("prior_tracking_items") or []}
+    assert {"TX-001", "TX-002"} <= ids
+
+    # 4) Filing supplemental & ground_truth_pool
+    supp = dossier.get("filing_supplemental") or {}
+    assert pytest.approx(supp["term_deposits_bs_total_yi"], rel=1e-3) == 2571.59
+    assert pytest.approx(supp["prepayments_yi"], rel=1e-3) == 3233.70
+    assert pytest.approx(supp["interest_expense_yi"], rel=1e-3) == 100.18
+    assert pytest.approx(supp["capex_accrual_sq_yi"], rel=1e-3) == 814.33
+    assert pytest.approx(supp["capex_accrual_ytd_yi"], rel=1e-3) == 1661.53
+    assert pytest.approx(supp["capex_cash_sq_yi"], rel=1e-3) == 651.0
+    assert pytest.approx(supp["fcf_ex_prepay_sq_yi"], rel=1e-3) == 169.0
+    assert pytest.approx(supp["non_ifrs_op_sq_yi"], rel=1e-3) == 680.73
+    assert pytest.approx(supp["non_ifrs_np_sq_yi"], rel=1e-3) == 665.19
+    assert pytest.approx(supp["non_ifrs_ex_ai_op_yi"], rel=1e-3) == 833.0
+    assert pytest.approx(supp["goodwill_yi"], rel=1e-3) == 1537.89
+    assert pytest.approx(supp["goodwill_addition_yi"], rel=1e-3) == 92.0
+    assert pytest.approx(supp["latest_shares_yi"], rel=1e-3) == 90.9223
+    assert "真實而中肯" in (supp.get("audit_opinion_excerpt") or {}).get("text", "")
+
+    pool = dossier["ground_truth_pool"]
+    assert 814.33 in pool["capex"] or any(abs(v - 814.33) < 0.01 for v in pool["capex"])
+    assert 1661.53 in pool["capex"] or any(abs(v - 1661.53) < 0.01 for v in pool["capex"])
+    assert 833.0 in pool["operating_profit"] or any(abs(v - 833.0) < 0.01 for v in pool["operating_profit"])
+
+

@@ -229,7 +229,7 @@ ABBR_GLOSS_SPECS: Tuple[Tuple[str, re.Pattern, re.Pattern], ...] = (
     (
         "TTM",
         re.compile(r"(?<![A-Za-z0-9])TTM(?![A-Za-z0-9])"),
-        re.compile(r"近\s*[4四]\s*季|近\s*12\s*个?月|滚动\s*(?:一年|四季|4季|12个?月|全年|年化)|过去\s*(?:4|四)\s*季|过去\s*(?:12|十二)\s*个?月"),
+        re.compile(r"近\s*[4四]\s*季|近\s*12\s*个?月|滚动\s*(?:一年|四季|4季|12个?月|十二个?月|全年|年化)|过去\s*(?:4|四)\s*季|过去\s*(?:12|十二)\s*个?月"),
     ),
     ("OCF", re.compile(r"(?<![A-Za-z0-9])OCF(?![A-Za-z0-9])"), re.compile(r"经营(?:性|活动)?(?:产生的)?现金流")),
     ("FCF", re.compile(r"(?<![A-Za-z0-9])FCF(?![A-Za-z0-9])"), re.compile(r"自由现金流")),

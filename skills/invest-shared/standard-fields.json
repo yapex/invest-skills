@@ -1046,6 +1046,34 @@
     "hk_dividend_per_share"
    ],
    "note": "单位 <CCY>_ps；币种取 meta.quote_currency（缺省同 meta.currency），港股中资公司为 HKD"
+  },
+  "term_deposits": {
+   "zh": "定期存款及资金管理存款",
+   "statement": "balance",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "TermDeposits",
+    "TimeDeposits",
+    "定期存款"
+   ],
+   "note": "港股/IFRS 单列于流动及非流动资产下的定期存款（不含已计入现金及等价物的活期/三个月内短存）；与 cash_and_equivalents 合计构成广义现金"
+  },
+  "non_ifrs_net_profit": {
+   "zh": "非国际/非通用准则归母净利润",
+   "statement": "income",
+   "tiers": [
+    "L1",
+    "L2"
+   ],
+   "aliases": [
+    "NonIFRSNetProfit",
+    "NonGAAPNetIncome",
+    "AdjustedNetProfit"
+   ],
+   "note": "公司 L1 业绩公告披露的 Non-IFRS / Non-GAAP 归母净利，仅作清噪参考，严禁覆盖法定 parent_net_profit"
   }
  }
 }

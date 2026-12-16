@@ -81,12 +81,14 @@ _HYPOTHETICAL_CLAUSE_RE = re.compile(
     r"十年|多年|近\s*\d+\s*年|以上|以下|之间|区间|均值|波动|极差|中位数|复合|"
     r"指引|预期|预测|一致预期|同行|竞品|对手|行业均值|基准|"
     r"分部|子业务|业务线|产品线|品类|单品|板块|区域|海外业务|国内业务|直营|直销|经销|渠道|"
-    r"还原后|剔除|经调整|调整后|Non-GAAP|Non-IFRS|扣非|常态化"
+    r"还原后|剔除|扣除|扣减|还原|若不计|不含|撇除|排除|管理层口径|测算|若按|按此|"
+    r"经调整|调整后|Non-GAAP|Non-IFRS|扣非|常态化"
 )
 _SEGMENT_PREFIX_RE = re.compile(
     r"(?:分部|板块|子业务|业务线|产品线|品类|单品|产品|品牌|渠道|门店|单店|"
     r"子公司|母公司|联营|合营|云|酒|游戏|广告|搜索|金融|软件|硬件|零售|电商|芯片|汽车|医疗|物流|地产|"
-    r"海外|国际|中国区|北美|欧洲|相对|占|按|(?<!主营)(?<!主)业务)$"
+    r"海外|国际|中国区|北美|欧洲|相对|占|按|(?<!主营)(?<!主)业务|"
+    r"非|非主营|非经常|除|不含|扣)$"
 )
 _TRAILING_DONE_RE = re.compile(r"[ \t]*(?:`|\*\*|__)?DONE(?:`|\*\*|__)?[ \t]*")
 
@@ -255,6 +257,24 @@ def _find_unprotected_match(line: str, rx: re.Pattern[str]) -> Optional[re.Match
     return None
 
 
+def _find_inline_code_match(line: str, rx: re.Pattern[str]) -> Optional[tuple[re.Match[str], int, int]]:
+    """Find first match of rx inside inline backtick code outside URLs/link targets.
+
+    Returns `(match, code_span_start, code_span_end)`.
+    """
+    protected: list[tuple[int, int]] = []
+    for pat in (re.compile(r"https?://\S+"), re.compile(r"\]\([^)]*\)")):
+        for pm in pat.finditer(line):
+            protected.append((pm.start(), pm.end()))
+    for cm in re.compile(r"`[^`]*`").finditer(line):
+        if any(s <= cm.start() < e for s, e in protected):
+            continue
+        inner_m = rx.search(line, cm.start() + 1, cm.end() - 1)
+        if inner_m:
+            return inner_m, cm.start(), cm.end()
+    return None
+
+
 def auto_annotate_w1(md_text: str) -> tuple[str, list[str]]:
     """Safety-net W1 auto-annotator: inserts Chinese gloss at first unexplained abbr/internal ID."""
     hits = report_lint.scan_unexplained_abbreviations(md_text, is_html=False)
@@ -278,14 +298,22 @@ def auto_annotate_w1(md_text: str) -> tuple[str, list[str]]:
             if not zh or tok_re is None:
                 continue
             m = _find_unprotected_match(raw_line, tok_re)
-            if not m:
-                continue
-            after = raw_line[m.end():]
-            if after.startswith(("（", "(")):
-                rep = f"{m.group(0)}（{zh}） "
+            if m is not None:
+                span_s, ins_pos = m.start(), m.end()
             else:
-                rep = f"{m.group(0)}（{zh}）"
-            lines[lineno] = raw_line[:m.start()] + rep + after
+                bt_hit = _find_inline_code_match(raw_line, tok_re)
+                if bt_hit is None:
+                    continue
+                m, span_s, ins_pos = bt_hit
+            before_ch = raw_line[span_s - 1] if span_s > 0 else ""
+            after = raw_line[ins_pos:]
+            if before_ch in ("（", "(") and after.startswith(("）", ")")):
+                rep = f"{raw_line[span_s:ins_pos]}：{zh}"
+            elif after.startswith(("（", "(")):
+                rep = f"{raw_line[span_s:ins_pos]}（{zh}） "
+            else:
+                rep = f"{raw_line[span_s:ins_pos]}（{zh}）"
+            lines[lineno] = raw_line[:span_s] + rep + after
             added.append(f"{tok}（{zh}）@L{hit['line']}")
         elif kind == "internal_id":
             id_rx = re.compile(rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])")

@@ -32,6 +32,7 @@ _TRANSCRIPT_START_RE = re.compile(
     r"^\s*(?:[#*>\-\s]*)(?:"
     r"prepared\s+remarks"
     r"|(?:call|corporate|company)\s+participants"
+    r"|management\s+presentation\b"
     r"|presentation\b"
     r"|operator\s*[:：]"
     r"|good\s+(?:morning|afternoon|evening)"
@@ -78,8 +79,9 @@ _NOTE_HEADING_PATTERNS: dict[str, re.Pattern[str]] = {
         r"^(?:#+\s*)?(?:"
         r"附[註注]\s*\d+"
         r"|Note\s+\d+"
+        r"|\d+\s+(?:分部|按性質|借款|應付票據|業務合併|商譽|財務成本|僱員|所得稅|無形資產)"
         r"|分部[資资]料"
-        r"|綜合(?:損益表|收益表|資產負債表|財務狀況表|現金流量表)"
+        r"|(?:簡明)?綜合(?:損益表|收益表|資產負債表|財務狀況表|權益變動表|現金流量表)"
         r"|独立核数师报告|獨立核數師報告"
         r"|管理層討論與分析|管理层讨论与分析"
         r"|承擔及或然負債|承担及或然负债"
@@ -107,33 +109,42 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
     "us": (
         ("income_opex", re.compile(r"Consolidated\s+Statements?\s+of\s+Income|Sales\s+and\s+marketing|General\s+and\s+administrative|Other\s+income\s*\(\s*expense\s*\)", re.I), 26),
         ("cashflow_capital", re.compile(r"Consolidated\s+Statements?\s+of\s+Cash\s+Flows|Share-based\s+compensation|Repurchases?\s+of\s+(?:common\s+)?stock|Purchases?\s+of\s+property\s+and\s+equipment", re.I), 26),
-        ("segments", re.compile(r"(?:Note\s+\d+[^\n]{0,40}Segment|Segment\s+Reporting|Google\s+Services|Cloud\s+operating|Revenue\s+by\s+(?:segment|product|geography))", re.I), 24),
+        ("balance_notes", re.compile(r"Goodwill|Prepaid\s+expenses|Short-term\s+investments|Marketable\s+securities|Long-term\s+debt", re.I), 26),
+        ("segments", re.compile(r"(?:Note\s+\d+[^\n]{0,40}Segment|Segment\s+Reporting|Google\s+Services|Cloud\s+operating|Revenue\s+by\s+(?:segment|product|geography))", re.I), 26),
         ("rpo_backlog", re.compile(r"remaining\s+performance\s+obligations|backlog|deferred\s+revenue|unearned\s+revenue", re.I), 18),
         ("commitments", re.compile(r"Commitments\s+and\s+Contingencies|Unconditional\s+purchase\s+obligations|Operating\s+lease\s+liabilities|purchase\s+commitments", re.I), 22),
-        ("audit_governance", re.compile(r"Report\s+of\s+Independent\s+Registered|Unqualified\s+opinion|Ernst\s*&\s*Young|Deloitte|PwC|KPMG|PricewaterhouseCoopers", re.I), 16),
-        ("ma_divestiture", re.compile(r"Business\s+Combinations|Acquisitions?\s+and\s+(?:Divestitures|Dispositions)|Divestiture|Discontinued\s+Operations|Goodwill\s+and\s+(?:Intangible|Impairment)|spin-?off|acquisition\s+of\b|merger\s+with\b", re.I), 22),
-        ("capital_allocation", re.compile(r"capital\s+allocation|share\s+repurchase\s+program|repurchase\s+authorization|dividend\s+policy|leverage\s+target|debt\s+repayment|credit\s+rating\s+target|return\s+of\s+capital", re.I), 20),
+        ("expense_nature", re.compile(r"Cost\s+of\s+revenues?\s+and\s+operating\s+expenses|Research\s+and\s+development\s+expenses?|Depreciation\s+and\s+amortization", re.I), 22),
+        ("mda_profitability", re.compile(r"Operating\s+income\s+(?:decreased|increased)|Excluding\s+the\s+impact|Research\s+and\s+development\s+expenses?\s+(?:increased|decreased)", re.I), 22),
+        ("audit_governance", re.compile(r"Report\s+of\s+Independent\s+Registered|Unqualified\s+opinion|Ernst\s*&\s*Young|Deloitte|PwC|KPMG|PricewaterhouseCoopers", re.I), 20),
+        ("ma_divestiture", re.compile(r"Business\s+Combinations|Acquisitions?\s+and\s+(?:Divestitures|Dispositions)|Divestiture|Discontinued\s+Operations|Goodwill\s+and\s+(?:Intangible|Impairment)|spin-?off|acquisition\s+of\b|merger\s+with\b", re.I), 24),
+        ("capital_allocation", re.compile(r"capital\s+allocation|share\s+repurchase\s+program|repurchase\s+authorization|dividend\s+policy|leverage\s+target|debt\s+repayment|credit\s+rating\s+target|return\s+of\s+capital", re.I), 22),
         ("strategy_candor", re.compile(r"strategic\s+(?:priorities|initiatives|objectives|pivot|shift)|long-term\s+(?:targets?|financial\s+framework)|restructuring\s+(?:charges?|plan)|impairment\s+(?:charges?|of\s+goodwill)|headwinds?|challenges?\s+faced|discontinued|realigned", re.I), 22),
     ),
     "hk": (
-        ("income_opex", re.compile(r"綜合(?:損益表|收益表)|營業額|毛利|銷售及市場推廣開支|一般及行政開支|其他收益", re.I), 26),
-        ("cashflow_capital", re.compile(r"綜合現金流量表|購置物業、廠房及設備|資本開支|購回股份|股息|以股份為基礎", re.I), 26),
-        ("segments", re.compile(r"分部[資资]料|可報告分部|按業務劃分|Segment\s+(?:information|reporting)", re.I), 24),
+        ("income_opex", re.compile(r"(?:簡明)?綜合(?:損益表|收益表)|非國際財務報告準則|營業額|毛利|銷售及市場推廣開支|一般及行政開支|其他收益", re.I), 28),
+        ("expense_nature", re.compile(r"按性質劃分的開支|僱員福利開支|技術基礎設施運營成本|Expenses\s+by\s+nature", re.I), 26),
+        ("mda_profitability", re.compile(r"經營盈利。|銷售及市場推廣開支。|一般及行政開支。|財務成本。|若剔除(?:新|研發)", re.I), 22),
+        ("cashflow_capital", re.compile(r"(?:簡明)?綜合現金流量表|自由現金流|股份回購及註銷|現金╱（債務）淨額|購置物業、廠房及設備|資本開支|購回股份|股份回購|股息|以股份為基礎", re.I), 28),
+        ("balance_notes", re.compile(r"(?:簡明)?綜合財務狀況表|定期存款|預付款項|商譽|借款|應付票據|按公允價值", re.I), 28),
+        ("segments", re.compile(r"分部[資资]料|可報告分部|按業務劃分|佔收入總額百分比|收入按業務劃分|分部業績|Segment\s+(?:information|reporting)", re.I), 28),
         ("rpo_backlog", re.compile(r"合約負債|合同负债|遞延收入|递延收益|履約義務", re.I), 18),
-        ("commitments", re.compile(r"資本承擔|承擔及或然負債|資產抵押|租賃負債|或有負債", re.I), 20),
-        ("audit_governance", re.compile(r"獨立核數師報告|独立核数师报告|無保留意見|审计数师|羅兵咸|安永|畢馬威|德勤", re.I), 16),
-        ("ma_divestiture", re.compile(r"業務合併|業務收購|出售附屬|視作出售|商譽減值|終止經營|分拆上市", re.I), 22),
-        ("capital_allocation", re.compile(r"資本配置|資本管理|股份購回|回購授權|派息政策|淨負債比率|槓桿目標", re.I), 20),
+        ("commitments", re.compile(r"資本承擔|承擔及或然負債|資產抵押|租賃負債|或有負債", re.I), 22),
+        ("audit_governance", re.compile(r"獨立核數師報告|独立核数师报告|我們的意見|我們認為|真實而中肯|無保留意見|审计数师|羅兵咸|安永|畢馬威|德勤", re.I), 24),
+        ("ma_divestiture", re.compile(r"業務合併|業務收購|出售附屬|視作出售|商譽減值|終止經營|分拆上市", re.I), 28),
+        ("capital_allocation", re.compile(r"資本配置|資本管理|股份購回|股份回購|回購及註銷|回購授權|派息政策|淨負債比率|槓桿目標", re.I), 24),
         ("strategy_candor", re.compile(r"戰略調整|戰略轉型|戰略目標|重組費用|減值虧損|撤出|業務調整|面臨挑戰|反思|不及預期|主席報告|行政總裁", re.I), 22),
     ),
     "cn": (
-        ("income_opex", re.compile(r"合并利润表|营业收入|营业成本|销售费用|管理费用|研发费用|非经常性损益", re.I), 26),
-        ("cashflow_capital", re.compile(r"合并现金流量表|购建固定资产、无形资产|分配股利、利润或偿付利息|吸收存款|拆出资金|回购股份", re.I), 26),
-        ("segments", re.compile(r"主营业务分行业|分产品|分地区|分部信息|分部报告|经销商", re.I), 24),
+        ("income_opex", re.compile(r"合并利润表|营业收入|营业成本|销售费用|管理费用|研发费用|非经常性损益", re.I), 28),
+        ("expense_nature", re.compile(r"按性质分类|研发费用明细|职工薪酬|折旧与摊销", re.I), 22),
+        ("mda_profitability", re.compile(r"归属于上市公司股东的净利润.{0,12}变动原因|期间费用变动|研发投入情况", re.I), 22),
+        ("cashflow_capital", re.compile(r"合并现金流量表|购建固定资产、无形资产|分配股利、利润或偿付利息|吸收存款|拆出资金|回购股份", re.I), 28),
+        ("balance_notes", re.compile(r"货币资金|预付款项|商誉|短期借款|长期借款|受限资金", re.I), 26),
+        ("segments", re.compile(r"主营业务分行业|分产品|分地区|分部信息|分部报告|经销商", re.I), 26),
         ("rpo_backlog", re.compile(r"合同负债|预收款项|在建工程|存货跌价|应收账款账龄", re.I), 20),
         ("commitments", re.compile(r"重大承诺|或有事项|对外担保|关联方交易|受限资产|资产抵押", re.I), 20),
-        ("audit_governance", re.compile(r"审计报告|标准无保留意见|股权质押|独立董事|控股股东|立案|留置|会计师事务所", re.I), 18),
-        ("ma_divestiture", re.compile(r"企业合并|非同一控制|重大资产重组|资产收购|出售股权|剥离|商誉减值|终止经营", re.I), 22),
+        ("audit_governance", re.compile(r"审计报告|标准无保留意见|股权质押|独立董事|控股股东|立案|留置|会计师事务所", re.I), 20),
+        ("ma_divestiture", re.compile(r"企业合并|非同一控制|重大资产重组|资产收购|出售股权|剥离|商誉减值|终止经营", re.I), 24),
         ("capital_allocation", re.compile(r"资本配置|股东回报规划|利润分配预案|回购注销|股份回购方案|资产负债率目标|举债", re.I), 20),
         ("strategy_candor", re.compile(r"战略调整|战略转型|经营目标|计划达成情况|董事长致辞|致股东|资产减值|退出|关停|坦承|反思|低于预期|挑战", re.I), 22),
     ),
@@ -142,13 +153,13 @@ _WINDOW_ANCHORS: dict[str, tuple[tuple[str, re.Pattern[str], int], ...]] = {
 _CN_Q_MAP: dict[str, str] = {"一": "1", "二": "2", "三": "3", "四": "4", "1": "1", "2": "2", "3": "3", "4": "4"}
 
 _PERIOD_PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
-    (re.compile(r"\b(?:FY)?(20\d{2})\s*[-_/]?\s*Q([1-4])\b", re.I), lambda m: f"FY{m.group(1)}Q{m.group(2)}"),
-    (re.compile(r"\bQ([1-4])\s*[-_,/]?\s*(?:FY)?(20\d{2})\b", re.I), lambda m: f"FY{m.group(2)}Q{m.group(1)}"),
-    (re.compile(r"\b([1-4])Q(20\d{2}|\d{2})\b", re.I), lambda m: "FY%sQ%s" % (m.group(2) if len(m.group(2)) == 4 else "20" + m.group(2), m.group(1))),
+    (re.compile(r"(?<![A-Za-z0-9])(?:FY)?(20\d{2})\s*[-_/]?\s*Q([1-4])(?![A-Za-z0-9])", re.I), lambda m: f"FY{m.group(1)}Q{m.group(2)}"),
+    (re.compile(r"(?<![A-Za-z0-9])Q([1-4])\s*[-_,/]?\s*(?:FY)?(20\d{2})(?![A-Za-z0-9])", re.I), lambda m: f"FY{m.group(2)}Q{m.group(1)}"),
+    (re.compile(r"(?<![A-Za-z0-9])([1-4])Q(20\d{2}|\d{2})(?![A-Za-z0-9])", re.I), lambda m: "FY%sQ%s" % (m.group(2) if len(m.group(2)) == 4 else "20" + m.group(2), m.group(1))),
     (re.compile(r"(20\d{2})\s*年\s*第?([一二三四1-4])\s*季"), lambda m: f"FY{m.group(1)}Q{_CN_Q_MAP.get(m.group(2), m.group(2))}"),
     (re.compile(r"(20\d{2})\s*年\s*(?:半年度|中期)"), lambda m: f"FY{m.group(1)}H1"),
-    (re.compile(r"\b(?:FY)?(20\d{2})\s*[-_/]?\s*H([12])\b", re.I), lambda m: f"FY{m.group(1)}H{m.group(2)}"),
-    (re.compile(r"\b(?:FY|Full\s+Year)\s*(20\d{2})\b", re.I), lambda m: f"FY{m.group(1)}"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:FY)?(20\d{2})\s*[-_/]?\s*H([12])(?![A-Za-z0-9])", re.I), lambda m: f"FY{m.group(1)}H{m.group(2)}"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:FY|Full\s+Year)\s*(20\d{2})(?![A-Za-z0-9])", re.I), lambda m: f"FY{m.group(1)}"),
 )
 
 
@@ -280,13 +291,13 @@ def _filing_year_desc_key(path: Path) -> tuple[int, int, int, str]:
         return (-int(m_date.group(1)), -int(m_date.group(2)), -int(m_date.group(3)), name)
     yrs = re.findall(r"(20\d{2})", name)
     yr_val = int(yrs[-1]) if yrs else 0
-    if re.search(r"(?:^|[_\-\s.])(q4|10k|20f|an|ar)(?:$|[_\-\s.])|年报", name):
+    if re.search(r"(?:^|[_\-\s.\d])(q4|10k|20f|an|ar)(?:$|[_\-\s.])|年报", name):
         month, day = 12, 31
-    elif re.search(r"(?:^|[_\-\s.])q3(?:$|[_\-\s.])|三季", name):
+    elif re.search(r"(?:^|[_\-\s.\d])q3(?:$|[_\-\s.])|三季", name):
         month, day = 9, 30
-    elif re.search(r"(?:^|[_\-\s.])(q2|hb|ir|h1)(?:$|[_\-\s.])|中报|半年", name):
+    elif re.search(r"(?:^|[_\-\s.\d])(q2|hb|ir|h1)(?:$|[_\-\s.])|中报|半年", name):
         month, day = 6, 30
-    elif re.search(r"(?:^|[_\-\s.])q1(?:$|[_\-\s.])|一季", name):
+    elif re.search(r"(?:^|[_\-\s.\d])q1(?:$|[_\-\s.])|一季", name):
         month, day = 3, 31
     else:
         month, day = 0, 0
@@ -295,7 +306,7 @@ def _filing_year_desc_key(path: Path) -> tuple[int, int, int, str]:
 
 def _is_interim_filing(path: Path) -> bool:
     name = path.name.lower()
-    return any(tok in name for tok in ("_10q", "_q1", "_q2", "_q3", "_hb", "_ir", "季报", "中报", "半年报"))
+    return any(tok in name for tok in ("_10q", "_q1", "_q2", "_q3", "_h1", "_hb", "_ir", "季报", "中报", "半年报", "中報", "半年報", "中期"))
 
 
 def _is_annual_filing(path: Path) -> bool:
@@ -399,21 +410,48 @@ def extract_announcements(
     return out[:max_items]
 
 
+_CORE_EXPANDED_CATEGORIES = frozenset({
+    "income_opex", "cashflow_capital", "segments", "balance_notes", "ma_divestiture", "expense_nature",
+})
+_AUDIT_NOISE_RE = re.compile(r"釋義|释义|詞彙|词汇|Glossary|公司資料|公司资料|董事簡介|董事简介|非執行董事|非执行董事", re.I)
+_TOC_LINE_RE = re.compile(r"(?:\.{3,}|……|\|)\s*\d+\s*$")
+_TOC_LEADING_PAGE_RE = re.compile(
+    r"^\d{1,3}\s+(?:公司資料|財務概要|主席報告|管理層討論與分析|董事會報告|企業管治報告|獨立核數師報告|"
+    r"獨立審計報告|審計報告|綜合收益表|綜合損益表|綜合全面收益表|綜合財務狀況表|綜合資產負債表|"
+    r"綜合權益變動表|綜合現金流量表|綜合財務報表附註|財務報表附註|釋義|Contents)\b",
+    re.I,
+)
+
+
+def _is_toc_line(s: str) -> bool:
+    return bool(_TOC_LINE_RE.search(s) or _TOC_LEADING_PAGE_RE.match(s))
+_TABULAR_ROW_RE = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\(\s*\d[\d,]*\s*\)|^\s*(?:股份回購|回购股份|－|\-))")
+_STATEMENT_TITLE_RE = re.compile(
+    r"^(?:#+\s*)?(?:(?:簡明|简明|合併|合并)?綜合(?:損益表|收益表|全面收益表|財務狀況表|資產負債表|權益變動表|現金流量表)"
+    r"|合并(?:资产负债表|利润表|所有者权益变动表|现金流量表)|Consolidated\s+(?:Statements?|Balance\s+Sheets?))",
+    re.I,
+)
+_MAJOR_NOTE_HDR_RE = re.compile(
+    r"^(?:#+\s*)?(?:(?:附[註注]\s*)?\d+\s+[^\d\s.,()（）]{2,}|Note\s+\d+\b|Item\s+\d+|分部[資资]料|獨立核數師報告|独立审计报告|审计报告|Report\s+of\s+Independent)",
+    re.I,
+)
+
+
 def extract_evidence_windows(
     filing_paths: Sequence[Path],
     market: str,
-    budget_chars: int = 20000,
+    budget_chars: int = 32000,
 ) -> list[dict[str, Any]]:
     """Extract budgeted L1 filing windows across newest interim + up to 4 historical annual filings."""
     mkt = (market or "cn").lower()
     anchors = _WINDOW_ANCHORS.get(mkt, _WINDOW_ANCHORS["cn"])
+    note_pat = _NOTE_HEADING_PATTERNS.get(mkt, _NOTE_HEADING_PATTERNS["cn"])
     txt_files = [p for p in filing_paths if p.suffix.lower() == ".txt" and p.is_file()]
     interim_files = sorted([p for p in txt_files if _is_interim_filing(p)], key=_filing_year_desc_key)
     annual_files = sorted([p for p in txt_files if _is_annual_filing(p) and p not in interim_files], key=_filing_year_desc_key)
     other_files = sorted([p for p in txt_files if p not in interim_files and p not in annual_files], key=_filing_year_desc_key)
 
-    # Primary pass: newest interim + newest annual report (all anchors, up to 2 hits each),
-    # reserving ~4,500 chars for longitudinal historical annual reports whenever available.
+    # Primary pass: newest interim + newest annual report, reserving budget for longitudinal historical annuals.
     primary_files: list[Path] = []
     if interim_files:
         primary_files.append(interim_files[0])
@@ -423,12 +461,13 @@ def extract_evidence_windows(
         primary_files = other_files[:2]
 
     hist_annuals = [p for p in annual_files[1:4] if p not in primary_files]
-    reserve_longitudinal = min(4500, budget_chars // 3) if hist_annuals else 0
-    primary_budget = max(2000, budget_chars - reserve_longitudinal)
+    reserve_longitudinal = min(6000, budget_chars // 4) if hist_annuals else 0
+    primary_budget = max(2500, budget_chars - reserve_longitudinal)
 
     entries: list[dict[str, Any]] = []
     used_chars = 0
-    seen_ranges: set[tuple[str, int]] = set()
+    seen_hits: set[tuple[str, str, int]] = set()
+    seen_spans: list[tuple[str, int, int]] = []
     ref_num = 1
 
     def _scan_file(
@@ -444,50 +483,108 @@ def extract_evidence_windows(
             return
         if not lines:
             return
-        for category, rx, win_size in anchors:
-            if allowed_categories is not None and category not in allowed_categories:
-                continue
+        hits_by_cat: dict[str, int] = {}
+        max_rounds = 3 if max_hits_per_cat >= 2 else max_hits_per_cat
+        for round_idx in range(max_rounds):
             if used_chars >= phase_budget:
                 break
-            hits = 0
-            for idx, raw in enumerate(lines):
-                if not rx.search(raw):
+            for category, rx, win_size in anchors:
+                if allowed_categories is not None and category not in allowed_categories:
                     continue
-                if any(f == fpath.name and abs(idx + 1 - s) < max(8, win_size // 2) for f, s in seen_ranges):
-                    continue
-                seen_ranges.add((fpath.name, idx + 1))
-                start = max(0, idx - 2)
-                end = min(len(lines), idx + win_size)
-                excerpt_lines = []
-                for j in range(start, end):
-                    clipped = _clip_line(lines[j], 320)
-                    if clipped:
-                        excerpt_lines.append(f"L{j + 1}: {clipped}")
-                excerpt = "\n".join(excerpt_lines)
-                if not excerpt:
-                    continue
-                if used_chars + len(excerpt) > phase_budget and entries:
+                if used_chars >= phase_budget:
                     break
-                used_chars += len(excerpt)
-                entries.append({
-                    "id": f"E{ref_num}",
-                    "ref_num": ref_num,
-                    "level": "L1",
-                    "file": fpath.name,
-                    "line_start": start + 1,
-                    "line_end": end,
-                    "section": _clip_line(raw, 100),
-                    "category": category,
-                    "summary": f"{fpath.name} {category}: {_clip_line(raw, 80)}",
-                    "excerpt": excerpt,
-                })
-                ref_num += 1
-                hits += 1
-                if hits >= max_hits_per_cat:
+                cat_limit = 3 if (max_hits_per_cat >= 2 and category in _CORE_EXPANDED_CATEGORIES) else max_hits_per_cat
+                if hits_by_cat.get(category, 0) >= cat_limit or round_idx >= cat_limit:
+                    continue
+                for idx, raw in enumerate(lines):
+                    if not rx.search(raw):
+                        continue
+                    stripped_raw = raw.strip()
+                    if _is_toc_line(stripped_raw):
+                        continue
+                    if category == "audit_governance" and _AUDIT_NOISE_RE.search(stripped_raw):
+                        continue
+                    if category == "ma_divestiture" and "非控制性權益" in stripped_raw and "業務合併產生的" in stripped_raw:
+                        continue
+                    if any(f == fpath.name and c == category and abs((idx + 1) - s) < max(8, win_size // 2) for f, c, s in seen_hits):
+                        continue
+
+                    # Smart backward expansion for tabular financial rows so preceding subtotal/buyback lines are never sliced off
+                    start = max(0, idx - 2)
+                    is_tbl_row = bool(_TABULAR_ROW_RE.search(raw))
+                    if is_tbl_row:
+                        seen_nonempty = False
+                        back_lim = max(0, idx - 12)
+                        cur_j = idx
+                        while cur_j > back_lim:
+                            cur_j -= 1
+                            s_j = lines[cur_j].strip()
+                            if _STATEMENT_TITLE_RE.match(s_j) or _MAJOR_NOTE_HDR_RE.match(s_j):
+                                start = min(start, cur_j)
+                                break
+                            if not s_j:
+                                if seen_nonempty:
+                                    break
+                                continue
+                            seen_nonempty = True
+                            start = min(start, cur_j)
+
+                    # Stop forward bound before unrelated major headings; count non-empty lines so double-spaced PDFs keep full tables
+                    is_heading = bool(note_pat.search(stripped_raw) or _STATEMENT_TITLE_RE.match(stripped_raw) or _MAJOR_NOTE_HDR_RE.match(stripped_raw))
+                    target_nonempty = max(win_size, 32) if is_heading else win_size
+                    hard_cap = min(len(lines), idx + target_nonempty * 2)
+                    max_end = idx + 1
+                    ne_cnt = 0
+                    while max_end < hard_cap:
+                        if lines[max_end].strip():
+                            ne_cnt += 1
+                            if ne_cnt >= target_nonempty:
+                                max_end += 1
+                                break
+                        max_end += 1
+                    end = max_end
+                    k = idx + 4
+                    while k < max_end:
+                        s_k = lines[k].strip()
+                        if s_k and (_STATEMENT_TITLE_RE.match(s_k) or _MAJOR_NOTE_HDR_RE.match(s_k)):
+                            end = k
+                            break
+                        k += 1
+
+                    if any(f == fpath.name and s0 <= start + 1 and end <= e0 for f, s0, e0 in seen_spans):
+                        continue
+
+                    seen_hits.add((fpath.name, category, idx + 1))
+                    seen_spans.append((fpath.name, start + 1, end))
+                    excerpt_lines = []
+                    for j in range(start, end):
+                        clipped = _clip_line(lines[j], 320)
+                        if clipped:
+                            excerpt_lines.append(f"L{j + 1}: {clipped}")
+                    excerpt = "\n".join(excerpt_lines)
+                    if not excerpt:
+                        continue
+                    if used_chars + len(excerpt) > phase_budget and entries:
+                        break
+                    used_chars += len(excerpt)
+                    entries.append({
+                        "id": f"E{ref_num}",
+                        "ref_num": ref_num,
+                        "level": "L1",
+                        "file": fpath.name,
+                        "line_start": start + 1,
+                        "line_end": end,
+                        "section": _clip_line(raw, 100),
+                        "category": category,
+                        "summary": f"{fpath.name} {category}: {_clip_line(raw, 80)}",
+                        "excerpt": excerpt,
+                    })
+                    ref_num += 1
+                    hits_by_cat[category] = hits_by_cat.get(category, 0) + 1
                     break
 
     if interim_files and annual_files:
-        interim_cap = max(1500, int(primary_budget * 0.45))
+        interim_cap = max(2000, int(primary_budget * 0.50))
         _scan_file(interim_files[0], None, 2, interim_cap)
         _scan_file(annual_files[0], None, 2, primary_budget)
     else:
@@ -500,13 +597,27 @@ def extract_evidence_windows(
     return entries
 
 
+_TR_META_OR_TABLE_RE = re.compile(
+    r"^\s*(?:\||[^|：:]{0,24}(?:索引|keyMark|章节|目录|来源|URL|说话人|音轨|质量抽检|转写|⚠️)\s*[:：|])",
+    re.I,
+)
+_TR_QA_HEADING_RE = re.compile(r"^\s*#{1,4}\s+.*(?:Q\s*&\s*A|Questions?\s*(?:&|and)\s*Answers?|问答)", re.I)
+_TR_QA_BODY_RE = re.compile(r"(?:^|\b)(?:Q\s*&\s*A|Questions?\s*(?:&|and)\s*Answers?)(?:\b|$)|^\s*(?:[#>*\-\d.]*\s*)?问答", re.I)
+_TR_PREP_HEADING_RE = re.compile(
+    r"^\s*#{1,4}\s+.*(?:Prepared\s+Remarks|Presentation|概述|战略回顾|业务回顾|财务讨论|管理[层層](?:发言|發言))",
+    re.I,
+)
+_TR_PREP_BODY_RE = re.compile(r"Prepared\s+Remarks|\bPresentation\b|管理[层層](?:发言|發言)", re.I)
+_TR_QA_SUBITEM_RE = re.compile(r"^\s*#{2,4}\s+Q\d+\b", re.I)
+
+
 def extract_transcript_excerpts(
     transcript_paths: Sequence[Path],
     target_period: str,
-    budget_chars: int = 6000,
+    budget_chars: int = 11000,
     start_ref_num: int = 1,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Select best matching transcript, clean nav noise keeping exact line numbers, and extract L1.5 windows."""
+    """Select best matching transcript, skip TOC/meta tables, clean nav noise keeping line numbers, & extract L1.5 windows."""
     md_files = [p for p in transcript_paths if p.suffix.lower() in (".md", ".txt") and p.is_file()]
     if not md_files:
         return [], {
@@ -553,67 +664,184 @@ def extract_transcript_excerpts(
             tier = "L1.5"  # Verified alongside L1 filings in compiled dossier
             break
 
-    qa_idx = next(
-        (pos for pos, (_, ln) in enumerate(kept_lines) if re.search(r"Q\s*&\s*A|Questions?\s*(?:&|and)\s*Answers?|问答", ln, re.I)),
-        None,
-    )
+    def _find_section_pos(heading_rx: re.Pattern[str], body_rx: re.Pattern[str]) -> Optional[int]:
+        for pos, (_, ln) in enumerate(kept_lines):
+            if _TR_META_OR_TABLE_RE.match(ln):
+                continue
+            if heading_rx.search(ln):
+                return pos
+        for pos, (_, ln) in enumerate(kept_lines):
+            if _TR_META_OR_TABLE_RE.match(ln):
+                continue
+            if body_rx.search(ln):
+                return pos
+        return None
+
+    qa_idx = _find_section_pos(_TR_QA_HEADING_RE, _TR_QA_BODY_RE)
     has_qa = qa_idx is not None
+
+    prior_cand = None
+    chosen_canon = bundle_io.canonical_period(file_period or body_period or "") or file_period
+    other_cands = [
+        c for c in candidates[1:]
+        if (bundle_io.canonical_period(c[3] or c[4] or "") or c[3] or c[1].name) != chosen_canon
+    ]
+    if other_cands:
+        def _prior_sort_key(item: tuple[int, Path, str, Optional[str], Optional[str]]) -> tuple[int, int, int, str]:
+            cand_p = bundle_io.canonical_period(item[3] or item[4] or "") or ""
+            parts = bundle_io.period_parts(cand_p)
+            if parts:
+                yr, suf, _ = parts
+                ord_v = {"FY": 5, "Q4": 4, "H2": 4, "Q3": 3, "Q2": 2, "H1": 2, "Q1": 1}.get(suf, 0)
+                return (-yr, -ord_v, 0, item[1].name)
+            yk = _filing_year_desc_key(item[1])
+            return (yk[0], yk[1], yk[2], item[1].name)
+
+        other_cands.sort(key=_prior_sort_key)
+        prior_cand = other_cands[0]
+
+    prior_budget = min(2400, max(1200, budget_chars // 5)) if prior_cand else 0
+    main_budget = max(2500, budget_chars - prior_budget)
 
     entries: list[dict[str, Any]] = []
     used = 0
     ref_num = start_ref_num
 
-    def _emit_window(pos_start: int, pos_end: int, section_lbl: str, category: str) -> None:
+    def _emit_window(
+        pos_start: int,
+        pos_end: int,
+        section_lbl: str,
+        category: str,
+        *,
+        src_lines: Sequence[tuple[int, str]] = kept_lines,
+        src_name: str = chosen_path.name,
+        src_tier: str = tier,
+        call_p: str = (body_period or file_period or canon_target).replace("FY", ""),
+        cap: int = main_budget,
+        counter: Optional[list[int]] = None,
+    ) -> bool:
         nonlocal used, ref_num
-        slice_lines = kept_lines[max(0, pos_start):min(len(kept_lines), pos_end)]
+        cur_used = counter[0] if counter is not None else used
+        slice_lines = src_lines[max(0, pos_start):min(len(src_lines), pos_end)]
         if not slice_lines:
-            return
+            return False
         line_start = slice_lines[0][0]
         line_end = slice_lines[-1][0]
         body = "\n".join(f"L{ln}: {_clip_line(txt, 320)}" for ln, txt in slice_lines if txt.strip())
-        if not body or (used + len(body) > budget_chars and entries):
-            return
-        used += len(body)
+        if not body:
+            return False
+        if cur_used + len(body) > cap and (entries if counter is None else counter[0] > 0):
+            return False
+        if counter is not None:
+            counter[0] += len(body)
+        else:
+            used += len(body)
         entries.append({
             "id": f"E{ref_num}",
             "ref_num": ref_num,
-            "level": tier,
-            "file": chosen_path.name,
+            "level": src_tier,
+            "file": src_name,
             "line_start": line_start,
             "line_end": line_end,
             "section": section_lbl,
             "category": category,
-            "summary": f"{chosen_path.name} {section_lbl}",
+            "summary": f"{src_name} {section_lbl}",
             "excerpt": body,
-            "call_period": (body_period or file_period or canon_target).replace("FY", ""),
+            "call_period": call_p,
         })
         ref_num += 1
+        return True
 
-    prep_pos = next(
-        (pos for pos, (_, ln) in enumerate(kept_lines) if re.search(r"Prepared\s+Remarks|Presentation|管理[层層](?:发言|發言)", ln, re.I)),
-        min(8, len(kept_lines)),
-    )
-    _emit_window(prep_pos, prep_pos + 24, "Prepared Remarks", "transcript_remarks")
+    prep_pos = _find_section_pos(_TR_PREP_HEADING_RE, _TR_PREP_BODY_RE)
+    if prep_pos is None:
+        prep_pos = next(
+            (pos for pos, (_, ln) in enumerate(kept_lines) if ln.strip() and not _TR_META_OR_TABLE_RE.match(ln)),
+            min(8, len(kept_lines)),
+        )
+    _emit_window(prep_pos, prep_pos + 30, "Prepared Remarks", "transcript_remarks")
     if qa_idx is not None:
-        _emit_window(qa_idx, qa_idx + 28, "Q&A", "transcript_qa")
+        _emit_window(qa_idx, qa_idx + 36, "Q&A", "transcript_qa")
 
-    # Collect high-signal quantitative + capital allocation / strategic candor Q&A hits if budget remains
     qa_kw = (
         "guidance", "capex", "backlog", "margin", "buyback", "repurchase",
         "dividend", "capital allocation", "m&a", "acquisition", "divest",
         "spin-off", "impair", "miss", "mistake", "challenge", "headwind",
         "strategic", "target", "roic", "incentive",
+        "ai", "gpu", "cloud", "video", "subscriber", "prepayment",
+        "depreciation", "dram", "memory", "agent", "maas",
+        "advertising", "marketing", "no one knows",
         "指引", "资本开支", "毛利", "回购", "分红", "并购", "剥离",
         "减值", "战略", "反思", "失误", "目标", "资本配置",
+        "算力", "预付", "云", "广告", "营销", "商誉", "折旧", "基础设施", "退坡",
     )
-    if used < budget_chars:
-        for pos, (_, ln) in enumerate(kept_lines):
-            if pos >= prep_pos and any(k in ln.lower() for k in qa_kw):
-                if any(e["line_start"] <= kept_lines[pos][0] <= e["line_end"] for e in entries):
+    if used < main_budget:
+        for pos, (ln_num, ln) in enumerate(kept_lines):
+            if pos < prep_pos or _TR_META_OR_TABLE_RE.match(ln):
+                continue
+            is_subq = bool(_TR_QA_SUBITEM_RE.match(ln))
+            if is_subq or any(k in ln.lower() for k in qa_kw):
+                if any(
+                    e["file"] == chosen_path.name and e["line_start"] <= ln_num <= e["line_end"]
+                    for e in entries
+                ):
                     continue
-                _emit_window(max(0, pos - 1), pos + 12, "Key Qualitative & Capital Commentary", "transcript_quant")
-                if used >= budget_chars:
+                _emit_window(max(0, pos - 1), pos + 14, "Key Qualitative & Capital Commentary", "transcript_quant")
+                if used >= main_budget:
                     break
+
+    prior_file: Optional[str] = None
+    prior_period_lbl: Optional[str] = None
+    if prior_cand is not None:
+        _, p_path, p_raw, p_file_p, p_body_p = prior_cand
+        p_kept, _ = clean_transcript_with_line_map(p_raw)
+        p_period = (p_body_p or p_file_p or "").replace("FY", "")
+        prior_file = p_path.name
+        prior_period_lbl = p_period or None
+        p_counter = [0]
+        p_prep = next(
+            (
+                pos for pos, (_, ln) in enumerate(p_kept)
+                if not _TR_META_OR_TABLE_RE.match(ln)
+                and (_TR_PREP_HEADING_RE.search(ln) or _TR_PREP_BODY_RE.search(ln) or _TR_QA_HEADING_RE.search(ln))
+            ),
+            0,
+        )
+        _emit_window(
+            p_prep,
+            p_prep + 22,
+            f"Prior Transcript ({p_period or p_path.stem})",
+            "transcript_prior",
+            src_lines=p_kept,
+            src_name=p_path.name,
+            src_tier="L1.5",
+            call_p=p_period,
+            cap=prior_budget,
+            counter=p_counter,
+        )
+        for pos, (ln_num, ln) in enumerate(p_kept):
+            if p_counter[0] >= prior_budget:
+                break
+            if pos <= p_prep or _TR_META_OR_TABLE_RE.match(ln):
+                continue
+            if any(k in ln.lower() for k in ("capex", "ai", "margin", "guidance", "prepayment", "cloud", "资本开支", "预付")):
+                if any(
+                    e["file"] == p_path.name and e["line_start"] <= ln_num <= e["line_end"]
+                    for e in entries
+                ):
+                    continue
+                _emit_window(
+                    max(0, pos - 1),
+                    pos + 12,
+                    f"Prior Call Context ({p_period or p_path.stem})",
+                    "transcript_prior",
+                    src_lines=p_kept,
+                    src_name=p_path.name,
+                    src_tier="L1.5",
+                    call_p=p_period,
+                    cap=prior_budget,
+                    counter=p_counter,
+                )
+                break
 
     meta = {
         "status": "ok",
@@ -624,6 +852,8 @@ def extract_transcript_excerpts(
         "period_mismatch": bool(file_period and body_period and file_period != body_period),
         "nav_noise_stripped": stripped_cnt,
         "has_qa": has_qa,
+        "prior_file": prior_file,
+        "prior_period": prior_period_lbl,
     }
     return entries, meta
 
@@ -680,6 +910,7 @@ def detect_anomaly_triggers(
     capex = _series_map(bundle, "capital_expenditure")
     inv = _series_map(bundle, "inventory")
     ar = _series_map(bundle, "accounts_receivable")
+    ta = _series_map(bundle, "total_assets")
     buyback = _series_map(bundle, "buyback_paid")
     cff = _series_map(bundle, "financing_cash_flow")
     cash = _series_map(bundle, "cash_and_equivalents")
@@ -731,14 +962,30 @@ def detect_anomaly_triggers(
     rev_prev = rev.get(prev_p) if prev_p else None
     rev_yoy = ((rev_cur - rev_prev) / abs(rev_prev)) if (rev_cur is not None and rev_prev) else None
 
+    ta_cur = ta.get(target_p) if target_p else None
+    cost_cur = cost.get(target_p) if target_p else None
+    dio_est: Optional[float] = None
+    if target_p and inv.get(target_p) is not None and cost_cur and cost_cur > 0:
+        parts_t = bundle_io.period_parts(target_p)
+        mult = {"Q1": 4.0, "Q2": 2.0, "H1": 2.0, "Q3": 4.0 / 3.0}.get(parts_t[1], 1.0) if parts_t else 1.0
+        dio_est = (inv[target_p] / (abs(cost_cur) * mult)) * 365.0
+
     if target_p and prev_p and inv.get(target_p) is not None and inv.get(prev_p):
-        inv_yoy = (inv[target_p] - inv[prev_p]) / abs(inv[prev_p])
-        if inv_yoy > 0.25 and (rev_yoy is None or inv_yoy > rev_yoy + 0.15):
+        inv_cur = inv[target_p]
+        inv_yoy = (inv_cur - inv[prev_p]) / abs(inv[prev_p])
+        inv_material = True
+        if ta_cur and ta_cur > 0 and (inv_cur / ta_cur) < 0.02:
+            inv_material = False
+        elif dio_est is not None and dio_est < 5.0:
+            inv_material = False
+        if inv_material and inv_yoy > 0.25 and (rev_yoy is None or inv_yoy > rev_yoy + 0.15):
             _add("inventory_divergence", "medium", "存货同比高增 (>25%)", f"{target_p} 存货 YoY +{inv_yoy:.1%}")
 
     if target_p and prev_p and ar.get(target_p) is not None and ar.get(prev_p) and rev_yoy is not None:
-        ar_yoy = (ar[target_p] - ar[prev_p]) / abs(ar[prev_p])
-        if ar_yoy > rev_yoy + 0.15:
+        ar_cur = ar[target_p]
+        ar_material = not (ta_cur and ta_cur > 0 and (ar_cur / ta_cur) < 0.01)
+        ar_yoy = (ar_cur - ar[prev_p]) / abs(ar[prev_p])
+        if ar_material and ar_yoy > rev_yoy + 0.15:
             _add("receivables_divergence", "medium", "应收增速显著快于营收 (>15pp)", f"{target_p} 应收 YoY {ar_yoy:.1%} vs 营收 {rev_yoy:.1%}")
 
     if target_p and prev_p:
@@ -901,6 +1148,502 @@ def resolve_evidence_requests(
     return out
 
 
+def _discover_companion_files(materials_dir: Optional[Path]) -> list[Path]:
+    """Discover non-transcript `.md`/`.json` companion files (DB notes, shareholder ledgers, disclosures, quotes)."""
+    if not materials_dir or not materials_dir.is_dir():
+        return []
+    out: list[Path] = []
+    for p in sorted(materials_dir.rglob("*")):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        rel = p.relative_to(materials_dir)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if (rel.parts and rel.parts[0].lower() == "transcripts") or "_transcript" in p.name.lower():
+            continue
+        if p.suffix.lower() in (".md", ".json"):
+            out.append(p)
+    return out
+
+
+_TRACK_EXEMPT_PREFIXES = frozenset({
+    "FY", "ASC", "IAS", "CAS", "IFRS", "HKAS", "HKFRS", "US", "CN", "HK",
+    "ISO", "GB", "Q1", "Q2", "Q3", "Q4", "H1", "H2",
+})
+_TRACK_ID_RE = re.compile(r"(?<![A-Za-z0-9\-])([A-Z]{2,4}-\d{2,4})(?![A-Za-z0-9\-])")
+
+
+def _classify_companion(path: Path, rel_str: str) -> str:
+    nl = path.name.lower()
+    rl = rel_str.lower()
+    if any(k in nl for k in ("return", "dividend", "buyback", "shareholder", "回报", "分红", "回购")):
+        return "companion_returns"
+    if nl == "db.md" or any(k in nl for k in ("trap", "anchor", "坑点", "db_")):
+        return "companion_db"
+    if "disclosure" in rl or path.suffix.lower() == ".json":
+        return "companion_disclosure"
+    if "quote" in rl:
+        return "companion_quotes"
+    if any(k in nl for k in ("track", "ledger", "跟踪", "台账")):
+        return "companion_tracking"
+    return "companion_note"
+
+
+def extract_companion_materials(
+    companion_paths: Sequence[Path],
+    budget_chars: int = 8000,
+    start_ref_num: int = 1,
+    materials_dir: Optional[Path] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract budgeted L1.5 excerpts from `.md`/`.json` companion files and parse `XX-001` tracking items."""
+    if not companion_paths:
+        return [], []
+    cat_order = {
+        "companion_db": 0,
+        "companion_returns": 1,
+        "companion_disclosure": 2,
+        "companion_quotes": 3,
+        "companion_tracking": 4,
+        "companion_note": 5,
+    }
+    tagged: list[tuple[int, str, Path]] = []
+    for p in companion_paths:
+        if not p.is_file():
+            continue
+        rel_str = p.relative_to(materials_dir).as_posix() if materials_dir and p.is_relative_to(materials_dir) else p.name
+        cat = _classify_companion(p, rel_str)
+        tagged.append((cat_order.get(cat, 9), cat, p))
+    tagged.sort(key=lambda item: (item[0], item[2].as_posix()))
+
+    entries: list[dict[str, Any]] = []
+    tracking_items: list[dict[str, Any]] = []
+    seen_track_ids: set[str] = set()
+    used_chars = 0
+    ref_num = start_ref_num
+    per_file_cap = min(2600, max(1200, budget_chars // max(1, len(tagged))))
+
+    for _, cat, p in tagged:
+        try:
+            raw = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines = raw.splitlines()
+        if not lines:
+            continue
+
+        # Parse structured tracking items regardless of text budget
+        for lineno, ln in enumerate(lines, 1):
+            for tm in _TRACK_ID_RE.finditer(ln):
+                tid = tm.group(1)
+                prefix = tid.split("-", 1)[0]
+                if prefix in _TRACK_EXEMPT_PREFIXES:
+                    continue
+                if tid in seen_track_ids:
+                    continue
+                seen_track_ids.add(tid)
+                tracking_items.append({
+                    "id": tid,
+                    "file": p.name,
+                    "line": lineno,
+                    "text": _clip_line(ln, 180),
+                })
+
+        if used_chars >= budget_chars:
+            continue
+        excerpt_lines: list[str] = []
+        f_chars = 0
+        end_ln = 1
+        for lineno, ln in enumerate(lines, 1):
+            clipped = _clip_line(ln, 280)
+            if not clipped:
+                continue
+            row = f"L{lineno}: {clipped}"
+            if f_chars + len(row) + 1 > per_file_cap and excerpt_lines:
+                break
+            excerpt_lines.append(row)
+            f_chars += len(row) + 1
+            end_ln = lineno
+        excerpt = "\n".join(excerpt_lines)
+        if not excerpt:
+            continue
+        if used_chars + len(excerpt) > budget_chars and entries:
+            continue
+        used_chars += len(excerpt)
+        first_hdr = next((ln.strip().lstrip("# ").strip() for ln in lines if ln.strip()), p.stem)
+        entries.append({
+            "id": f"E{ref_num}",
+            "ref_num": ref_num,
+            "level": "L1.5",
+            "file": p.name,
+            "line_start": 1,
+            "line_end": end_ln,
+            "section": _clip_line(first_hdr, 100),
+            "category": cat,
+            "summary": f"{p.name} ({cat}): {_clip_line(first_hdr, 70)}",
+            "excerpt": excerpt,
+        })
+        ref_num += 1
+
+    return entries, tracking_items
+
+
+_NUM_TOK_RE = re.compile(r"\(\s*\d[\d,]*(?:\.\d+)?\s*\)|\-?\d[\d,]*(?:\.\d+)?")
+_PROSE_AMOUNT_UNIT = {"億": 1.0, "亿": 1.0, "百萬": 0.01, "百万": 0.01, "萬": 1e-4, "万": 1e-4, "千": 1e-5}
+
+
+def _extract_row_numbers(line: str, *, allow_small_first: bool = False) -> list[float]:
+    """Extract monetary/table numeric columns from a line, skipping `%` ratios and standalone note IDs."""
+    nums: list[float] = []
+    raws: list[str] = []
+    for m in _NUM_TOK_RE.finditer(line):
+        after = line[m.end() : m.end() + 2]
+        if after and after[0] in ("%", "％"):
+            continue
+        tok = m.group(0).strip()
+        neg = tok.startswith("(") and tok.endswith(")")
+        clean = tok.strip("() ").replace(",", "")
+        try:
+            v = float(clean)
+        except ValueError:
+            continue
+        if neg:
+            v = -abs(v)
+        raws.append(tok)
+        nums.append(v)
+    if (
+        not allow_small_first
+        and len(raws) >= 3
+        and "," not in raws[0]
+        and "." not in raws[0]
+        and not raws[0].startswith("(")
+        and 0 < abs(nums[0]) < 100
+    ):
+        return nums[1:]
+    return nums
+
+
+def _unit_to_yi_scale(lines: Sequence[str], idx: int, market: str) -> float:
+    win = "\n".join(lines[max(0, idx - 45) : min(len(lines), idx + 3)])
+    if re.search(r"人民幣百萬元|人民币百万元|港元百萬元|HK\$\s*million|US\$\s*million|RMB\s*million|百萬元|百万元", win, re.I):
+        return 0.01
+    if re.search(r"人民幣千元|人民币千元|港元千元|千元|thousand", win, re.I):
+        return 1e-5
+    if re.search(r"(?:單位|单位)\s*[：:]\s*[^\n]{0,16}[億亿]元", win):
+        return 1.0
+    if re.search(r"(?:單位|单位)\s*[：:]\s*[^\n]{0,16}[萬万]元", win):
+        return 1e-4
+    head = "\n".join(lines[:220])
+    if re.search(r"人民幣百萬元|人民币百万元|百萬元|百万元", head):
+        return 0.01
+    return 0.01 if market == "hk" else 1e-4
+
+
+def _prose_amount_yi(num_s: str, unit_s: str) -> Optional[float]:
+    try:
+        v = float(num_s.replace(",", ""))
+    except ValueError:
+        return None
+    u = (unit_s or "億").strip()
+    scale = _PROSE_AMOUNT_UNIT.get(u[0] if u else "億", 1.0)
+    return round(v * scale, 2)
+
+
+def _join_next_nonempty(lines: Sequence[str], idx: int, count: int = 2, sep: str = "") -> str:
+    """Join lines[idx] with up to `count` following non-empty lines (handles double-spaced PDF text)."""
+    parts = [lines[idx].strip()]
+    lim = min(len(lines), idx + 1 + count * 3)
+    for j in range(idx + 1, lim):
+        s_j = lines[j].strip()
+        if not s_j:
+            continue
+        parts.append(s_j)
+        if len(parts) >= count + 1:
+            break
+    return sep.join(parts)
+
+
+def extract_filing_supplemental(
+    filing_paths: Sequence[Path],
+    market: str,
+    target_period: str = "",
+) -> dict[str, Any]:
+    """Generic L1 extraction of high-value footnote items missing from structured bundles (pure stdlib)."""
+    mkt = (market or "cn").lower()
+    txt_files = [p for p in filing_paths if p.suffix.lower() == ".txt" and p.is_file()]
+    interim_files = sorted([p for p in txt_files if _is_interim_filing(p)], key=_filing_year_desc_key)
+    annual_files = sorted([p for p in txt_files if _is_annual_filing(p) and p not in interim_files], key=_filing_year_desc_key)
+    other_files = sorted([p for p in txt_files if p not in interim_files and p not in annual_files], key=_filing_year_desc_key)
+
+    primary = interim_files[0] if interim_files else (annual_files[0] if annual_files else (other_files[0] if other_files else None))
+    newest_annual = annual_files[0] if annual_files else None
+
+    supp: dict[str, Any] = {"sources": {}}
+
+    def _rec_src(key: str, fname: str, lineno: int, snippet: str) -> None:
+        supp["sources"][key] = {"file": fname, "line": lineno, "quote": _clip_line(snippet, 100)}
+
+    if primary is not None:
+        try:
+            lines = primary.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            lines = []
+        if lines:
+            in_bs = False
+            bs_sub = "noncurrent"
+            bs_start_idx = -1
+            td_noncur: Optional[float] = None
+            td_cur: Optional[float] = None
+            prepay_sum = 0.0
+            prepay_hits = 0
+
+            for i, raw in enumerate(lines):
+                s = raw.strip()
+                if not s:
+                    continue
+
+                # Track Balance Sheet section
+                if re.match(r"^(?:#+\s*)?(?:簡明|简明|合併|合并)?綜合(?:財務狀況表|資產負債表)|^合并资产负债表|^Consolidated\s+Balance\s+Sheets?", s, re.I):
+                    in_bs = True
+                    bs_sub = "noncurrent"
+                    bs_start_idx = i
+                    continue
+                if in_bs:
+                    if (
+                        (i - bs_start_idx > 180)
+                        or re.match(r"^(?:#+\s*)?(?:簡明|简明)?綜合(?:權益變動表|現金流量表)|^(?:中期財務資料|綜合財務報表|财务报表)附[註注]", s, re.I)
+                    ):
+                        in_bs = False
+                    elif re.match(r"^(?:流動資產|流动资产|Current\s+assets)\b", s, re.I):
+                        bs_sub = "current"
+                    elif re.match(r"^(?:非流動資產|非流动资产|Non-current\s+assets)\b", s, re.I):
+                        bs_sub = "noncurrent"
+                    elif re.match(r"^(?:非流動負債|流動負債|非流动负债|流动负债|Current\s+liabilities|權益|負債)", s, re.I):
+                        bs_sub = "other"
+
+                    if re.match(r"^(?:定期存款|Term\s+deposits)\b", s, re.I) and "及其他" not in s:
+                        nums = _extract_row_numbers(s)
+                        if nums:
+                            val_yi = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
+                            if bs_sub == "current" and td_cur is None:
+                                td_cur = val_yi
+                                _rec_src("term_deposits_current_yi", primary.name, i + 1, s)
+                            elif bs_sub == "noncurrent" and td_noncur is None:
+                                td_noncur = val_yi
+                                _rec_src("term_deposits_noncurrent_yi", primary.name, i + 1, s)
+                    elif re.match(r"^(?:預付款項[、,，]?按金及其他資產|預付款項|Prepayments)", s, re.I):
+                        nums = _extract_row_numbers(s)
+                        if nums:
+                            val_yi = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
+                            prepay_sum = round(prepay_sum + val_yi, 2)
+                            prepay_hits += 1
+                            _rec_src("prepayments_yi", primary.name, i + 1, s)
+                    elif re.match(r"^(?:商譽|商誉|Goodwill)\b", s, re.I) and "goodwill_yi" not in supp:
+                        nums = _extract_row_numbers(s)
+                        if nums:
+                            supp["goodwill_yi"] = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
+                            _rec_src("goodwill_yi", primary.name, i + 1, s)
+
+                # MD&A Net Cash schedule line `定期存款及其他`
+                if "定期存款及其他" in s and "term_deposits_and_other_yi" not in supp:
+                    nums = _extract_row_numbers(s)
+                    if nums:
+                        supp["term_deposits_and_other_yi"] = round(abs(nums[0]) * _unit_to_yi_scale(lines, i, mkt), 2)
+                        _rec_src("term_deposits_and_other_yi", primary.name, i + 1, s)
+
+                # Interest expense table row (both SQ & YTD if 4+ cols)
+                if re.match(r"^(?:利息及相關開支|利息支出|借款利息開支)\b", s) and "interest_expense_yi" not in supp:
+                    nums = _extract_row_numbers(s)
+                    if nums:
+                        scale = _unit_to_yi_scale(lines, i, mkt)
+                        hdr_win = "\n".join(lines[max(0, i - 25) : i])
+                        if len(nums) >= 5:
+                            supp["interest_expense_sq_yi"] = round(abs(nums[0]) * scale, 2)
+                            supp["interest_expense_yi"] = round(abs(nums[3]) * scale, 2)
+                        elif len(nums) == 4 and ("三個月" in hdr_win or "三个月" in hdr_win):
+                            supp["interest_expense_sq_yi"] = round(abs(nums[0]) * scale, 2)
+                            supp["interest_expense_yi"] = round(abs(nums[2]) * scale, 2)
+                        else:
+                            supp["interest_expense_yi"] = round(abs(nums[0]) * scale, 2)
+                        _rec_src("interest_expense_yi", primary.name, i + 1, s)
+
+                # Accrual CapEx table row (SQ & YTD)
+                if re.match(r"^資本開支\s*(?:\([a-z]\))?", s) and "capex_accrual_sq_yi" not in supp:
+                    nums = _extract_row_numbers(s)
+                    if nums:
+                        scale = _unit_to_yi_scale(lines, i, mkt)
+                        if len(nums) >= 5:
+                            supp["capex_accrual_sq_yi"] = round(abs(nums[0]) * scale, 2)
+                            supp["capex_accrual_ytd_yi"] = round(abs(nums[3]) * scale, 2)
+                        elif len(nums) == 4:
+                            supp["capex_accrual_sq_yi"] = round(abs(nums[0]) * scale, 2)
+                            supp["capex_accrual_ytd_yi"] = round(abs(nums[2]) * scale, 2)
+                        else:
+                            supp["capex_accrual_sq_yi"] = round(abs(nums[0]) * scale, 2)
+                        _rec_src("capex_accrual", primary.name, i + 1, s)
+
+                # Non-IFRS operating profit & attributable profit (supports single-line & wrapped double-spaced lines)
+                joined2 = re.sub(r"\s+", " ", _join_next_nonempty(lines, i, 2, sep=" "))
+                hdr_win = "\n".join(lines[max(0, i - 25) : i])
+                is_sq_tbl = "三個月" in hdr_win or "三个月" in hdr_win or "Quarter" in hdr_win
+                if re.match(r"^非國際財務報告準則經營盈利\b", s):
+                    nums = _extract_row_numbers(s)
+                    if nums:
+                        val_yi = round(nums[0] * _unit_to_yi_scale(lines, i, mkt), 2)
+                        if is_sq_tbl and "non_ifrs_op_sq_yi" not in supp:
+                            supp["non_ifrs_op_sq_yi"] = val_yi
+                            _rec_src("non_ifrs_op_sq_yi", primary.name, i + 1, s)
+                        elif not is_sq_tbl and "non_ifrs_op_ytd_yi" not in supp:
+                            supp["non_ifrs_op_ytd_yi"] = val_yi
+                            _rec_src("non_ifrs_op_ytd_yi", primary.name, i + 1, s)
+                if re.match(r"^非國際財務報告準則本公司\s*(?:權益持有人|擁有人)應佔(?:盈利|溢利)\b", joined2):
+                    nums = _extract_row_numbers(s)
+                    src_line = i + 1
+                    if not nums:
+                        for j in range(i + 1, min(len(lines), i + 4)):
+                            if lines[j].strip() and "權益持有人" in lines[j]:
+                                nums = _extract_row_numbers(lines[j])
+                                src_line = j + 1
+                                break
+                    if nums:
+                        val_yi = round(nums[0] * _unit_to_yi_scale(lines, i, mkt), 2)
+                        if is_sq_tbl and "non_ifrs_np_sq_yi" not in supp:
+                            supp["non_ifrs_np_sq_yi"] = val_yi
+                            _rec_src("non_ifrs_np_sq_yi", primary.name, src_line, joined2)
+                        elif not is_sq_tbl and "non_ifrs_np_ytd_yi" not in supp:
+                            supp["non_ifrs_np_ytd_yi"] = val_yi
+                            _rec_src("non_ifrs_np_ytd_yi", primary.name, src_line, joined2)
+
+                # Prose checks (join current + next 2 non-empty lines for double-spaced HK wrapped sentences)
+                prose_w = re.sub(r"\s+", "", _join_next_nonempty(lines, i, 2, sep=""))
+                if "capex_cash_sq_yi" not in supp:
+                    m_cap = re.search(r"資本開支付款(?:人民幣|港幣|美元)?([\d,.]+)\s*([億亿百萬百万萬万])", prose_w)
+                    if m_cap:
+                        pv = _prose_amount_yi(m_cap.group(1), m_cap.group(2))
+                        if pv is not None:
+                            supp["capex_cash_sq_yi"] = pv
+                            _rec_src("capex_cash_sq_yi", primary.name, i + 1, s)
+                if "fcf_sq_yi" not in supp:
+                    m_fcf = re.search(r"錄得(負)?自由現金流(?:人民幣|港幣|美元)?([\d,.]+)\s*([億亿])", prose_w)
+                    if m_fcf:
+                        pv = _prose_amount_yi(m_fcf.group(2), m_fcf.group(3))
+                        if pv is not None:
+                            supp["fcf_sq_yi"] = -abs(pv) if m_fcf.group(1) else pv
+                            _rec_src("fcf_sq_yi", primary.name, i + 1, s)
+                if "fcf_ex_prepay_sq_yi" not in supp:
+                    m_ex = re.search(r"(?:若剔除|扣除)[^。]{0,30}?(?:預付款|预付款)[^。]{0,30}?自由現金流[^。]{0,20}?([\d,]+(?:\.\d+)?)\s*([億亿])", prose_w)
+                    if m_ex:
+                        pv = _prose_amount_yi(m_ex.group(1), m_ex.group(2))
+                        if pv is not None:
+                            supp["fcf_ex_prepay_sq_yi"] = pv
+                            _rec_src("fcf_ex_prepay_sq_yi", primary.name, i + 1, s)
+                if "non_ifrs_ex_ai_op_yi" not in supp:
+                    m_ai = re.search(r"若剔除新AI產品[^。]{0,35}?非國際財務報告準則經營盈利[^。]{0,25}?([\d,]+(?:\.\d+)?)\s*([億亿])", prose_w)
+                    if m_ai:
+                        pv = _prose_amount_yi(m_ai.group(1), m_ai.group(2))
+                        if pv is not None:
+                            supp["non_ifrs_ex_ai_op_yi"] = pv
+                            _rec_src("non_ifrs_ex_ai_op_yi", primary.name, i + 1, s)
+                if "goodwill_addition_yi" not in supp:
+                    m_gw = re.search(r"確認商譽約?(?:人民幣|港幣|美元)?([\d,]+(?:\.\d+)?)\s*([億亿])", prose_w)
+                    if m_gw and not _is_toc_line(s):
+                        pv = _prose_amount_yi(m_gw.group(1), m_gw.group(2))
+                        if pv is not None:
+                            supp["goodwill_addition_yi"] = pv
+                            _rec_src("goodwill_addition_yi", primary.name, i + 1, s)
+
+            if td_cur is not None:
+                supp["term_deposits_current_yi"] = td_cur
+            if td_noncur is not None:
+                supp["term_deposits_noncurrent_yi"] = td_noncur
+            if td_cur is not None or td_noncur is not None:
+                supp["term_deposits_bs_total_yi"] = round((td_cur or 0.0) + (td_noncur or 0.0), 2)
+            total_td = supp.get("term_deposits_and_other_yi") or supp.get("term_deposits_bs_total_yi")
+            if total_td is not None:
+                supp["term_deposits_total_yi"] = total_td
+            if prepay_hits > 0:
+                supp["prepayments_yi"] = round(prepay_sum, 2)
+
+    # Latest issued shares across newest filings (interim preferred over older annual)
+    for fp in sorted(txt_files, key=_filing_year_desc_key):
+        try:
+            txt_lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for i, raw in enumerate(txt_lines):
+            m_sh = re.search(r"(?:已發行股份總數為|已發行股份總數[:：]|issued\s+shares\s+totaled)\s*([\d,]+)\s*(?:股|shares)?", raw, re.I)
+            if m_sh:
+                try:
+                    sh_val = float(m_sh.group(1).replace(",", ""))
+                except ValueError:
+                    sh_val = 0.0
+                if sh_val > 1e5:
+                    supp["latest_shares_yi"] = round(sh_val / 1e8, 4)
+                    _rec_src("latest_shares_yi", fp.name, i + 1, raw)
+                    break
+        if "latest_shares_yi" in supp:
+            break
+
+    # Goodwill note table & audit opinion excerpt from newest annual report
+    if newest_annual is not None:
+        try:
+            an_lines = newest_annual.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            an_lines = []
+        if an_lines:
+            # 1) Audit / auditor report opinion body (CN / HK Traditional / US)
+            aud_head_re = re.compile(
+                r"獨立核數師報告|独立审计报告|审计报告|Report\s+of\s+Independent\s+Registered\s+Public\s+Accounting\s+Firm",
+                re.I,
+            )
+            aud_conf_re = re.compile(
+                r"我們的意見|我們認為|真實而中肯|我们认为|标准无保留|In\s+our\s+opinion|Opinions\s+on",
+                re.I,
+            )
+            for idx, ln in enumerate(an_lines):
+                st = ln.strip()
+                if not aud_head_re.search(st) or _is_toc_line(st) or _AUDIT_NOISE_RE.search(st):
+                    continue
+                win_txt = "\n".join(an_lines[idx + 1 : min(len(an_lines), idx + 38)])
+                if aud_conf_re.search(win_txt):
+                    end_idx = min(len(an_lines), idx + 38)
+                    body_lines = [
+                        f"L{j + 1}: {_clip_line(an_lines[j], 300)}"
+                        for j in range(idx, end_idx)
+                        if an_lines[j].strip()
+                    ]
+                    supp["audit_opinion_excerpt"] = {
+                        "file": newest_annual.name,
+                        "line_start": idx + 1,
+                        "line_end": end_idx,
+                        "text": "\n".join(body_lines),
+                    }
+                    break
+
+            # 2) Goodwill net book value inside Intangible Assets Note table if not found on BS
+            if "goodwill_yi" not in supp:
+                for idx, ln in enumerate(an_lines):
+                    st = ln.strip()
+                    if "商譽" in st and any(tok in st for tok in ("合計", "技術", "無形資產", "媒體內容", "Total")):
+                        hdr_toks = st.split()
+                        gw_col = next((ci for ci, tk in enumerate(hdr_toks) if "商譽" in tk), 0)
+                        scale = _unit_to_yi_scale(an_lines, idx + 3, mkt)
+                        best_gw: Optional[tuple[int, float, str]] = None
+                        for j in range(idx + 1, min(len(an_lines), idx + 55)):
+                            sj = an_lines[j].strip()
+                            if j > idx + 6 and _MAJOR_NOTE_HDR_RE.match(sj):
+                                break
+                            if re.match(r"^(?:年末|期末)?賬面淨值\b", sj):
+                                nums = _extract_row_numbers(sj, allow_small_first=True)
+                                if nums and gw_col < len(nums):
+                                    best_gw = (j + 1, round(abs(nums[gw_col]) * scale, 2), sj)
+                        if best_gw is not None:
+                            supp["goodwill_yi"] = best_gw[1]
+                            _rec_src("goodwill_yi", newest_annual.name, best_gw[0], best_gw[2])
+                            break
+
+    return supp
+
+
 def _discover_materials(materials_dir: Optional[Path]) -> tuple[list[Path], list[Path]]:
     if not materials_dir or not materials_dir.is_dir():
         return [], []
@@ -959,8 +1702,11 @@ def _period_flow_series_with_horizons(
     return out
 
 
-def build_ground_truth_pool(bundle: dict[str, Any]) -> dict[str, list[float]]:
-    """Build multi-horizon (FY, YTD, SQ, TTM) candidate ground-truth pools for numeric grounding audit."""
+def build_ground_truth_pool(
+    bundle: dict[str, Any],
+    filing_supplemental: Optional[dict[str, Any]] = None,
+) -> dict[str, list[float]]:
+    """Build multi-horizon (FY, YTD, SQ, TTM) + verified L1 supplemental candidate pools for numeric grounding audit."""
     yi = 1e8
     rev_op = _period_flow_series_with_horizons(_series_map(bundle, "operating_revenue"))
     rev_tot = _period_flow_series_with_horizons(_series_map(bundle, "total_revenue"))
@@ -971,7 +1717,10 @@ def build_ground_truth_pool(bundle: dict[str, Any]) -> dict[str, list[float]]:
     np_total_h = _period_flow_series_with_horizons(_series_map(bundle, "net_profit"))
     ocf_h = _period_flow_series_with_horizons(_series_map(bundle, "operating_cash_flow"))
     capex_cash_h = _period_flow_series_with_horizons(_series_map(bundle, "capital_expenditure"), abs_val=True)
-    capex_acc_h = _period_flow_series_with_horizons(_series_map(bundle, "capex_accrual"), abs_val=True)
+    capex_acc_h = _period_flow_series_with_horizons(
+        _series_map(bundle, "capital_expenditure_accrual") or _series_map(bundle, "capex_accrual"),
+        abs_val=True,
+    )
 
     pool: dict[str, set[float]] = {
         "revenue": set(),
@@ -1021,6 +1770,23 @@ def build_ground_truth_pool(bundle: dict[str, Any]) -> dict[str, list[float]]:
         for v in cap_map.values():
             _add_amt("capex", abs(v))
 
+    supp = filing_supplemental or {}
+    for sk, dst_k in (
+        ("capex_accrual_sq_yi", "capex"),
+        ("capex_accrual_ytd_yi", "capex"),
+        ("capex_cash_sq_yi", "capex"),
+        ("fcf_sq_yi", "fcf"),
+        ("fcf_ex_prepay_sq_yi", "fcf"),
+        ("non_ifrs_op_sq_yi", "operating_profit"),
+        ("non_ifrs_op_ytd_yi", "operating_profit"),
+        ("non_ifrs_ex_ai_op_yi", "operating_profit"),
+        ("non_ifrs_np_sq_yi", "parent_net_profit"),
+        ("non_ifrs_np_ytd_yi", "parent_net_profit"),
+    ):
+        sv = supp.get(sk)
+        if isinstance(sv, (int, float)) and math.isfinite(float(sv)):
+            pool[dst_k].add(round(float(sv), 4))
+
     return {k: sorted(vals) for k, vals in pool.items() if vals}
 
 
@@ -1047,17 +1813,47 @@ def build_shared_dossier(
             manifest = None
 
     filings, transcripts = _discover_materials(materials_dir)
+    companions = _discover_companion_files(materials_dir)
     note_index = build_note_index(filings, market)
     announcements = extract_announcements(manifest, materials_dir)
-    evidence_l1 = extract_evidence_windows(filings, market, budget_chars=20000)
+    filing_supplemental = extract_filing_supplemental(filings, market, target_period=target_period)
+    evidence_l1 = extract_evidence_windows(filings, market, budget_chars=32000)
     next_ref = len(evidence_l1) + 1
     evidence_tr, tr_meta = extract_transcript_excerpts(
-        transcripts, target_period, budget_chars=7500, start_ref_num=next_ref
+        transcripts, target_period, budget_chars=11000, start_ref_num=next_ref
     )
-    evidence_registry = evidence_l1 + evidence_tr
+    next_ref = len(evidence_l1) + len(evidence_tr) + 1
+    evidence_comp, prior_tracking_items = extract_companion_materials(
+        companions, budget_chars=8000, start_ref_num=next_ref, materials_dir=materials_dir
+    )
+    evidence_registry = evidence_l1 + evidence_tr + evidence_comp
+
+    aud_ex = filing_supplemental.get("audit_opinion_excerpt")
+    if isinstance(aud_ex, dict) and aud_ex.get("text"):
+        covered = any(
+            ev.get("file") == aud_ex.get("file")
+            and int(ev.get("line_start") or 0) <= int(aud_ex.get("line_start") or 0)
+            and int(ev.get("line_end") or 0) >= int(aud_ex.get("line_start") or 0) + 10
+            for ev in evidence_registry
+        )
+        if not covered:
+            rn = len(evidence_registry) + 1
+            evidence_registry.append({
+                "id": f"E{rn}",
+                "ref_num": rn,
+                "level": "L1",
+                "file": aud_ex["file"],
+                "line_start": aud_ex["line_start"],
+                "line_end": aud_ex["line_end"],
+                "section": "Audit Opinion",
+                "category": "audit_governance",
+                "summary": f"{aud_ex['file']} audit_governance: Audit Opinion",
+                "excerpt": aud_ex["text"],
+            })
+
     anomalies = detect_anomaly_triggers(bundle, period=target_period, evidence=evidence_registry)
     peers = load_peer_summaries(peer_paths)
-    ground_truth_pool = build_ground_truth_pool(bundle)
+    ground_truth_pool = build_ground_truth_pool(bundle, filing_supplemental=filing_supplemental)
 
     return {
         "schema_version": "1.0",
@@ -1067,6 +1863,7 @@ def build_shared_dossier(
             "market": market,
             "currency": meta.get("currency") or "",
             "quote_currency": bundle_io.quote_currency(meta) or meta.get("currency") or "",
+            "fx_rate": bundle_io.extract_fx_rate(bundle),
             "period": target_period,
             "as_of": meta.get("as_of") or "",
             "fiscal_year_end": meta.get("fiscal_year_end"),
@@ -1075,6 +1872,8 @@ def build_shared_dossier(
         },
         "issues": list(bundle.get("issues") or []),
         "xbrl_supplemental": (manifest or {}).get("xbrl_supplemental") or {},
+        "filing_supplemental": filing_supplemental,
+        "prior_tracking_items": prior_tracking_items,
         "transcript_meta": tr_meta,
         "anomaly_triggers": anomalies,
         "announcements": announcements,
@@ -1214,6 +2013,12 @@ def render_dossier_markdown(
         "transcript_qa",
         "audit_governance",
         "segments",
+        "expense_nature",
+        "mda_profitability",
+        "balance_notes",
+        "companion_returns",
+        "companion_db",
+        "companion_disclosure",
         "commitments",
         "income_opex",
         "cashflow_capital",
@@ -1221,6 +2026,8 @@ def render_dossier_markdown(
         "capital_allocation",
         "strategy_candor",
         "rpo_backlog",
+        "transcript_prior",
+        "companion_quotes",
         "transcript_quant",
     )
     by_cat: dict[str, list[dict[str, Any]]] = {}
