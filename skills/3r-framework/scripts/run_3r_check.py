@@ -24,7 +24,18 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common import SUPPORTED_MARKETS  # noqa: E402
+from _common import (  # noqa: E402
+    SUPPORTED_MARKETS,
+    YI,
+    extract_fx_rate,
+    fy,
+    latest,
+    load_bundle,
+    normalize_market,
+    quote_currency,
+    series,
+    year_end_close,
+)
 
 VALIDATE_MARKET = SCRIPT_DIR / "validate_market.py"
 _MISSING_RE = re.compile(r"\[ERROR\] 缺 ([A-Za-z0-9_]+)")
@@ -101,15 +112,80 @@ def preflight(bundle_path: Path, max_names: int = 10) -> tuple[bool, str]:
     return False, proc.stdout
 
 
-def run_core_calculators(bundle_path: Path) -> int:
+def _resolve_bundle_calc_args(
+    bundle_path: Path,
+    fx_override: float | None = None,
+    shares_override: float | None = None,
+) -> tuple[list[str], float | None]:
+    """Derive exact `--fx`, `--shares`, and `--mv-base` args for `gold_content.py` when determinable."""
+    try:
+        doc = load_bundle(bundle_path)
+    except Exception:
+        return [], fx_override
+    meta = doc.get("meta") or {}
+    mkt = normalize_market(meta.get("market"))
+    ccy = (meta.get("currency") or "").strip().upper()
+    if not ccy:
+        from _common import get_market_spec
+        ccy = get_market_spec(mkt)["default_currency"]
+    qccy = (quote_currency(meta) or ccy).strip().upper()
+
+    eff_fx = fx_override if (fx_override is not None and fx_override > 0) else None
+    if eff_fx is None and qccy != ccy:
+        eff_fx = extract_fx_rate(doc)
+
+    eff_shares = shares_override if (shares_override is not None and shares_override > 0) else None
+    if eff_shares is None:
+        _, latest_sh = latest(doc, "total_shares")
+        if isinstance(latest_sh, (int, float)) and latest_sh > 0:
+            eff_shares = float(latest_sh)
+        else:
+            sh_ser = [(p, v) for p, v in series(doc, "total_shares") if isinstance(v, (int, float)) and v > 0]
+            if sh_ser:
+                eff_shares = float(sh_ser[-1][1])
+
+    gc_args: list[str] = []
+    if eff_shares is not None and eff_shares > 0:
+        gc_args.extend(["--shares", str(int(round(eff_shares))) if eff_shares > 100 else str(eff_shares)])
+    if qccy != ccy and eff_fx is not None and eff_fx > 0:
+        gc_args.extend(["--fx", f"{eff_fx:.6f}"])
+
+    if qccy == ccy or (eff_fx is not None and eff_fx > 0):
+        nps = fy(doc, "parent_net_profit")
+        ocfs = fy(doc, "operating_cash_flow")
+        sh_fys = fy(doc, "total_shares")
+        yrs = sorted(set(nps) & set(ocfs))
+        if yrs and yrs[0] in sh_fys and sh_fys[yrs[0]] > 0:
+            c0, _ = year_end_close(doc, yrs[0])
+            if isinstance(c0, (int, float)) and c0 > 0:
+                mv0_yi = float(c0) * float(sh_fys[yrs[0]]) * (eff_fx or 1.0) / YI
+                gc_args.extend(["--mv-base", f"{yrs[0]}:{mv0_yi:.2f}"])
+
+    return gc_args, eff_fx
+
+
+def run_core_calculators(
+    bundle_path: Path,
+    *,
+    fx: float | None = None,
+    shares: float | None = None,
+) -> int:
     """按序运行 6 个核心纯包计算器并原样分段输出。"""
     failed = []
     total = len(CORE_CALCULATORS)
+    gc_extra, _ = _resolve_bundle_calc_args(bundle_path, fx_override=fx, shares_override=shares)
+    parsed_mkt1: str | None = None
+
     for idx, (filename, label) in enumerate(CORE_CALCULATORS, 1):
         script = SCRIPT_DIR / filename
         print(f"\n{'=' * 18} [{idx}/{total}] {label} ({filename}) {'=' * 18}")
+        cmd = [sys.executable, str(script), str(bundle_path)]
+        if filename == "gold_content.py" and gc_extra:
+            cmd.extend(gc_extra)
+        elif filename == "roiic.py" and parsed_mkt1 is not None:
+            cmd.extend(["--mkt1", parsed_mkt1])
         proc = subprocess.run(
-            [sys.executable, str(script), str(bundle_path)],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -117,6 +193,10 @@ def run_core_calculators(bundle_path: Path) -> int:
         )
         if proc.stdout:
             print(proc.stdout.rstrip())
+            if filename == "gold_content.py":
+                m_mkt1 = re.search(r"留存\$1\(FCF主口径\):\s*(-?\d+(?:\.\d+)?)", proc.stdout)
+                if m_mkt1:
+                    parsed_mkt1 = m_mkt1.group(1)
         if proc.stderr:
             print(proc.stderr.rstrip(), file=sys.stderr)
         if proc.returncode != 0:
@@ -147,6 +227,8 @@ def main() -> int:
         action="store_true",
         help="跳过分市场需求单预检（默认开启；跳过后允许带缺口降级继续跑）",
     )
+    ap.add_argument("--fx", type=float, default=None, help="可选行情→报表汇率（默认自动从包读取）")
+    ap.add_argument("--shares", type=float, default=None, help="可选最新总股本（股，默认取包内最新非空期）")
     args = ap.parse_args()
     bundle_path = Path(args.bundle)
 
@@ -163,7 +245,7 @@ def main() -> int:
         if args.check_only:
             return 0
 
-    return run_core_calculators(bundle_path)
+    return run_core_calculators(bundle_path, fx=args.fx, shares=args.shares)
 
 
 if __name__ == "__main__":

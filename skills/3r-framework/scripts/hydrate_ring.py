@@ -45,6 +45,8 @@ def _run_declarative_valuation(
 
     raw_base = val_params.get("owner_earnings_base")
     if raw_base is None:
+        raw_base = summary.get("suggested_owner_earnings_base")
+    if raw_base is None:
         raw_base = (summary.get("latest_fy_metrics") or {}).get("parent_np_yi")
     try:
         base = float(raw_base)
@@ -455,6 +457,24 @@ def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, A
     rows = list(ten_yr.values()) if ten_yr else []
     if isinstance(summary.get("latest_fy_metrics"), dict):
         rows.append(summary["latest_fy_metrics"])
+    for key, dst_k in (
+        ("ttm_parent_np_yi", "parent_net_profit"),
+        ("suggested_owner_earnings_base", "parent_net_profit"),
+    ):
+        val = summary.get(key)
+        if isinstance(val, (int, float)):
+            ring_gt.setdefault(dst_k, []).append(float(val))
+    for p in (dossier or {}).get("peer_summaries") or []:
+        if not isinstance(p, dict):
+            continue
+        for src_k, dst_k in (
+            ("gross_margin", "gross_margin"),
+            ("operating_margin", "operating_margin"),
+            ("roe", "roe"),
+        ):
+            pv = p.get(src_k)
+            if isinstance(pv, (int, float)):
+                ring_gt.setdefault(dst_k, []).append(float(pv) * 100.0)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -481,12 +501,138 @@ def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, A
     return _HC.merge_ground_truth_pools(pool, ring_gt)
 
 
+def _render_peer_table(dossier: dict[str, Any]) -> str:
+    peers = dossier.get("peer_summaries") or []
+    if not peers:
+        return ""
+    lines = [
+        "**可比同行横向对标**：",
+        "",
+        "| 公司 | 期次 | 营收同比 | 毛利率 | 营业利润率 | 净资产收益率（ROE） | 净现比 | 资本开支（CapEx）/营收 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    def _fp(val: Any, is_pct: bool = True) -> str:
+        if not isinstance(val, (int, float)):
+            return "—"
+        return f"{float(val):.1%}" if is_pct else f"{float(val):.2f}"
+    for p in peers:
+        lines.append(
+            f"| {p.get('company')} | {p.get('period')} | {_fp(p.get('revenue_yoy'))} | {_fp(p.get('gross_margin'))} | "
+            f"{_fp(p.get('operating_margin'))} | {_fp(p.get('roe'))} | {_fp(p.get('ocf_to_np'), False)} | {_fp(p.get('capex_to_rev'))} |"
+        )
+    return "\n".join(lines)
+
+
+def _render_charts_if_requested(
+    charts_dir: Optional[Path],
+    summary: dict[str, Any],
+    bundle_path: Optional[Path] = None,
+) -> dict[str, Any]:
+    if charts_dir is None:
+        return {"status": "not_requested"}
+    years = list(reversed(summary.get("years") or []))
+    metrics = summary.get("ten_year_metrics") or {}
+    amt_unit = summary.get("amount_unit") or "亿"
+    company = str(summary.get("company") or summary.get("code") or "")
+    charts: list[dict[str, Any]] = []
+    if years:
+        xs = [str(y) for y in years]
+        roes = [((metrics.get(y) or {}).get("roe_pct")) for y in xs]
+        if any(v is not None for v in roes):
+            charts.append({
+                "file": "chart_roe.png",
+                "kind": "line",
+                "title": f"{company} 长期 ROE 趋势（>15% 及格）",
+                "x": xs,
+                "y_label": "ROE (%)",
+                "series": [{"name": "账面 ROE", "values": [v if v is not None else 0.0 for v in roes], "color": "blue", "marker": "o"}],
+                "ref_lines": [{"y": 15.0, "label": "15% 合格线", "color": "amber"}],
+            })
+        gms = [((metrics.get(y) or {}).get("gross_margin_pct")) for y in xs]
+        spreads = [((metrics.get(y) or {}).get("gross_sell_spread_pct")) for y in xs]
+        if any(v is not None for v in gms):
+            gm_series = [{"name": "毛利率", "values": [v if v is not None else 0.0 for v in gms], "color": "blue", "marker": "o"}]
+            if any(v is not None for v in spreads):
+                gm_series.append({"name": "毛销差", "values": [v if v is not None else 0.0 for v in spreads], "color": "amber", "marker": "s"})
+            charts.append({
+                "file": "chart_gm.png",
+                "kind": "line",
+                "title": f"{company} 毛利率与毛销差稳定性",
+                "x": xs,
+                "y_label": "百分比 (%)",
+                "series": gm_series,
+            })
+        nps = [((metrics.get(y) or {}).get("parent_np_yi")) for y in xs]
+        ocfs = [((metrics.get(y) or {}).get("ocf_yi")) for y in xs]
+        if any(v is not None for v in ocfs):
+            charts.append({
+                "file": "chart_cash.png",
+                "kind": "bar_grouped",
+                "title": f"{company} 净利润与经营现金流对照",
+                "x": xs,
+                "y_label": amt_unit,
+                "series": [
+                    {"name": "归母净利", "values": [v if v is not None else 0.0 for v in nps], "color": "gray"},
+                    {"name": "经营现金流", "values": [v if v is not None else 0.0 for v in ocfs], "color": "blue"},
+                ],
+            })
+        caps = [((metrics.get(y) or {}).get("capex_yi")) for y in xs]
+        if any(v is not None for v in caps):
+            charts.append({
+                "file": "chart_capex.png",
+                "kind": "bar",
+                "title": f"{company} 资本开支年度投入节奏",
+                "x": xs,
+                "y": [v if v is not None else 0.0 for v in caps],
+                "y_label": amt_unit,
+                "bar_colors": "blue",
+                "value_fmt": "{:.1f}",
+            })
+    if not charts:
+        return {"status": "no_series_data"}
+
+    charts_dir.mkdir(parents=True, exist_ok=True)
+    charts_json_path = charts_dir / "charts.json"
+    charts_json_path.write_text(
+        json.dumps({"output_dir": str(charts_dir), "charts": charts}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    tpl_dir = _SCRIPT_DIR.parent / "templates" / "charts"
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if bundle_path and bundle_path.is_file():
+        subprocess.run(
+            [sys.executable, "-B", str(tpl_dir / "build_pe_series.py"), str(bundle_path), "--merge", str(charts_json_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+    proc = subprocess.run(
+        [sys.executable, "-B", str(tpl_dir / "render_charts.py"), str(charts_json_path), "--out", str(charts_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        if "matplotlib" in err or "No module named" in err:
+            return {"status": "charts_skipped_no_matplotlib", "charts_json": str(charts_json_path)}
+        return {"status": "error", "error": err[:300], "charts_json": str(charts_json_path)}
+    pngs = sorted(p.name for p in charts_dir.glob("chart_*.png") if p.is_file())
+    return {"status": "ok", "charts_json": str(charts_json_path), "files": pngs}
+
+
 def hydrate_ring(
     *,
     dossier_path: Path,
     judgment_path: Path,
     out_path: Path,
     precalc_dir: Optional[Path] = None,
+    charts_dir: Optional[Path] = None,
+    bundle_path: Optional[Path] = None,
     mode: str = "local",
     run_lint: bool = False,
     append_done: bool = False,
@@ -567,6 +713,7 @@ def hydrate_ring(
         "",
         _render_ten_year_table(summary),
         "",
+        _render_peer_table(dossier),
         pp_blk,
         moat_blk,
         "",
@@ -628,6 +775,8 @@ def hydrate_ring(
     if not grounding["ok"]:
         failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
 
+    charts_res = _render_charts_if_requested(charts_dir, summary, bundle_path=bundle_path)
+
     return {
         "ok": len(failed_codes) == 0,
         "status": "hydrated",
@@ -640,6 +789,7 @@ def hydrate_ring(
             "opt_ps": dcf_ctx["opt_ps"],
             "implied_g_10y": dcf_ctx["implied_g_10y"],
         },
+        "charts": charts_res,
         "unresolved_placeholders": unresolved,
         "w1_auto_annotated": w1_added,
         "purification_notes": purify_notes,
@@ -657,6 +807,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--judgment", required=True, help="Path to judgment (.md or .json)")
     ap.add_argument("--out", required=True, help="Output report path")
     ap.add_argument("--precalc-dir", default=None, help="Override precalc dir")
+    ap.add_argument("--charts-dir", default=None, help="Optional output dir for rendered PNG charts")
+    ap.add_argument("--bundle", default=None, help="Optional bundle.json path for PE percentile chart")
     ap.add_argument("--mode", choices=("local", "cloud"), default="local", help="Lint mode")
     ap.add_argument("--run-lint", action="store_true", help="Run lint_report.py after hydration")
     ap.add_argument("--append-done", action="store_true", help="Append DONE line")
@@ -668,6 +820,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         judgment_path=Path(args.judgment).expanduser().resolve(),
         out_path=Path(args.out).expanduser().resolve(),
         precalc_dir=Path(args.precalc_dir).expanduser().resolve() if args.precalc_dir else None,
+        charts_dir=Path(args.charts_dir).expanduser().resolve() if args.charts_dir else None,
+        bundle_path=Path(args.bundle).expanduser().resolve() if args.bundle else None,
         mode=args.mode,
         run_lint=args.run_lint,
         append_done=args.append_done,

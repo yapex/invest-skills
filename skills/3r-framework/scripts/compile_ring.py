@@ -23,8 +23,18 @@ import pricing_power  # noqa: E402
 SKILL_DIR = _SCRIPT_DIR.parent
 
 
-def _run_3r_calculators(bundle_path: Path, precalc_dir: Path) -> tuple[bool, str]:
+def _run_3r_calculators(
+    bundle_path: Path,
+    precalc_dir: Path,
+    *,
+    fx_rate: Optional[float] = None,
+    shares_raw: Optional[float] = None,
+) -> tuple[bool, str]:
     cmd = [sys.executable, "-B", str(_SCRIPT_DIR / "run_3r_check.py"), str(bundle_path), "--skip-validate"]
+    if fx_rate is not None and fx_rate > 0:
+        cmd.extend(["--fx", f"{fx_rate:.6f}"])
+    if shares_raw is not None and shares_raw > 0:
+        cmd.extend(["--shares", str(int(round(shares_raw)))])
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -36,6 +46,121 @@ def _run_3r_calculators(bundle_path: Path, precalc_dir: Path) -> tuple[bool, str
     txt = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     (precalc_dir / "3r_check.txt").write_text(txt, encoding="utf-8")
     return proc.returncode == 0, txt
+
+
+def _period_ord_key(period_str: Optional[str]) -> tuple[int, int]:
+    if not period_str:
+        return (0, 0)
+    canon = _common.canonical_period(period_str) or ""
+    parts = _common.period_parts(canon)
+    if parts:
+        yr, suf, _ = parts
+        ord_v = {"FY": 5, "Q4": 4, "H2": 4, "Q3": 3, "Q2": 2, "H1": 2, "Q1": 1}.get(suf, 0)
+        return (yr, ord_v)
+    m = re.search(r"(20\d{2})", str(period_str))
+    yr = int(m.group(1)) if m else 0
+    low = str(period_str).lower()
+    if "_an" in low or "_ar" in low or "年" in low:
+        return (yr, 5)
+    if "_q3" in low or "q3" in low:
+        return (yr, 3)
+    if "_h1" in low or "_hb" in low or "_ir" in low or "q2" in low or "中" in low:
+        return (yr, 2)
+    if "_q1" in low or "q1" in low:
+        return (yr, 1)
+    return (yr, 0)
+
+
+def _resolve_shares_yi(
+    bundle: dict[str, Any],
+    dossier: dict[str, Any],
+    eff_period: str,
+) -> Optional[float]:
+    sh_series = [(p, float(v)) for p, v in _common.series(bundle, "total_shares") if isinstance(v, (int, float)) and v > 0]
+    sh_series.sort(key=lambda item: _period_ord_key(item[0]))
+    bundle_p, bundle_val = sh_series[-1] if sh_series else (None, None)
+    bundle_yi = round(bundle_val / _common.YI, 4) if bundle_val is not None else None
+
+    supp = dossier.get("filing_supplemental") or {}
+    supp_yi = supp.get("latest_shares_yi")
+    if isinstance(supp_yi, (int, float)) and supp_yi > 0:
+        src_file = ((supp.get("sources") or {}).get("latest_shares_yi") or {}).get("file") or ""
+        if bundle_yi is None or _period_ord_key(src_file) >= _period_ord_key(bundle_p) or (
+            bundle_p and _period_ord_key(eff_period) > _period_ord_key(bundle_p)
+        ):
+            return round(float(supp_yi), 4)
+    return bundle_yi
+
+
+def _compute_ttm_parent_np_yi(bundle: dict[str, Any], eff_period: str) -> Optional[float]:
+    np_map = {p: float(v) for p, v in _common.series(bundle, "parent_net_profit") if isinstance(v, (int, float))}
+    canon = _common.canonical_period(eff_period) or eff_period
+    parts = _common.period_parts(canon)
+    if not parts:
+        return None
+    yr, suf, _ = parts
+    if suf == "FY" and canon in np_map:
+        return round(np_map[canon] / _common.YI, 2)
+    prev_p = _common.canonical_period(_common.prev_year(canon) or "")
+    prev_fy = _common.canonical_period(f"FY{yr - 1}") or f"FY{yr - 1}"
+    if suf in ("Q1", "Q2", "H1", "Q3") and canon in np_map and prev_p and prev_p in np_map and prev_fy in np_map:
+        ttm_raw = np_map[prev_fy] + np_map[canon] - np_map[prev_p]
+        return round(ttm_raw / _common.YI, 2)
+    return None
+
+
+def _derive_default_payout(
+    bundle: dict[str, Any],
+    cap_ledger: dict[str, Any],
+) -> Optional[float]:
+    years = list(cap_ledger.get("years") or [])[:3]
+    py = cap_ledger.get("per_year") or {}
+    np_fy = _common.fy(bundle, "parent_net_profit")
+    ret_sum = 0.0
+    np_sum = 0.0
+    any_ret_field = False
+    for y in years:
+        row = py.get(str(y)) or {}
+        div_v = row.get("dividends_yi")
+        bb_v = row.get("buyback_yi")
+        np_raw = np_fy.get(y)
+        if (div_v is None and bb_v is None) or np_raw is None or np_raw <= 0:
+            continue
+        any_ret_field = True
+        ret_sum += float(div_v or 0.0) + float(bb_v or 0.0)
+        np_sum += float(np_raw) / _common.YI
+    if not any_ret_field or np_sum <= 0:
+        return None
+    if ret_sum <= 0:
+        return 0.0
+    return round(min(0.95, max(0.05, ret_sum / np_sum)), 2)
+
+
+def _run_buyback_percentile_optional(bundle_path: Path, dossier: dict[str, Any], precalc_dir: Path) -> str:
+    cand_dirs: list[Path] = []
+    meta_mat = (dossier.get("meta") or {}).get("materials_dir")
+    if meta_mat:
+        cand_dirs.append(Path(str(meta_mat)))
+    cand_dirs.extend([bundle_path.parent.parent / "materials", bundle_path.parent])
+    bb_files: list[Path] = []
+    for d in cand_dirs:
+        if d.is_dir():
+            bb_files.extend(sorted(d.rglob("*buyback*.json")))
+    if not bb_files:
+        return ""
+    proc = subprocess.run(
+        [sys.executable, "-B", str(_SCRIPT_DIR / "buyback_percentile.py"), str(bundle_path), "--buyback-file", str(bb_files[0])],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        txt = proc.stdout.strip()
+        (precalc_dir / "buyback_percentile.txt").write_text(txt, encoding="utf-8")
+        return txt
+    return ""
 
 
 def _build_ten_year_rows(bundle: dict[str, Any]) -> tuple[list[int], dict[str, dict[str, Optional[float]]]]:
@@ -149,16 +274,23 @@ def _build_outsiders_capital_ledger(bundle: dict[str, Any], dossier: dict[str, A
 
 def _select_qualitative_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 6500,
+    budget_chars: int = 10000,
 ) -> list[dict[str, Any]]:
     priority_order = {
-        "strategy_candor": 0,
-        "ma_divestiture": 1,
-        "capital_allocation": 2,
-        "transcript_remarks": 3,
-        "transcript_qa": 4,
-        "transcript_quant": 5,
-        "audit_governance": 6,
+        "companion_returns": 0,
+        "companion_db": 1,
+        "strategy_candor": 2,
+        "ma_divestiture": 3,
+        "capital_allocation": 4,
+        "transcript_remarks": 5,
+        "transcript_qa": 6,
+        "transcript_prior": 7,
+        "balance_notes": 8,
+        "expense_nature": 9,
+        "mda_profitability": 9,
+        "transcript_quant": 10,
+        "segments": 11,
+        "audit_governance": 12,
     }
     sorted_ev = sorted(
         list(evidence_registry),
@@ -201,12 +333,14 @@ def _build_brief_3r(
         "- 全部十年计算、定价权分析与一手证据已编译内嵌，**严禁调用 Bash/Python/grep 或读取其他技能文件**。",
         "- **默认 0 轮**：按下方 `<!-- BLOCK: ... -->` 锚点直接输出判断增量 Markdown（长文用原生 Markdown，仅 `meta` / `valuation_params` 用微型 JSON 块）。",
         "- **按需 1 轮补证**：若现有摘录缺少关键附注，仅输出 `<!-- BLOCK: need_evidence -->` JSON 数组（含 `file`、`query_or_section`、`reason`），由主机 0.2s 批量补齐后重跑一次。",
-        "- **声明式估值**：你只需在 `valuation_params` 填正常化股东盈余基数（亿元）、`g1` 三档、`g2`、`risk_tier`、`certainty`；正文中用占位符 `{{dcf.buy_zone}}`、`{{dcf.pess_ps}}`、`{{dcf.neutral_ps}}`、`{{dcf.opt_ps}}`、`{{dcf.implied_g_10y}}`、`{{dcf.sell_extreme}}`，水合阶段自动实跑 `dcf_scenario.py` 回填精确结果。",
-        "- **门禁红线**：正文禁出现 `BUY`/`SELL`（卖出三线说明除外）、`结论先行`/`先说结论`、裸文件名（`.txt`/`.pdf`）、`L行号`、`[call ...]`、`¥`；引用证据只用 `[1]`、`[2]` 轻量编号；英文缩写首现必附中文全称。",
+        "- **声明式估值**：你只需在 `valuation_params` 填正常化股东盈余基数（亿元）、`g1` 三档、`g2`、`risk_tier`、`certainty`、`payout`；正文中用占位符 `{{dcf.buy_zone}}`、`{{dcf.pess_ps}}`、`{{dcf.neutral_ps}}`、`{{dcf.opt_ps}}`、`{{dcf.implied_g_10y}}`、`{{dcf.sell_extreme}}`，水合阶段自动实跑 `dcf_scenario.py` 回填精确结果。",
+        "- **门禁红线**：正文禁出现 `BUY`/`SELL`（卖出三线说明除外）、`结论先行`/`先说结论`、裸文件名（`.txt`/`.pdf`）、`L行号`、`[call ...]`、`¥`；引用证据只用 `[1]`、`[2]` 轻量编号；英文缩写（含 `TTM`、`PE`、`OCF`、`FCF`、`CapEx`、`ROIC`、`ROIIC`、`SBC`、`MOIC`）首次出现必附中文全称。",
         "",
         f"## 市场口径（{mkt.upper()}）",
-        f"- 报表币种：`{ccy}`（金额单位 `{summary['amount_unit']}`）｜行情币种：`{qccy}`｜现价：`{summary.get('latest_close')}`｜总股本：`{summary.get('shares_yi')}` 亿股",
+        f"- 报表币种：`{ccy}`（金额单位 `{summary['amount_unit']}`）｜行情币种：`{qccy}`｜现价：`{summary.get('latest_close')}`｜总股本：`{summary.get('shares_yi')}` 亿股｜TTM 归母净利：`{summary.get('ttm_parent_np_yi') or '—'}` {summary['amount_unit']}",
     ]
+    if summary.get("default_payout") is not None:
+        lines.append(f"- 近 3 年平均股东回报率（分红+回购 / 归母净利）：**{summary['default_payout']:.2f}**（已填入下方估值模板，可根据前瞻配资微调）。")
     if mkt == "us":
         lines.append("- 美股规则：合并 `sga_expense`（不拆 sell/admin），非日历财年须注明截止日，SBC 需扣减或单列。")
     elif mkt == "hk":
@@ -214,10 +348,10 @@ def _build_brief_3r(
     else:
         lines.append("- A 股规则：比率分母优先 `operating_revenue`，防财务子公司利息扰动。")
     if ccy != qccy:
+        fx_disp = f"{summary['fx_rate']:.6f}" if summary.get("fx_rate") else "未提取到（须先查材料或填 null 报错，严禁拍脑袋假设固定汇率）"
         lines.append(
-            f"- **双币种换算提醒**：当前报表基数为 `{ccy}` 而行情为 `{qccy}`，"
-            f"必须在 `valuation_params` 中显式填写 `\"fx\"`（`1 {qccy} = ? {ccy}`，等价于 `dcf_scenario.py --fx`），"
-            f"水合器会将现价统一折算为 `{ccy}` 计算 IRR 与卖点，并按报表原币种输出区间。"
+            f"- **双币种换算（1 {qccy} = {fx_disp} {ccy}）**：当前报表基数为 `{ccy}` 而行情为 `{qccy}`，"
+            f"`valuation_params.fx` 必须填真实汇率，水合器会将现价统一折算为 `{ccy}` 计算 IRR 与卖点，并按报表与行情双币种输出买入区间。"
         )
     if focus:
         lines.append(f"- 研究重点：{focus}")
@@ -259,7 +393,45 @@ def _build_brief_3r(
     if cap_md:
         lines.extend(["", cap_md])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=6500)
+    peers = dossier.get("peer_summaries") or []
+    if peers:
+        lines.extend([
+            "",
+            "## 离线可比同行核心指标（用于 B2 鱼塘与竞品对标）",
+            "| 公司 | 期次 | 营收同比 | 毛利率 | 营业利润率 | ROE | 净现比 | CapEx/营收 |",
+            "|---|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for p in peers:
+            def _fp(val: Any, is_pct: bool = True) -> str:
+                if val is None:
+                    return "—"
+                return f"{val:.1%}" if is_pct else f"{val:.2f}"
+            lines.append(
+                f"| {p.get('company')} | {p.get('period')} | {_fp(p.get('revenue_yoy'))} | {_fp(p.get('gross_margin'))} | "
+                f"{_fp(p.get('operating_margin'))} | {_fp(p.get('roe'))} | {_fp(p.get('ocf_to_np'), False)} | {_fp(p.get('capex_to_rev'))} |"
+            )
+
+    supp = dossier.get("filing_supplemental") or {}
+    supp_lines: list[str] = []
+    if supp.get("latest_shares_yi") is not None:
+        supp_lines.append(f"最新股本 {supp['latest_shares_yi']} 亿股")
+    if supp.get("non_ifrs_np_ytd_yi") is not None:
+        supp_lines.append(f"本期累计非国际财务报告准则归母净利 {supp['non_ifrs_np_ytd_yi']} {amt_u}")
+    if supp.get("non_ifrs_ex_ai_op_yi") is not None:
+        supp_lines.append(f"剔除新AI产品经营盈利 {supp['non_ifrs_ex_ai_op_yi']} {amt_u}")
+    if supp.get("goodwill_yi") is not None:
+        supp_lines.append(f"账面商誉 {supp['goodwill_yi']} {amt_u}")
+    if supp.get("goodwill_addition_yi") is not None:
+        supp_lines.append(f"本期新增商誉约 {supp['goodwill_addition_yi']} {amt_u}")
+    if supp.get("capex_accrual_ytd_yi") is not None:
+        supp_lines.append(f"累计权责资本开支 {supp['capex_accrual_ytd_yi']} {amt_u}")
+    if supp_lines:
+        lines.extend(["", "## 当期 L1 附注与经营补充（供 P1/V1 核对最新进展）", "- " + "｜".join(supp_lines)])
+
+    if summary.get("buyback_percentile_txt"):
+        lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
+
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=10000)
     lines.extend([
         "",
         "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",
@@ -282,6 +454,20 @@ def _build_brief_3r(
         for tr in dossier["anomaly_triggers"]:
             lines.append(f"- `{tr['code']}` {tr['title']}：{tr['detail']}")
 
+    val_tpl: dict[str, Any] = {
+        "owner_earnings_base": summary.get("suggested_owner_earnings_base"),
+        "g1": [0.05, 0.08, 0.11],
+        "g2": 0.03,
+        "risk_tier": "core",
+        "rf": 0.02,
+        "certainty": "normal",
+        "payout": summary.get("default_payout"),
+    }
+    if ccy != qccy:
+        val_tpl["fx"] = summary.get("fx_rate")
+    val_tpl["base_reason"] = "填正常化扣非/Non-IFRS/自由现金流基数与依据"
+    val_tpl_json = json.dumps(val_tpl, ensure_ascii=False)
+
     lines.extend([
         "",
         "## 输出格式模板（严格保留 `<!-- BLOCK: ... -->` 标签）",
@@ -292,12 +478,7 @@ def _build_brief_3r(
         '```',
         "<!-- BLOCK: valuation_params -->",
         "```json",
-        (
-            '{"owner_earnings_base": 18.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, '
-            '"risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45'
-            + (f', "fx": {summary.get("fx_rate") or 0.92}' if ccy != qccy else "")
-            + ', "base_reason": "常态化基数依据"}'
-        ),
+        val_tpl_json,
         "```",
         "<!-- BLOCK: summary_table_rows -->",
         "| 1. 存在性（B1） | ... | ✅ | ... | H1（2026–2027 年） |",
@@ -314,7 +495,7 @@ def _build_brief_3r(
         "- **B4–B5 含金量与复利引擎**：...（含 FCF 转化与 ROIIC 形态/档位）",
         "- **B6 侵蚀因子**：...",
         "<!-- BLOCK: people -->",
-        "- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：**严禁以最新单季/单期季报替代十年总账**（最新季报仅可在段落末用一句附注观察趋势是否延续）。必须按十年合计序列逐一回答：① 有机再投资（十年累计 OCF、CapEx、FCF、CapEx/OCF 占比与 ROIIC 档位）；② 并购与剥离（十年非 CapEx 投资流/直接并购支出、商誉跃升与重大并购年份前后含商誉 ROIC 验证 [1]，若更早并购标的超出本地年报窗口，必须引用 L1 金额与 ROIC 序列并显式声明「本地年报窗口边界」而**严禁编造**）；③ 分红+回购合计占 FCF 比例与资金来源闭环（是否靠净举债/发债撑起回购，照录或复核上方 `资金判定`）；④ 十年总股本净缩减幅度（注清起止年份并用加权股本交叉核验）、累计 SBC 及占 OCF/回购比、扣 SBC 后净回购与市盈率（PE）分位加权择时表现；⑤ 有息负债与外部融资纪律，并给出留存 1 元创造市值与股东总账 MOIC。",
+        "- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：**严禁以最新单季/单期季报替代十年总账**（若当期中报/三季报另有回购或分红进展，仅可在段落末用一句附注交代）。必须按十年合计序列逐一回答：① 有机再投资（十年累计 OCF、CapEx、FCF、CapEx/OCF 占比与 ROIIC 档位）；② 并购与剥离（十年非 CapEx 投资流/直接并购支出、商誉跃升与重大并购年份前后含商誉 ROIC 验证 [1]，若更早并购标的超出本地年报窗口，必须引用 L1 金额与 ROIC 序列并显式声明「本地年报窗口边界」而**严禁编造**）；③ 分红+回购合计占 FCF 比例与资金来源闭环（是否靠净举债/发债撑起回购，照录或复核上方 `资金判定`）；④ 十年总股本净缩减幅度（注清起止年份并用加权股本交叉核验）、累计 SBC 及占 OCF/回购比、扣 SBC 后净回购与市盈率（PE）分位加权择时表现；⑤ 有息负债与外部融资纪律，并给出留存 1 元创造市值与股东总账 MOIC。",
         "- **P2 诚信、战略漂移与坦诚认错（三红线 + 跨年核销）**：① **3–5 年战略承诺兑现与漂移核销**（列出历史明确带年份的战略目标 → 实际结局[兑现/合理撤回/静默消失] → 理由可信度 → 核心指标是否停披，把「商业判断」与「披露纪律」分开打分并标 🟢/🟡/🔴 [2]）；② **坦诚认错与面对逆风**：核查年报/电话会管理层对失误、重组、减值或增速放缓的直面程度，若仅凭当前本地 10-K/电话会未见更早股东信或完整 CD&A，须显式声明「本地材料窗口边界」而**严禁编造**；③ 小股东保护与股权激励（SBC）考核锚点；④ 收口两问：若私有化全部自营会这样配资吗？能安心持有睡 5 年吗？",
         "<!-- BLOCK: price_narrative -->",
         "理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/极端高估 **{{dcf.sell_extreme}}**。",
@@ -348,25 +529,27 @@ def compile_ring(
     qccy = _common.quote_currency(meta) or ccy
     eff_period = _common.canonical_period(period or meta.get("data_through") or "") or str(meta.get("data_through") or "")
 
-    ok_calc, calc_txt = _run_3r_calculators(bundle_path, precalc_dir)
+    fx_raw = _common.extract_fx_rate(bundle)
+    fx_rate: Optional[float] = round(float(fx_raw), 6) if (isinstance(fx_raw, (int, float)) and fx_raw > 0) else None
+
+    shares_yi = _resolve_shares_yi(bundle, dossier, eff_period)
+    shares_raw = shares_yi * _common.YI if shares_yi is not None else None
+    ok_calc, calc_txt = _run_3r_calculators(bundle_path, precalc_dir, fx_rate=fx_rate, shares_raw=shares_raw)
     pp_res = pricing_power.analyze_bundle(bundle)
     years, ten_year_metrics = _build_ten_year_rows(bundle)
+    outsiders_cap = _build_outsiders_capital_ledger(bundle, dossier)
+    default_payout = _derive_default_payout(bundle, outsiders_cap)
+    ttm_np_yi = _compute_ttm_parent_np_yi(bundle, eff_period)
+    bb_pct_txt = _run_buyback_percentile_optional(bundle_path, dossier, precalc_dir)
 
     _, latest_close = _common.latest(bundle, "close")
     if latest_close is None:
         ms_close = _common.market_series(bundle, "close")
         latest_close = ms_close[-1][1] if ms_close else None
-    _, latest_shares = _common.latest(bundle, "total_shares")
-    if latest_shares is None:
-        sh_ser = [v for _, v in _common.series(bundle, "total_shares") if v is not None]
-        latest_shares = sh_ser[-1] if sh_ser else None
 
     latest_fy = str(years[0]) if years else None
     latest_fy_metrics = ten_year_metrics.get(latest_fy, {}) if latest_fy else {}
-    fx_raw = meta.get("fx_rate") if meta.get("fx_rate") is not None else meta.get("fx_direct")
-    fx_rate: Optional[float] = None
-    if isinstance(fx_raw, (int, float)) and float(fx_raw) > 0:
-        fx_rate = round(float(fx_raw), 6)
+    suggested_base = ttm_np_yi if ttm_np_yi is not None else latest_fy_metrics.get("parent_np_yi")
 
     summary = {
         "ok": ok_calc,
@@ -383,11 +566,15 @@ def compile_ring(
         "ten_year_metrics": ten_year_metrics,
         "latest_fy": latest_fy,
         "latest_fy_metrics": latest_fy_metrics,
+        "ttm_parent_np_yi": ttm_np_yi,
+        "suggested_owner_earnings_base": suggested_base,
+        "default_payout": default_payout,
         "latest_close": round(float(latest_close), 4) if isinstance(latest_close, (int, float)) else None,
-        "shares_yi": round(float(latest_shares) / _common.YI, 4) if isinstance(latest_shares, (int, float)) else None,
+        "shares_yi": shares_yi,
         "pricing_power_summary": {k: v for k, v in pp_res.items() if k != "rows"},
-        "outsiders_capital_allocation": _build_outsiders_capital_ledger(bundle, dossier),
+        "outsiders_capital_allocation": outsiders_cap,
         "triggered_adapters": _detect_adapters(bundle, pp_res),
+        "buyback_percentile_txt": bb_pct_txt,
         "check_excerpt": calc_txt,
     }
     summary_path = precalc_dir / "3r_summary.json"

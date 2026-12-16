@@ -771,3 +771,221 @@ def test_3r_capital_allocation_full_ledger_debt_funding_sbc_and_ma_roic(tmp_path
     assert "含商誉全投入资本回报率（ROIC）" in rep_txt
     assert "期末投入资本" in rep_txt
     assert "资本配置汇总" in rep_txt
+
+
+def test_3r_compile_real_fx_payout_fresher_shares_peers_and_no_hardcoded_defaults(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bundle["meta"]["market"] = "hk"
+    bundle["meta"]["currency"] = "CNY"
+    bundle["meta"]["quote_currency"] = "HKD"
+    bundle["meta"].pop("fx_rate", None)
+    bundle["meta"].pop("fx_direct", None)
+    bundle["meta"]["data_through"] = "FY2026Q3"
+    bundle["market_series"]["pe_ttm"]["note"] = "行情币种 HKD 折算报表币种 CNY：汇率 HKD/CNY=0.8565（日期 2026-12-11）"
+
+    # Trim total_shares to end at FY2025 (91.20 亿股 in shares_mn) while H1 filing has fresher 90.9223 亿股
+    ts_vals = bundle["fields"]["total_shares"]["values"]
+    for pk in list(ts_vals):
+        if "2026" in pk:
+            ts_vals.pop(pk)
+    ts_vals["FY2025"] = {"value": 9120.0, "period_end": "2025-12-31"}
+
+    # Set distinct 3Y dividends + buybacks vs net profit => 0.60 payout (values in CNY_mn)
+    for yr in (2023, 2024, 2025):
+        pk = f"FY{yr}"
+        bundle["fields"]["parent_net_profit"]["values"][pk] = {"value": 10000.0, "period_end": f"{yr}-12-31"}
+        bundle["fields"]["dividends_paid"]["values"][pk] = {"value": -2000.0, "period_end": f"{yr}-12-31"}
+        bundle["fields"].setdefault("buyback_paid", {"unit": "CNY_mn", "cumulative": True, "values": {}})["values"][pk] = {
+            "value": -4000.0,
+            "period_end": f"{yr}-12-31",
+        }
+    bundle["fields"]["parent_net_profit"]["values"]["FY2025Q3"] = {"value": 8000.0, "period_end": "2025-09-30"}
+    bundle["fields"]["parent_net_profit"]["values"]["FY2026Q3"] = {"value": 9500.0, "period_end": "2026-09-30"}
+
+    bpath = tmp_path / "hk_pe_note.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+
+    # Peer bundle so peer_summaries gets populated
+    peer_b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    peer_b["meta"]["company"] = "网易"
+    peer_b["meta"]["code"] = "09999.HK"
+    peer_p = tmp_path / "peer_ntes.json"
+    peer_p.write_text(json.dumps(peer_b, ensure_ascii=False), encoding="utf-8")
+
+    mat_dir = tmp_path / "materials"
+    mat_dir.mkdir()
+    (mat_dir / "00700_comp_2026_h1_zh.txt").write_text(
+        "已發行股份總數為 9,092,234,841股。\n",
+        encoding="utf-8",
+    )
+
+    dossier = dossier_core.build_shared_dossier(
+        bpath,
+        materials_dir=mat_dir,
+        period="FY2026Q3",
+        peer_paths=[peer_p],
+    )
+    out_dir = tmp_path / "compiled"
+    out_dir.mkdir()
+    dpath = out_dir / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "compile_ring.py"),
+            "--bundle",
+            str(bpath),
+            "--dossier",
+            str(dpath),
+            "--out-dir",
+            str(out_dir),
+            "--period",
+            "FY2026Q3",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    summary = json.loads((out_dir / "precalc" / "3r_summary.json").read_text(encoding="utf-8"))
+    brief = (out_dir / "brief_3r.md").read_text(encoding="utf-8")
+    check_txt = (out_dir / "precalc" / "3r_check.txt").read_text(encoding="utf-8")
+
+    assert summary["fx_rate"] == pytest.approx(0.8565, abs=1e-4)
+    assert summary["shares_yi"] == pytest.approx(90.9223, abs=1e-3)
+    assert summary["default_payout"] == pytest.approx(0.60, abs=0.02)
+    assert summary["ttm_parent_np_yi"] == pytest.approx(115.0, abs=0.1)
+    assert '"fx": 0.92' not in brief
+    assert '"payout": 0.45' not in brief
+    assert '"owner_earnings_base": 18.0' not in brief
+    assert "0.8565" in brief
+    assert "网易" in brief
+    assert "拒绝" not in check_txt and "末/代)市值:" in check_txt
+
+    # Dual-currency bundle with NO FX anywhere must yield None & never inject 0.92
+    no_fx_bundle = json.loads(bpath.read_text(encoding="utf-8"))
+    no_fx_bundle["market_series"]["pe_ttm"].pop("note", None)
+    no_fx_path = tmp_path / "hk_nofx.json"
+    no_fx_path.write_text(json.dumps(no_fx_bundle, ensure_ascii=False), encoding="utf-8")
+    out_nofx = tmp_path / "compiled_nofx"
+    out_nofx.mkdir()
+    d_nofx = dossier_core.build_shared_dossier(no_fx_path, materials_dir=mat_dir, period="FY2026Q3")
+    dp_nofx = out_nofx / "dossier.json"
+    dp_nofx.write_text(json.dumps(d_nofx, ensure_ascii=False), encoding="utf-8")
+    subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "compile_ring.py"), "--bundle", str(no_fx_path), "--dossier", str(dp_nofx), "--out-dir", str(out_nofx), "--period", "FY2026Q3"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sum_nofx = json.loads((out_nofx / "precalc" / "3r_summary.json").read_text(encoding="utf-8"))
+    brief_nofx = (out_nofx / "brief_3r.md").read_text(encoding="utf-8")
+    assert sum_nofx["fx_rate"] is None
+    assert '"fx": 0.92' not in brief_nofx
+
+
+def test_3r_hydrate_renders_peer_table_fallback_base_and_charts(tmp_path: Path) -> None:
+    precalc_dir = tmp_path / "precalc"
+    precalc_dir.mkdir()
+    dossier = {
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "quote_currency": "HKD", "period": "FY2026Q3", "as_of": "2026-12-11"},
+        "peer_summaries": [
+            {"company": "网易", "period": "FY2025", "revenue_yoy": 0.08, "gross_margin": 0.62, "operating_margin": 0.30, "roe": 0.24, "ocf_to_np": 1.15, "capex_to_rev": 0.03},
+        ],
+        "evidence_registry": [{"ref_num": 1, "level": "L1", "file": "00700_2025_an.txt", "line_start": 10, "line_end": 20, "section": "分段", "category": "segments", "summary": "分部", "excerpt": "增值服务稳健"}],
+        "ground_truth_pool": {"revenue": [7000.0, 2000.0], "parent_net_profit": [2248.42, 2300.0], "ocf": [3030.5], "capex": [1128.8], "fcf": [1901.7], "gross_margin": [55.0]},
+        "transcript_meta": {"status": "missing"},
+    }
+    dpath = tmp_path / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+
+    summary = {
+        "company": "腾讯控股",
+        "code": "00700.HK",
+        "market": "hk",
+        "currency": "CNY",
+        "quote_currency": "HKD",
+        "fx_rate": 0.8565,
+        "amount_unit": "亿 CNY",
+        "period": "FY2026Q3",
+        "as_of": "2026-12-11",
+        "years": [2025, 2024, 2023, 2022, 2021],
+        "ten_year_metrics": {
+            "2025": {"revenue_yi": 7000.0, "parent_np_yi": 2248.42, "ocf_yi": 3030.5, "capex_yi": 1128.8, "gross_margin_pct": 55.0, "gross_sell_spread_pct": 48.0, "roe_pct": 22.0, "ocf_to_np": 1.35},
+            "2024": {"revenue_yi": 6600.0, "parent_np_yi": 1940.73, "ocf_yi": 2585.2, "capex_yi": 893.2, "gross_margin_pct": 53.0, "gross_sell_spread_pct": 46.0, "roe_pct": 21.0, "ocf_to_np": 1.33},
+            "2023": {"revenue_yi": 6090.0, "parent_np_yi": 1152.16, "ocf_yi": 2219.6, "capex_yi": 470.5, "gross_margin_pct": 48.0, "gross_sell_spread_pct": 42.0, "roe_pct": 14.0, "ocf_to_np": 1.93},
+            "2022": {"revenue_yi": 5545.0, "parent_np_yi": 1882.43, "ocf_yi": 1460.9, "capex_yi": 503.2, "gross_margin_pct": 43.0, "gross_sell_spread_pct": 38.0, "roe_pct": 26.0, "ocf_to_np": 0.78},
+            "2021": {"revenue_yi": 5601.0, "parent_np_yi": 2248.22, "ocf_yi": 1751.9, "capex_yi": 767.6, "gross_margin_pct": 44.0, "gross_sell_spread_pct": 37.0, "roe_pct": 28.0, "ocf_to_np": 0.78},
+        },
+        "outsiders_capital_allocation": {
+            "years": [2025, 2024],
+            "per_year": {
+                "2025": {"ocf_yi": 3030.5, "capex_yi": 1128.8, "fcf_yi": 1901.7, "non_capex_cfi_yi": -200.0, "goodwill_yi": 1537.9, "dividends_yi": 375.4, "buyback_yi": 733.1, "net_external_financing_yi": 0.0, "shares_yi": 91.2, "total_debt_yi": 3500.0, "roic_incl_gw_pct": 18.5},
+                "2024": {"ocf_yi": 2585.2, "capex_yi": 893.2, "fcf_yi": 1692.0, "non_capex_cfi_yi": -150.0, "goodwill_yi": 1500.0, "dividends_yi": 288.6, "buyback_yi": 1023.3, "net_external_financing_yi": 0.0, "shares_yi": 92.2, "total_debt_yi": 3400.0, "roic_incl_gw_pct": 17.5},
+            },
+            "totals": {"span_years": "2024–2025", "ocf_sum_yi": 5615.7, "capex_sum_yi": 2022.0, "fcf_sum_yi": 3593.7, "div_sum_yi": 664.0, "bb_sum_yi": 1756.4, "shareholder_return_sum_yi": 2420.4, "shareholder_return_to_fcf_pct": 67.3},
+        },
+        "suggested_owner_earnings_base": 2300.0,
+        "latest_fy": "2025",
+        "latest_fy_metrics": {"revenue_yi": 7000.0, "parent_np_yi": 2248.42},
+        "latest_close": 500.0,
+        "shares_yi": 90.9223,
+    }
+    (precalc_dir / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+
+    j_path = tmp_path / "j.md"
+    j_path.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "竞争壁垒与回报均稳健。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"g1": [0.06, 0.09, 0.12], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.58, "base_reason": "常态化股东盈余参考近四季度滚动利润。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 高粘性生态 | ✅ | 营业收入 7000.00 亿 CNY | H1（2026–2027 年） |
+| 2. 独占与提价（B2/B3） | 壁垒稳固 | ✅ | 毛利率 55.0% 提升 | H2（年度监测） |
+| 3. 含金量与回报（B4/B5） | 高现金转化 | ✅ | 净现比 1.35 | H3（2027 年） |
+| 4. Right People（P1/P2） | 大额分红回购 | ✅ | 累计自由现金流 3593.7 亿 CNY | H4（年度股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：向用户提供数字内容与企业服务（✅）。
+- **B1 需求长青与抹掉测试**：高频刚需无法无缝替代（✅）。
+- **B2 护城河战史与鱼塘份额**：鱼塘份额稳居前列 [1]（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级（结构升级型）**。毛利率提升至 55.0%，毛销差达 48.0%（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：经营现金流（OCF）3030.5 亿 CNY，资本开支（CapEx）1128.8 亿 CNY，自由现金流（FCF）1901.7 亿 CNY，投入资本回报率（ROIC）超 15%（✅）。
+- **B6 侵蚀因子**：关注算力投入回收期与竞争格局变化（⚠️）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置能力（《商界局外人》五方向长周期评价）**：2024–2025 年累计经营现金流（OCF）5615.7 亿 CNY，资本开支（CapEx）2022.0 亿 CNY，自由现金流（FCF）3593.7 亿 CNY，分红 664.0 亿 CNY 与回购 1756.4 亿 CNY 合计占自由现金流 67.3%，总股本持续缩减（✅）。
+- **P2 诚信与战略漂移**：承诺兑现度稳健，可安心持有（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），隐含十年增速 **{{dcf.implied_g_10y}}**；极端高估卖出线 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 45% | FY2027 年报 | 红线卖出 |
+| H2 | 毛销差 | 连续 2 年低于 38% | FY2027 年报 | 降仓复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+""",
+        encoding="utf-8",
+    )
+    charts_dir = tmp_path / "charts"
+    out_md = tmp_path / "r_peer.md"
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_path), "--out", str(out_md), "--precalc-dir", str(precalc_dir), "--charts-dir", str(charts_dir), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    res = json.loads(proc.stdout)
+    assert res["ok"] is True, res
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "网易" in md_text and "62.0%" in md_text
+    assert "2300.00" in md_text
+    assert (charts_dir / "charts.json").is_file()

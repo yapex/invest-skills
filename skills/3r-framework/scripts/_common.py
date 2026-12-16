@@ -55,7 +55,7 @@ def shared_scripts_dir() -> Path:
 SHARED_SCRIPTS = _shared_locator.require_shared_scripts_dir(SKILL_DIR, skill_name="3r-framework")
 if str(SHARED_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SHARED_SCRIPTS))
-from bundle_io import (canonical_period, load_bundle, market_series, parse_period,  # noqa: E402,F401
+from bundle_io import (canonical_period, extract_fx_rate, load_bundle, market_series, parse_period,  # noqa: E402,F401
                        period_parts, prev_year, quote_currency, resolve_period, scale_factor, series)
 
 
