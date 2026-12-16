@@ -273,10 +273,24 @@ def _clip_line(line: str, limit: int = 320) -> str:
     return s[:limit] + " ...[truncated]"
 
 
-def _filing_year_desc_key(path: Path) -> tuple[int, str]:
-    yrs = re.findall(r"(20\d{2})", path.name)
+def _filing_year_desc_key(path: Path) -> tuple[int, int, int, str]:
+    name = path.name.lower()
+    m_date = re.search(r"(20\d{2})[-_](\d{2})[-_](\d{2})", name)
+    if m_date:
+        return (-int(m_date.group(1)), -int(m_date.group(2)), -int(m_date.group(3)), name)
+    yrs = re.findall(r"(20\d{2})", name)
     yr_val = int(yrs[-1]) if yrs else 0
-    return (-yr_val, path.name.lower())
+    if re.search(r"(?:^|[_\-\s.])(q4|10k|20f|an|ar)(?:$|[_\-\s.])|年报", name):
+        month, day = 12, 31
+    elif re.search(r"(?:^|[_\-\s.])q3(?:$|[_\-\s.])|三季", name):
+        month, day = 9, 30
+    elif re.search(r"(?:^|[_\-\s.])(q2|hb|ir|h1)(?:$|[_\-\s.])|中报|半年", name):
+        month, day = 6, 30
+    elif re.search(r"(?:^|[_\-\s.])q1(?:$|[_\-\s.])|一季", name):
+        month, day = 3, 31
+    else:
+        month, day = 0, 0
+    return (-yr_val, -month, -day, name)
 
 
 def _is_interim_filing(path: Path) -> bool:
@@ -472,8 +486,13 @@ def extract_evidence_windows(
                 if hits >= max_hits_per_cat:
                     break
 
-    for pf in primary_files:
-        _scan_file(pf, None, 2, primary_budget)
+    if interim_files and annual_files:
+        interim_cap = max(1500, int(primary_budget * 0.45))
+        _scan_file(interim_files[0], None, 2, interim_cap)
+        _scan_file(annual_files[0], None, 2, primary_budget)
+    else:
+        for pf in primary_files:
+            _scan_file(pf, None, 2, primary_budget)
 
     for hf in hist_annuals:
         _scan_file(hf, _LONGITUDINAL_CATEGORIES, 1, budget_chars)

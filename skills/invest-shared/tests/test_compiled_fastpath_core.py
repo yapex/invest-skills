@@ -589,3 +589,97 @@ def test_dossier_note_index_announcements_and_balanced_md_retention(tmp_path: Pa
     assert "Unqualified audit opinion issued by Deloitte" in md
     assert "受 24 KB 上限限制" in md
 
+
+def test_filing_sort_picks_latest_quarter_and_interim_does_not_starve_annual(tmp_path: Path) -> None:
+    import dossier_core
+
+    def _heavy_10q_body(tag: str) -> str:
+        anchors = [
+            f"Note 1. Summary ({tag}) - Consolidated Statements of Income and Sales and marketing",
+            f"Note 2. Operating Expenses ({tag}) - General and administrative expense details",
+            f"Note 3. Cash Flow ({tag}) - Consolidated Statements of Cash Flows and Repurchases of stock",
+            f"Note 4. Capital Cash Flow ({tag}) - Purchases of property and equipment and Share-based compensation",
+            f"Note 5. Segments ({tag}) - Revenue by segment and Segment Reporting schedule",
+            f"Note 6. Segment Cloud ({tag}) - Cloud operating performance breakdown",
+            f"Note 7. Backlog ({tag}) - Deferred revenue and remaining performance obligations",
+            f"Note 8. Unearned ({tag}) - Unearned revenue rollforward disclosure",
+            f"Note 9. Commitments ({tag}) - Commitments and Contingencies and Operating lease liabilities",
+            f"Note 10. Purchase ({tag}) - Unconditional purchase obligations schedule",
+            f"Note 11. Audit ({tag}) - Report of Independent Registered Public Accounting Firm KPMG",
+            f"Note 12. Opinion ({tag}) - Unqualified opinion review disclosure",
+            f"Note 13. M&A ({tag}) - Business Combinations and Goodwill and Intangible assets",
+            f"Note 14. Divest ({tag}) - Acquisitions and Divestitures and Discontinued Operations",
+            f"Note 15. CapAlloc ({tag}) - Capital allocation and share repurchase program authorization",
+            f"Note 16. Dividend ({tag}) - Dividend policy and leverage target review",
+            f"Note 17. Strategy ({tag}) - Strategic priorities and long-term targets overview",
+            f"Note 18. Restructuring ({tag}) - Restructuring plan and headwinds faced in {tag}",
+        ]
+        blocks = []
+        for idx, hdr in enumerate(anchors):
+            lines = [hdr] + [
+                f"{tag} line {idx}-{k}: Detailed financial disclosure narrative and numeric reconciliation table value {idx * 100 + k}."
+                for k in range(28)
+            ]
+            blocks.append("\n".join(lines))
+        return "\n".join(blocks)
+
+    q1 = tmp_path / "MCO_MCO_2026-03-31_10q.txt"
+    q2 = tmp_path / "MCO_MCO_2026-06-30_10q.txt"
+    q3 = tmp_path / "MCO_MCO_2026-09-30_10q.txt"
+    q1.write_text(_heavy_10q_body("2026Q1"), encoding="utf-8")
+    q2.write_text(_heavy_10q_body("2026Q2"), encoding="utf-8")
+    q3.write_text(_heavy_10q_body("2026Q3"), encoding="utf-8")
+
+    pad = "\n".join(f"Annual report filler paragraph {i}." for i in range(16))
+    an25 = tmp_path / "MCO_MCO_2025_an.txt"
+    an25.write_text(
+        f"\n{pad}\n".join([
+            "Item 1. Business Overview 2025",
+            "Note 1. Consolidated Statements of Income 2025\nSales and marketing and General and administrative expenses 2025",
+            "Consolidated Statements of Cash Flows 2025: Repurchases of common stock $1,607 million",
+            "Note 8. Business Combinations and Goodwill: acquisition of RMS and Numerated integration",
+            "Item 7. Capital Allocation Framework: share repurchase program and dividend policy",
+            "Item 7. Strategic Priorities: restructuring charges and challenges faced",
+            "Report of Independent Registered Public Accounting Firm: Unqualified opinion by KPMG",
+        ]),
+        encoding="utf-8",
+    )
+    an24 = tmp_path / "MCO_MCO_2024_an.txt"
+    an24.write_text(
+        "Note 8. Business Combinations: RMS integration 2024\n"
+        "Capital Allocation: share repurchase authorization 2024\n",
+        encoding="utf-8",
+    )
+
+    entries = dossier_core.extract_evidence_windows([q1, q2, q3, an25, an24], market="us", budget_chars=20000)
+    files_covered = {e["file"] for e in entries}
+    assert "MCO_MCO_2026-09-30_10q.txt" in files_covered
+    assert "MCO_MCO_2026-03-31_10q.txt" not in files_covered
+    assert "MCO_MCO_2026-06-30_10q.txt" not in files_covered
+
+    an25_entries = [e for e in entries if e["file"] == "MCO_MCO_2025_an.txt"]
+    assert len(an25_entries) >= 3, f"expected >=3 entries from 2025 annual report, got {len(an25_entries)}"
+    assert any(e["category"] in ("ma_divestiture", "capital_allocation") for e in an25_entries)
+
+    note_idx = dossier_core.build_note_index([q1, q2, q3, an25, an24], market="us", max_entries=80)
+    assert note_idx, "expected non-empty note_index"
+    assert note_idx[0]["file"] == "MCO_MCO_2026-09-30_10q.txt"
+
+    # A/H naming convention within the same year: q3 > hb > q1
+    cn_q1 = tmp_path / "COMP_2026_q1.txt"
+    cn_hb = tmp_path / "COMP_2026_hb.txt"
+    cn_q3 = tmp_path / "COMP_2026_q3.txt"
+    cn_an = tmp_path / "COMP_2025_an.txt"
+    cn_q1.write_text("第一节 合并利润表 营业收入 Q1\n", encoding="utf-8")
+    cn_hb.write_text("第一节 合并利润表 营业收入 H1\n", encoding="utf-8")
+    cn_q3.write_text("第一节 合并利润表 营业收入 Q3\n", encoding="utf-8")
+    cn_an.write_text("第一节 合并利润表 营业收入 2025年报\n资本配置与股东回报规划\n", encoding="utf-8")
+
+    cn_entries = dossier_core.extract_evidence_windows([cn_q1, cn_hb, cn_q3, cn_an], market="cn", budget_chars=20000)
+    cn_files = {e["file"] for e in cn_entries}
+    assert "COMP_2026_q3.txt" in cn_files
+    assert "COMP_2026_q1.txt" not in cn_files
+    assert "COMP_2026_hb.txt" not in cn_files
+    cn_notes = dossier_core.build_note_index([cn_q1, cn_hb, cn_q3, cn_an], market="cn", max_entries=80)
+    assert cn_notes[0]["file"] == "COMP_2026_q3.txt"
+
