@@ -1118,3 +1118,102 @@ def test_3r_stale_shares_guard_charts_no_zero_fill_and_goodwill_period(tmp_path:
     assert spec_map2["chart_cash.png"]["x"] == ["2022", "2023"]
     assert spec_map2["chart_cash.png"]["y"] == [190.0, 220.0]
 
+
+def test_3r_b2_blueprint_prior_moat_anchor_and_web_evidence_hydration(tmp_path: Path) -> None:
+    import importlib.util
+
+    cr_spec = importlib.util.spec_from_file_location("test_3r_cr_web", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    # 1) prior_moat_anchor prioritized at 0 in _select_qualitative_evidence
+    registry = [
+        {"ref_num": 1, "level": "L1.5", "category": "prior_moat_anchor", "file": "prior_moat_anchor.md", "line_start": 1, "line_end": 12, "section": "B2 历史战史锚点", "summary": "历史战史", "excerpt": "受攻史：米聊与多闪未击穿社交关系链。"},
+        {"ref_num": 2, "level": "L1", "category": "strategy_candor", "file": "2025_an.txt", "line_start": 1, "line_end": 10, "section": "MD&A", "summary": "MD&A", "excerpt": "主业稳健"},
+    ]
+    sel = cr._select_qualitative_evidence(registry, budget_chars=4000)
+    assert sel[0]["category"] == "prior_moat_anchor"
+
+    # 2) Compile brief contains detective web protocol & upgraded B2 blueprint
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": bundle["meta"]["company"], "code": bundle["meta"]["code"], "market": "cn", "currency": "CNY", "period": bundle["meta"]["data_through"]},
+        "issues": [],
+        "evidence_registry": registry,
+    }
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=bundle["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "google:search" in brief and "受攻史与侵略者经济账" in brief and "<!-- BLOCK: web_evidence -->" in brief
+
+    # 3) Hydrate with [W1] peer comparison passes grounding & renders appendix table; missing [W9] fails WEB_EVIDENCE_UNGROUNDED
+    j_ok = tmp_path / "j_ok.md"
+    j_ok.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "竞争壁垒稳固且长期资本配置清晰。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 20.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.50, "base_reason": "常态化扣非基数。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 需求稳固 | ✅ | 十年营收平滑向上 | H1（2027 年） |
+| 2. 独占与提价（B2/B3） | 双向战史验证与 B 级提价权 | ✅ | 毛利率与毛销差稳健 [1][W1] | H2（2027 年） |
+| 3. 含金量与回报（B4/B5） | 高净现比 | ✅ | 自由现金流稳健 | H3（2027 年） |
+| 4. Right People（P1/P2） | 十年分红回购清晰 | ✅ | 十年持续现金回报 | H4（年度股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：向客户提供高粘性产品与服务（✅）。
+- **B1 需求长青与抹掉测试**：十年需求连续增长，无法无缝替代（✅）。
+- **B2 护城河战史与鱼塘份额**：受攻史与侵略者经济账显示外部补贴进攻未击穿主业 [1]；出击史显示核心能力聚焦主业；同行龙头同季资本开支 504.77 亿元且毛利率 39.5% [W1]，反证核查未见系统性份额流失 [W1]（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级**。毛利率与毛销差稳定（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：十年净现比与资本回报稳健（✅）。
+- **B6 侵蚀因子**：关注行业竞争与资本开支节奏（⚠️）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置能力**：2016–2025 年累计经营现金流（OCF）充沛、分红与回购稳定且无高溢价跨界并购（✅）。
+- **P2 诚信与战略漂移**：历史承诺兑现度稳健，可安心持有 5 年（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；极端高估卖出线 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 30% | FY2027 年报 | 红线卖出 |
+| H2 | 毛销差 | 跌破 20% | FY2027 年报 | 降仓复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+<!-- BLOCK: web_evidence -->
+| W1 | 竞品与反证 | 2026 年 11 月 19 日同行龙头公告资本开支 504.77 亿元、毛利率 39.5% | https://example.com/peer-2026q3.pdf | L1-竞品 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_web.md"
+    hp = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_ok), "--out", str(out_md), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stderr + hp.stdout
+    h_res = json.loads(hp.stdout)
+    assert h_res["ok"] is True, h_res
+    assert h_res["web_evidence"]["ok"] is True and h_res["web_evidence"]["cited_ids"] == ["W1"]
+    md_out = out_md.read_text(encoding="utf-8")
+    assert "外部联网与竞品核查索引" in md_out and "https://example.com/peer-2026q3.pdf" in md_out
+
+    # Unregistered [W9] must trigger WEB_EVIDENCE_UNGROUNDED
+    j_bad = tmp_path / "j_bad.md"
+    j_bad.write_text(j_ok.read_text(encoding="utf-8").replace("[W1]", "[W9]"), encoding="utf-8")
+    hp_bad = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_bad), "--out", str(tmp_path / "r_bad.md"), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    h_bad = json.loads(hp_bad.stdout)
+    assert h_bad["ok"] is False and "WEB_EVIDENCE_UNGROUNDED" in h_bad["failed_codes"]
+
+

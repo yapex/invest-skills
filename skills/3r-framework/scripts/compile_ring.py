@@ -278,6 +278,7 @@ def _select_qualitative_evidence(
     budget_chars: int = 12500,
 ) -> list[dict[str, Any]]:
     primary_priority = {
+        "prior_moat_anchor": 0,
         "companion_returns": 0,
         "companion_db": 1,
         "capital_allocation": 2,
@@ -340,12 +341,13 @@ def _build_brief_3r(
     lines = [
         f"# 3R 预编译快路径任务书 · {meta.get('company')} ({meta.get('code')}) · {summary['period']}",
         "",
-        "## 执行协议（0–1 轮有界取证）",
-        "- 全部十年计算、定价权分析与一手证据已编译内嵌，**严禁调用 Bash/Python/grep 或读取其他技能文件**。",
-        "- **默认 0 轮**：按下方 `<!-- BLOCK: ... -->` 锚点直接输出判断增量 Markdown（长文用原生 Markdown，仅 `meta` / `valuation_params` 用微型 JSON 块）。",
-        "- **按需 1 轮补证**：若现有摘录缺少关键附注，仅输出 `<!-- BLOCK: need_evidence -->` JSON 数组（含 `file`、`query_or_section`、`reason`），由主机 0.2s 批量补齐后重跑一次。",
+        "## 执行协议（预编译计算底座 + 开放式查证）",
+        "- 全部十年财务计算、提价权量化、资本配置总账与估值脚本均已由主机预编译/水合兜底，**严禁重跑已预编译计算器（`run_3r_check.py`/`dcf_scenario.py` 等）或修改只读文件**。",
+        "- **允许并鼓励两项深度查证**：① **按需只读翻查本盒 `materials/` 原件**（如附注/跨年年报/完整电话会逐字稿，补齐预编译摘要未展开的细节）；② **使用联网搜索（`google:search` / `google:browse`）**补齐 B2 双向战史（受攻史/出击史/侵略者经济账）、上市竞品最新四指标（缺离线 `--peers` 时直查 2–3 家龙头官方财报）及至少 1 轮反证搜索（空头核心质疑/份额流失/监管风险）。",
+        "- **联网信源红线**：每条采信的外部联网事实必须在文末 `<!-- BLOCK: web_evidence -->` 登记编号 `W1..Wn`、维度、事实与日期、权威出处/URL，正文用 `[W1]` 引用；**严禁用联网来源覆盖本公司预编译 L1/L2 财务真值**。",
+        "- **按需 1 轮本地补证**：若需主机批量切片，也可先输出 `<!-- BLOCK: need_evidence -->` JSON 数组（含 `file`、`query_or_section`、`reason`），否则按下方 `<!-- BLOCK: ... -->` 锚点直接输出完整判断增量 Markdown。",
         "- **声明式估值**：你只需在 `valuation_params` 填正常化股东盈余基数（亿元）、`g1` 三档、`g2`、`risk_tier`、`certainty`、`payout`；正文中用占位符 `{{dcf.buy_zone}}`、`{{dcf.pess_ps}}`、`{{dcf.neutral_ps}}`、`{{dcf.opt_ps}}`、`{{dcf.implied_g_10y}}`、`{{dcf.sell_extreme}}`，水合阶段自动实跑 `dcf_scenario.py` 回填精确结果。",
-        "- **门禁红线**：正文禁出现 `BUY`/`SELL`（卖出三线说明除外）、`结论先行`/`先说结论`、裸文件名（`.txt`/`.pdf`）、`L行号`、`[call ...]`、`¥`；引用证据只用 `[1]`、`[2]` 轻量编号；英文缩写（含 `TTM`、`PE`、`OCF`、`FCF`、`CapEx`、`ROIC`、`ROIIC`、`SBC`、`MOIC`）首次出现必附中文全称。",
+        "- **门禁红线**：正文禁出现 `BUY`/`SELL`（卖出三线说明除外）、`结论先行`/`先说结论`、裸文件名（`.txt`/`.pdf`）、`L行号`、`[call ...]`、`¥`；内嵌一手证据用 `[1]`/`[2]`、联网外部证据用 `[W1]`/`[W2]`；英文缩写（含 `TTM`、`PE`、`OCF`、`FCF`、`CapEx`、`ROIC`、`ROIIC`、`SBC`、`MOIC`）首次出现必附中文全称。",
         "",
         f"## 市场口径（{mkt.upper()}）",
         f"- 报表币种：`{ccy}`（金额单位 `{summary['amount_unit']}`）｜行情币种：`{qccy}`｜现价：`{summary.get('latest_close')}`｜总股本：`{summary.get('shares_yi')}` 亿股｜TTM 归母净利：`{summary.get('ttm_parent_np_yi') or '—'}` {summary['amount_unit']}",
@@ -501,7 +503,7 @@ def _build_brief_3r(
         "<!-- BLOCK: business -->",
         "- **M0 赚钱机制**：...",
         "- **B1 需求长青与抹掉测试**：...",
-        "- **B2 护城河战史与鱼塘份额**：...（须列举具体历史竞争、并购整合或监管战役实证 [1]）",
+        "- **B2 护城河战史与鱼塘份额（双向战史双账 + 侵略者经济账 + 同行四指标 + 反证）**：① **受攻史与侵略者经济账**（列举近 5–10 年 ≥1 轮外部价格战/补贴/跨界进攻：对手投入规模、持续时长、我方毛利与份额反应、对手结局；复用 `prior_moat_anchor` 历史锚点并联网核销最新战况 `[W1]`）；② **出击史与能力圈边界**（我方跨界/出海何处胜出、何处受阻止损）；③ **护城河四形态、锁定三层与 L3 分发层判定**（区分独占分发 vs 流量采买）；④ **鱼塘横向四指标对照表**（与 ≥2 家全球/本土透明上市龙头对比营收规模、毛利率、营业利润率、CapEx/营收，优先用离线 `--peers`，缺离线表时联网查对手官方财报标 `[W*]` 并注明结构差异）；⑤ **反证搜索结论**（至少 1 条联网检索到的空头核心质疑或份额威胁并给出实证回应 `[W*]`）。",
         "<!-- BLOCK: pricing_power -->",
         "- **B3 提价权（危机压力测试）**：**B 级**。...（含毛利率/毛销差定量数据）",
         "<!-- BLOCK: moat_and_roic -->",
@@ -516,6 +518,8 @@ def _build_brief_3r(
         "| H1 | 指标 | 阈值（如连续 2 年低于 32%） | FY2026–FY2027 年报 | 动作 |",
         "| H2 | 指标 | 阈值 | FY2027 年报 | 动作 |",
         "| H3 | 指标 | 阈值 | FY2027 年报 | 动作 |",
+        "<!-- BLOCK: web_evidence -->",
+        "| W1 | 战史/竞品/反证 | 2026 年 XX 月 XX 日核实事实（含时间与关键数字） | 官方公告/权威机构出处与 URL | L1-竞品 / L3-核 |",
         "```",
     ])
     return "\n".join(lines) + "\n"

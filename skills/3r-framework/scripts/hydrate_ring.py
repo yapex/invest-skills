@@ -391,6 +391,7 @@ def _render_appendix(
     cited_entries: Sequence[dict[str, Any]],
     dossier: dict[str, Any],
     val_params: dict[str, Any],
+    web_entries: Sequence[dict[str, str]] = (),
 ) -> str:
     res = raw_info["res"]
     ps_unit = raw_info["ps_unit"]
@@ -442,6 +443,10 @@ def _render_appendix(
     for ev in cited_entries:
         loc = f"`{ev.get('file')}` L{ev.get('line_start')}-L{ev.get('line_end')}"
         lines.append(f"| [{ev['ref_num']}] | {ev.get('level', 'L1')} | {loc} | {ev.get('summary', '')} |")
+
+    web_sec = _HC.render_web_evidence_section(web_entries)
+    if web_sec:
+        lines.extend(["", web_sec])
 
     tr_meta = dossier.get("transcript_meta") or {}
     if tr_meta.get("status") == "ok":
@@ -753,7 +758,9 @@ def hydrate_ring(
     purified_body, cited_entries, purify_notes = _HC.compile_citations(
         body_text, dossier.get("evidence_registry") or []
     )
-    appendix = _render_appendix(mode, summary, raw_info, cited_entries, dossier, val_params)
+    web_entries = _HC.parse_web_evidence(blocks.get("web_evidence"))
+    web_check = _HC.validate_web_evidence(purified_body, web_entries)
+    appendix = _render_appendix(mode, summary, raw_info, cited_entries, dossier, val_params, web_entries=web_entries)
     full_md = purified_body + "\n\n" + appendix
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)
@@ -789,6 +796,8 @@ def hydrate_ring(
         failed_codes.append("UNRESOLVED_PLACEHOLDER")
     if not grounding["ok"]:
         failed_codes.append("NUMERIC_GROUNDING_MISMATCH")
+    if not web_check["ok"]:
+        failed_codes.append("WEB_EVIDENCE_UNGROUNDED")
 
     charts_res = _render_charts_if_requested(charts_dir, summary, bundle_path=bundle_path)
 
@@ -810,6 +819,7 @@ def hydrate_ring(
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,
+        "web_evidence": web_check,
         "lint": lint_items,
         "failed_codes": failed_codes,
         "warn_codes": warn_codes,
