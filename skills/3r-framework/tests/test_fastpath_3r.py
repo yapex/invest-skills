@@ -989,3 +989,37 @@ def test_3r_hydrate_renders_peer_table_fallback_base_and_charts(tmp_path: Path) 
     assert "网易" in md_text and "62.0%" in md_text
     assert "2300.00" in md_text
     assert (charts_dir / "charts.json").is_file()
+
+
+def test_3r_select_qualitative_evidence_no_starvation_keeps_buyback_and_multiyear_candor() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("test_3r_compile_ring_mod", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    body = "A" * 1050
+    registry = [
+        {"ref_num": 1, "category": "companion_returns", "section": "ret", "excerpt": f"ret {body}"},
+        {"ref_num": 2, "category": "companion_db", "section": "db", "excerpt": f"db {body}"},
+        {"ref_num": 3, "category": "strategy_candor", "section": "2026Q3", "excerpt": f"candor26 {body[:600]}"},
+        {"ref_num": 4, "category": "strategy_candor", "section": "2025AN", "excerpt": f"candor25 {body[:600]}"},
+        {"ref_num": 5, "category": "strategy_candor", "section": "2024AN", "excerpt": f"candor24 {body[:600]}"},
+        {"ref_num": 6, "category": "strategy_candor", "section": "2023AN", "excerpt": f"candor23 {body[:600]}"},
+        {"ref_num": 7, "category": "ma_divestiture", "section": "2026Q3", "excerpt": f"Note16 業務合併 {body[:500]}"},
+        {"ref_num": 8, "category": "ma_divestiture", "section": "2025AN", "excerpt": f"ma25 {body[:800]}"},
+        {"ref_num": 9, "category": "ma_divestiture", "section": "2024AN", "excerpt": f"ma24 {body[:500]}"},
+        {"ref_num": 10, "category": "ma_divestiture", "section": "2023AN", "excerpt": f"ma23 {body[:800]}"},
+        {"ref_num": 11, "category": "capital_allocation", "section": "Equity", "excerpt": f"股份回購及註銷 (27,010) {body[:900]}"},
+        {"ref_num": 12, "category": "transcript_remarks", "section": "Remarks", "excerpt": f"remarks {body}"},
+        {"ref_num": 13, "category": "transcript_qa", "section": "QA", "excerpt": f"qa {body}"},
+        {"ref_num": 14, "category": "transcript_prior", "section": "Prior", "excerpt": f"prior {body}"},
+        {"ref_num": 15, "category": "expense_nature", "section": "Exp", "excerpt": f"exp {body}"},
+    ]
+    chosen = cr._select_qualitative_evidence(registry, budget_chars=12500)
+    refs = {e["ref_num"] for e in chosen}
+    assert 11 in refs  # 27,010 buyback preserved
+    assert {3, 4} <= refs  # at least 2 years of strategy_candor preserved
+    assert {7, 12, 13, 14} <= refs  # Note 16 M&A + Q3/prior transcripts preserved
+

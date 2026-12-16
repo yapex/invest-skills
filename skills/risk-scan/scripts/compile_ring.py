@@ -34,6 +34,7 @@ def _load_market_specs():
 
 _MS = _load_market_specs()
 _BIO = _MS.load_shared_module("bundle_io.py", "invest_shared_bundle_io")
+_DC = _MS.load_shared_module("dossier_core.py", "invest_shared_dossier_core")
 YI = 1e8
 
 
@@ -178,7 +179,7 @@ def _summarize_run_bundle(calc_txt: str, max_chars: int = 7500) -> str:
 
 def _select_risk_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 8500,
+    budget_chars: int = 10000,
 ) -> list[dict[str, Any]]:
     priority = {
         "audit_governance": 0,
@@ -196,24 +197,14 @@ def _select_risk_evidence(
         "transcript_qa": 11,
         "transcript_remarks": 12,
     }
-    ordered = sorted(
-        list(evidence_registry),
-        key=lambda e: (priority.get(str(e.get("category") or ""), 9), int(e.get("ref_num") or 999)),
+    return _DC.select_evidence_by_priority(
+        evidence_registry,
+        priority,
+        budget_chars=budget_chars,
+        excerpt_limit=1100,
+        default_priority=9,
+        include_unlisted=True,
     )
-    chosen: list[dict[str, Any]] = []
-    used = 0
-    for ev in ordered:
-        ex = str(ev.get("excerpt") or "")
-        if not ex:
-            continue
-        need = len(ex[:1100]) + 120
-        if used + need > budget_chars and chosen:
-            continue
-        chosen.append(ev)
-        used += need
-        if used >= budget_chars:
-            break
-    return chosen
 
 
 def _latest_bundle_val_yi(bundle: dict[str, Any], field: str, eff_period: str) -> Optional[float]:
@@ -449,7 +440,7 @@ def _build_brief_risk(
         if len(routine_anns) > 40:
             lines.append(f"- （其余 {len(routine_anns) - 40} 条较早常规公告均已扫描且未命中 L0 关键词）")
 
-    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=8500)
+    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=10000)
     lines.extend([
         "",
         "## 审计、治理与重点风险一手原文摘录（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",

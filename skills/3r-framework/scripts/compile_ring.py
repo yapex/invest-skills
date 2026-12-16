@@ -20,6 +20,8 @@ import _common  # noqa: E402
 import capital_allocation  # noqa: E402
 import pricing_power  # noqa: E402
 
+_DC = _common._shared_locator.load_local_module(_common.SHARED_SCRIPTS / "dossier_core.py", "invest_shared_dossier_core")
+
 SKILL_DIR = _SCRIPT_DIR.parent
 
 
@@ -274,17 +276,19 @@ def _build_outsiders_capital_ledger(bundle: dict[str, Any], dossier: dict[str, A
 
 def _select_qualitative_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 10000,
+    budget_chars: int = 12500,
 ) -> list[dict[str, Any]]:
-    priority_order = {
+    primary_priority = {
         "companion_returns": 0,
         "companion_db": 1,
-        "strategy_candor": 2,
-        "ma_divestiture": 3,
-        "capital_allocation": 4,
+        "capital_allocation": 2,
+        "strategy_candor": 3,
+        "ma_divestiture": 4,
         "transcript_remarks": 5,
         "transcript_qa": 6,
         "transcript_prior": 7,
+    }
+    secondary_priority = {
         "balance_notes": 8,
         "expense_nature": 9,
         "mda_profitability": 9,
@@ -292,23 +296,31 @@ def _select_qualitative_evidence(
         "segments": 11,
         "audit_governance": 12,
     }
-    sorted_ev = sorted(
-        list(evidence_registry),
-        key=lambda e: (priority_order.get(str(e.get("category") or ""), 9), int(e.get("ref_num") or 999)),
+    chosen = _DC.select_evidence_by_priority(
+        evidence_registry,
+        primary_priority,
+        budget_chars=budget_chars,
+        excerpt_limit=1100,
+        include_unlisted=False,
     )
-    chosen: list[dict[str, Any]] = []
-    used = 0
-    for ev in sorted_ev:
-        ex = str(ev.get("excerpt") or "")
-        if not ex:
-            continue
-        need = len(ex) + 120
-        if used + need > budget_chars and chosen:
-            continue
-        chosen.append(ev)
-        used += need
-        if used >= budget_chars:
-            break
+    used = sum(len(str(e.get("excerpt") or "")[:1100]) + 120 for e in chosen)
+    remaining = budget_chars - used
+    if remaining > 300:
+        chosen_ids = {id(e) for e in chosen}
+        leftover = [e for e in evidence_registry if id(e) not in chosen_ids]
+        extra = _DC.select_evidence_by_priority(
+            leftover,
+            secondary_priority,
+            budget_chars=remaining,
+            excerpt_limit=1100,
+            include_unlisted=True,
+        )
+        for ev in extra:
+            cost = len(str(ev.get("excerpt") or "")[:1100]) + 120
+            if used + cost > budget_chars and chosen:
+                continue
+            chosen.append(ev)
+            used += cost
     return chosen
 
 
@@ -431,7 +443,7 @@ def _build_brief_3r(
     if summary.get("buyback_percentile_txt"):
         lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=10000)
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=12500)
     lines.extend([
         "",
         "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",

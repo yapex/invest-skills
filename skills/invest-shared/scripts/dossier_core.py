@@ -2106,6 +2106,56 @@ def render_dossier_markdown(
     return out
 
 
+def select_evidence_by_priority(
+    evidence_registry: Sequence[dict[str, Any]],
+    priority_map: dict[str, int],
+    *,
+    budget_chars: int,
+    excerpt_limit: Optional[int] = None,
+    default_priority: int = 99,
+    include_unlisted: bool = True,
+) -> list[dict[str, Any]]:
+    """Select evidence round-robin by category priority so repeated categories do not starve later ones."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for ev in evidence_registry:
+        if not str(ev.get("excerpt") or ""):
+            continue
+        cat = str(ev.get("category") or "")
+        if not include_unlisted and cat not in priority_map:
+            continue
+        grouped.setdefault(cat, []).append(ev)
+
+    ranked: list[tuple[int, int, int, dict[str, Any]]] = []
+    for cat, items in grouped.items():
+        if cat == "audit_governance":
+            items.sort(
+                key=lambda e: (
+                    0 if str(e.get("section") or "") == "Audit Opinion" else 1,
+                    int(e.get("ref_num") or 999),
+                )
+            )
+        else:
+            items.sort(key=lambda e: int(e.get("ref_num") or 999))
+        prio = priority_map.get(cat, default_priority)
+        for round_idx, ev in enumerate(items):
+            ranked.append((round_idx, prio, int(ev.get("ref_num") or 999), ev))
+
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    chosen: list[dict[str, Any]] = []
+    used = 0
+    for _, _, _, ev in ranked:
+        ex = str(ev.get("excerpt") or "")
+        clipped = ex[:excerpt_limit] if excerpt_limit else ex
+        need = len(clipped) + 120
+        if used + need > budget_chars and chosen:
+            continue
+        chosen.append(ev)
+        used += need
+        if used >= budget_chars:
+            break
+    return chosen
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Build shared L1/L1.5 dossier JSON and Markdown")
     ap.add_argument("--bundle", required=True, help="Path to bundle.json")

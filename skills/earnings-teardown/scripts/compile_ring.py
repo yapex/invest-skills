@@ -35,6 +35,7 @@ def _load_market_specs():
 _MS = _load_market_specs()
 _BIO = _MS.load_shared_module("bundle_io.py", "invest_shared_bundle_io")
 _MB = _MS.load_shared_module("market_base.py", "invest_shared_market_base")
+_DC = _MS.load_shared_module("dossier_core.py", "invest_shared_dossier_core")
 YI = 1e8
 
 
@@ -208,45 +209,35 @@ def _summarize_teardown_verify(calc_txt: str, max_chars: int = 5800) -> str:
 
 def _select_teardown_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 12000,
+    budget_chars: int = 14500,
 ) -> list[dict[str, Any]]:
     priority = {
         "transcript_remarks": 0,
         "transcript_qa": 1,
-        "expense_nature": 2,
-        "mda_profitability": 2,
-        "segments": 3,
-        "cashflow_capital": 4,
-        "balance_notes": 5,
-        "transcript_prior": 6,
-        "companion_disclosure": 6,
-        "companion_quotes": 7,
-        "companion_db": 7,
-        "rpo_backlog": 8,
-        "income_opex": 9,
-        "transcript_quant": 10,
-        "commitments": 11,
-        "ma_divestiture": 12,
-        "strategy_candor": 13,
+        "transcript_prior": 2,
+        "expense_nature": 3,
+        "mda_profitability": 4,
+        "segments": 5,
+        "cashflow_capital": 6,
+        "balance_notes": 7,
+        "ma_divestiture": 8,
+        "companion_disclosure": 9,
+        "companion_quotes": 10,
+        "companion_db": 11,
+        "rpo_backlog": 12,
+        "income_opex": 13,
+        "transcript_quant": 14,
+        "commitments": 15,
+        "strategy_candor": 16,
     }
-    ordered = sorted(
-        list(evidence_registry),
-        key=lambda e: (priority.get(str(e.get("category") or ""), 10), int(e.get("ref_num") or 999)),
+    return _DC.select_evidence_by_priority(
+        evidence_registry,
+        priority,
+        budget_chars=budget_chars,
+        excerpt_limit=1200,
+        default_priority=10,
+        include_unlisted=True,
     )
-    chosen: list[dict[str, Any]] = []
-    used = 0
-    for ev in ordered:
-        ex = str(ev.get("excerpt") or "")
-        if not ex:
-            continue
-        need = len(ex[:1200]) + 120
-        if used + need > budget_chars and chosen:
-            continue
-        chosen.append(ev)
-        used += need
-        if used >= budget_chars:
-            break
-    return chosen
 
 
 def _fmt_td(val: Any, suffix: str = "") -> str:
@@ -456,7 +447,7 @@ def _build_brief_teardown(
     else:
         lines.append("- ⚠️ 本期未传入结构化上期跟踪台账；`prior_tracking` 块只能写「本期无预置上期跟踪台账，新建下期跟踪项如下：...」，**严禁编造**假上期跟踪编号或历史预期。")
 
-    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=12000)
+    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=14500)
     lines.append("\n## 分部、费用、资产与电话会 L1/L1.5 一手原文摘录（正文仅用 `[1]`/`[2]` 引用）")
     if curated_ev:
         for ev in curated_ev:

@@ -624,3 +624,33 @@ def test_teardown_broad_net_cash_core_profit_fallback_and_prior_tracking(tmp_pat
     assert "定期存款及其他" in rep_md and "广义净现金" in rep_md
     assert "核心利润（利润率） | —（—）" not in rep_md
 
+
+def test_teardown_select_evidence_round_robin_preserves_prior_transcript_disclosure_and_ma() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("test_et_compile_ring_mod", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    body = "C" * 1150
+    registry = [
+        {"ref_num": 1, "category": "transcript_remarks", "section": "Remarks", "excerpt": f"remarks {body}"},
+        {"ref_num": 2, "category": "transcript_qa", "section": "QA", "excerpt": f"qa {body}"},
+        {"ref_num": 3, "category": "expense_nature", "section": "Exp1", "excerpt": f"Note3 32,585 19,991 {body[:900]}"},
+        {"ref_num": 4, "category": "expense_nature", "section": "Exp2", "excerpt": f"exp2 {body[:900]}"},
+        {"ref_num": 5, "category": "expense_nature", "section": "Exp3", "excerpt": f"exp3 {body[:900]}"},
+        {"ref_num": 6, "category": "expense_nature", "section": "Exp4", "excerpt": f"exp4 {body[:900]}"},
+        {"ref_num": 7, "category": "mda_profitability", "section": "MDA1", "excerpt": f"mda1 {body[:800]}"},
+        {"ref_num": 8, "category": "mda_profitability", "section": "MDA2", "excerpt": f"mda2 {body[:800]}"},
+        {"ref_num": 9, "category": "mda_profitability", "section": "MDA3", "excerpt": f"mda3 {body[:800]}"},
+        {"ref_num": 10, "category": "mda_profitability", "section": "MDA4", "excerpt": f"mda4 {body[:800]}"},
+        {"ref_num": 11, "category": "transcript_prior", "section": "Prior", "excerpt": f"2026Q2_transcript {body[:900]}"},
+        {"ref_num": 12, "category": "companion_disclosure", "section": "2026H1", "excerpt": f"2026H1.json {body[:900]}"},
+        {"ref_num": 13, "category": "ma_divestiture", "section": "Note16", "excerpt": f"16 業務合併 140 {body[:400]}"},
+    ]
+    selected = cr._select_teardown_evidence(registry, budget_chars=14500)
+    sel_refs = {e["ref_num"] for e in selected}
+    assert {1, 2, 3, 7, 11, 12, 13} <= sel_refs
+
+

@@ -477,3 +477,30 @@ def test_risk_scan_l1_supplemental_penetration_and_expanded_evidence(tmp_path: P
     sel_cats = {e["category"] for e in selected}
     assert {"balance_notes", "companion_db", "companion_disclosure", "expense_nature"} <= sel_cats
 
+
+def test_risk_scan_select_evidence_prioritizes_audit_opinion_without_starving_notes() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("test_rs_compile_ring_mod", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    body = "B" * 950
+    registry = [
+        {"ref_num": 1, "category": "audit_governance", "section": "Definitions", "excerpt": f"核數師釋義 {body}"},
+        {"ref_num": 2, "category": "audit_governance", "section": "Directors", "excerpt": f"董事簡歷 {body}"},
+        {"ref_num": 3, "category": "audit_governance", "section": "CG", "excerpt": f"企業管治 {body}"},
+        {"ref_num": 4, "category": "balance_notes", "section": "Notes", "excerpt": f"定期存款 215,944 {body}"},
+        {"ref_num": 5, "category": "commitments", "section": "Commit", "excerpt": f"資本承諾 {body}"},
+        {"ref_num": 6, "category": "ma_divestiture", "section": "MA", "excerpt": f"業務合併 {body}"},
+        {"ref_num": 7, "category": "companion_disclosure", "section": "Disclosure", "excerpt": f"2026H1.json {body}"},
+        {"ref_num": 8, "category": "cashflow_capital", "section": "CF", "excerpt": f"資本開支 {body}"},
+        {"ref_num": 9, "category": "audit_governance", "section": "Audit Opinion", "excerpt": f"獨立核數師報告 真實而中肯 {body[:400]}"},
+    ]
+    selected = cr._select_risk_evidence(registry, budget_chars=10000)
+    assert selected[0]["ref_num"] == 9
+    sel_refs = {e["ref_num"] for e in selected}
+    assert {9, 4, 5, 6, 7, 8} <= sel_refs
+
+

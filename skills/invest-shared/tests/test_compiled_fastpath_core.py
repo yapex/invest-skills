@@ -969,3 +969,29 @@ def test_dossier_hk_windows_inventory_gate_companion_and_supplemental(tmp_path: 
     assert 833.0 in pool["operating_profit"] or any(abs(v - 833.0) < 0.01 for v in pool["operating_profit"])
 
 
+def test_select_evidence_by_priority_round_robin_and_audit_opinion_first() -> None:
+    import dossier_core
+
+    pad = "X" * 900
+    registry = [
+        {"ref_num": 1, "category": "audit_governance", "section": "Definitions", "excerpt": f"glossary {pad}"},
+        {"ref_num": 2, "category": "strategy_candor", "section": "2026Q3", "excerpt": f"candor1 {pad}"},
+        {"ref_num": 3, "category": "strategy_candor", "section": "2025AN", "excerpt": f"candor2 {pad}"},
+        {"ref_num": 4, "category": "strategy_candor", "section": "2024AN", "excerpt": f"candor3 {pad}"},
+        {"ref_num": 5, "category": "ma_divestiture", "section": "2026Q3", "excerpt": f"ma1 {pad}"},
+        {"ref_num": 6, "category": "ma_divestiture", "section": "2025AN", "excerpt": f"ma2 {pad}"},
+        {"ref_num": 7, "category": "capital_allocation", "section": "Equity", "excerpt": f"股份回購及註銷 (27,010) {pad}"},
+        {"ref_num": 8, "category": "audit_governance", "section": "Audit Opinion", "excerpt": f"真實而中肯 {pad[:400]}"},
+    ]
+    prio = {"audit_governance": 0, "strategy_candor": 1, "ma_divestiture": 2, "capital_allocation": 3}
+    chosen = dossier_core.select_evidence_by_priority(
+        registry, prio, budget_chars=4500, excerpt_limit=1000
+    )
+    refs = [e["ref_num"] for e in chosen]
+    # Round 0 must pull Audit Opinion (ref 8) ahead of Glossary (ref 1), plus 1 each from candor, ma, capital_allocation
+    assert refs[0] == 8
+    assert {8, 2, 5, 7} <= set(refs)
+    assert 1 not in refs[:4]
+
+
+
