@@ -1333,4 +1333,44 @@ def test_3r_mobile_readability_heading_blueprint_giant_bullet_and_q2_anti_bypass
     assert "Q2" in bad_res["failed_codes"], bad_res
 
 
+def test_3r_b2_despair_test_in_skill_docs_and_compiled_brief(tmp_path: Path) -> None:
+    import importlib.util
+
+    skill_txt = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    comp_txt = (SKILL_DIR / "references" / "competitive-history-research.md").read_text(encoding="utf-8")
+    narr_txt = (SKILL_DIR / "references" / "report-narrative.md").read_text(encoding="utf-8")
+
+    for doc_txt in (skill_txt, comp_txt, narr_txt):
+        assert "等额资金绝望测试" in doc_txt
+        assert "抹掉测试" in doc_txt
+        assert "客户侧" in doc_txt and "进攻者侧" in doc_txt
+
+    assert "## 0. 等额资金绝望测试（进攻者视角 · 战史前置硬问）" in comp_txt
+    assert "最让你绝望的地方在哪里" in comp_txt
+
+    cr_spec = importlib.util.spec_from_file_location("test_3r_cr_despair", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": bundle["meta"]["company"], "code": bundle["meta"]["code"], "market": "cn", "currency": "CNY", "period": bundle["meta"]["data_through"]},
+        "issues": [],
+        "evidence_registry": [],
+    }
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=bundle["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "等额资金绝望测试" in brief
+    assert "最让你绝望" in brief
+    assert "受攻史与侵略者经济账" in brief
+
+
 
