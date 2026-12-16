@@ -178,18 +178,23 @@ def _summarize_run_bundle(calc_txt: str, max_chars: int = 7500) -> str:
 
 def _select_risk_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 5500,
+    budget_chars: int = 8500,
 ) -> list[dict[str, Any]]:
     priority = {
         "audit_governance": 0,
-        "commitments": 1,
-        "ma_divestiture": 2,
-        "rpo_backlog": 3,
-        "cashflow_capital": 4,
-        "income_opex": 5,
-        "strategy_candor": 6,
-        "transcript_qa": 7,
-        "transcript_remarks": 8,
+        "balance_notes": 1,
+        "commitments": 2,
+        "ma_divestiture": 3,
+        "companion_db": 4,
+        "companion_disclosure": 5,
+        "cashflow_capital": 6,
+        "expense_nature": 7,
+        "mda_profitability": 7,
+        "rpo_backlog": 8,
+        "income_opex": 9,
+        "strategy_candor": 10,
+        "transcript_qa": 11,
+        "transcript_remarks": 12,
     }
     ordered = sorted(
         list(evidence_registry),
@@ -209,6 +214,101 @@ def _select_risk_evidence(
         if used >= budget_chars:
             break
     return chosen
+
+
+def _latest_bundle_val_yi(bundle: dict[str, Any], field: str, eff_period: str) -> Optional[float]:
+    smap = _series_map(bundle, field)
+    if eff_period and eff_period in smap:
+        return round(float(smap[eff_period]) / YI, 2)
+    ordered = sorted(smap.items(), key=lambda kv: _year_sort_score(kv[0]), reverse=True)
+    return round(float(ordered[0][1]) / YI, 2) if ordered else None
+
+
+def _build_l1_supplemental_penetration(
+    bundle: dict[str, Any],
+    calc_json: dict[str, Any],
+    dossier: dict[str, Any],
+    ccy: str,
+) -> list[str]:
+    supp = dossier.get("filing_supplemental") or {}
+    if not isinstance(supp, dict) or not supp:
+        return []
+    has_payload = any(k not in ("sources",) and supp.get(k) is not None for k in supp)
+    if not has_payload:
+        return []
+
+    eff_period = _BIO.canonical_period(calc_json.get("data_through") or (bundle.get("meta") or {}).get("data_through") or "") or ""
+    out = ["", "## L1 财报附注补充穿透（补齐结构化包缺项，防盲目降级）"]
+
+    aud = supp.get("audit_opinion_excerpt")
+    if isinstance(aud, dict) and aud.get("text"):
+        out.extend([
+            f"- **L1 审计报告正文置顶（`{aud.get('file')}` L{aud.get('line_start')}-L{aud.get('line_end')}）**：",
+            "```text",
+            str(aud["text"])[:1600],
+            "```",
+        ])
+
+    cash_yi = _latest_bundle_val_yi(bundle, "cash_and_equivalents", eff_period)
+    sd_yi = _latest_bundle_val_yi(bundle, "short_term_debt", eff_period)
+    tot_debt_yi = _latest_bundle_val_yi(bundle, "interest_bearing_debt", eff_period) or _latest_bundle_val_yi(bundle, "total_debt", eff_period)
+    td_cur_yi = supp.get("term_deposits_current_yi")
+    td_tot_yi = supp.get("term_deposits_total_yi") or supp.get("term_deposits_and_other_yi") or supp.get("term_deposits_bs_total_yi")
+    if td_cur_yi is not None or td_tot_yi is not None:
+        liq_bits: list[str] = []
+        if td_cur_yi is not None:
+            liq_bits.append(f"流动定期存款 {td_cur_yi:.2f} {ccy}")
+        if td_tot_yi is not None:
+            liq_bits.append(f"广义定期存款及其他 {td_tot_yi:.2f} {ccy}")
+        if cash_yi is not None and td_cur_yi is not None and sd_yi and sd_yi > 0:
+            broad_curr = round((cash_yi + float(td_cur_yi)) / sd_yi, 2)
+            liq_bits.append(f"广义流动现金短债比（({cash_yi:.2f} + {float(td_cur_yi):.2f}) / {sd_yi:.2f}）= **{broad_curr:.2f}x**")
+        if cash_yi is not None and td_tot_yi is not None and tot_debt_yi and tot_debt_yi > 0:
+            broad_cash = round(cash_yi + float(td_tot_yi), 2)
+            broad_cov = round(broad_cash / tot_debt_yi, 2)
+            liq_bits.append(f"总广义现金 {broad_cash:.2f} {ccy} / 总有息负债 {tot_debt_yi:.2f} {ccy} = {broad_cov:.2f}x")
+        liq_bits.append("说明：`run_bundle.py` 狭义现金短债比未计入定期存款，若广义现金短债比充足严禁对流动性误降级")
+        out.append("- **广义流动性与定存复核**：" + "｜".join(liq_bits) + "。")
+
+    int_yi = supp.get("interest_expense_yi")
+    op_yi = _latest_bundle_val_yi(bundle, "operating_profit", eff_period)
+    if isinstance(int_yi, (int, float)) and int_yi > 0:
+        if op_yi is not None:
+            cov = round(op_yi / float(int_yi), 2)
+            out.append(
+                f"- **L1 利息保障倍数复核**：结构化包缺 `interest_expense`；L1 附注当期利息支出 {int_yi:.2f} {ccy}，"
+                f"营业利润 {op_yi:.2f} {ccy} ÷ {int_yi:.2f} = **{cov:.2f}x**（结构化包缺该字段非违约信号）。"
+            )
+        else:
+            out.append(f"- **L1 利息支出附注**：当期利息支出 {int_yi:.2f} {ccy}。")
+
+    gw_yi = supp.get("goodwill_yi")
+    gw_add_yi = supp.get("goodwill_addition_yi")
+    prepay_yi = supp.get("prepayments_yi")
+    if gw_yi is not None or gw_add_yi is not None or prepay_yi is not None:
+        asset_bits: list[str] = []
+        if gw_yi is not None:
+            asset_bits.append(f"账面商誉 {gw_yi:.2f} {ccy}")
+        if gw_add_yi is not None:
+            asset_bits.append(f"本期新增商誉约 {gw_add_yi:.2f} {ccy}")
+        if prepay_yi is not None:
+            asset_bits.append(f"预付款项及按金 {prepay_yi:.2f} {ccy}")
+        asset_bits.append("铁律：若附注已列示商誉余额，严禁因结构化包按 0 计而误写「无商誉」或降级；若含大额算力/采购预付须结合经营现金流波动说明")
+        out.append("- **商誉与预付款项附注复核**：" + "｜".join(asset_bits) + "。")
+
+    cf_bits: list[str] = []
+    if supp.get("capex_accrual_sq_yi") is not None:
+        cf_bits.append(f"权责 CapEx（单季 {supp['capex_accrual_sq_yi']:.2f} / 累计 {supp.get('capex_accrual_ytd_yi', '—')} {ccy}）")
+    if supp.get("capex_cash_sq_yi") is not None:
+        cf_bits.append(f"现金 CapEx（单季 {supp['capex_cash_sq_yi']:.2f} {ccy}）")
+    if supp.get("fcf_sq_yi") is not None:
+        cf_bits.append(f"单季自由现金流 {supp['fcf_sq_yi']:.2f} {ccy}")
+    if supp.get("fcf_ex_prepay_sq_yi") is not None:
+        cf_bits.append(f"剔除算力预付款后 FCF 转正至 {supp['fcf_ex_prepay_sq_yi']:.2f} {ccy}")
+    if cf_bits:
+        out.append("- **现金流与双口径 CapEx 附注**：" + "｜".join(cf_bits) + "。")
+
+    return out
 
 
 _ADAPTER_RULE_HINTS = {
@@ -286,6 +386,7 @@ def _build_brief_risk(
         "## 执行协议（0–1 轮有界取证）",
         "- 8 段固化计算器（`run_bundle.py`）与公告/审计/附注一手摘录已内嵌，**严禁调用 Bash/Python/grep 或读其他文件**。",
         "- **默认 0 轮**：按下方 `<!-- BLOCK: ... -->` 锚点直接输出判断增量；若发现关键异常缺附注，改输出 `<!-- BLOCK: need_evidence -->` JSON 数组。",
+        "- **降级前强制补证铁律**：若拟因缺审计意见、缺定期存款、缺利息支出或缺商誉附注而从「🟢 低风险」下调至「🟡 中风险」，且下方附注地图显示材料目录存在对应年报/季报原件，必须先输出 `<!-- BLOCK: need_evidence -->` 请求补抽，**严禁**未查附注直接降级。",
         "- **门禁红线（极重要）**：",
         "  1. 结论置顶，**禁止选股/买卖建议**（禁 BUY/SELL/推荐买入/目标价）；",
         "  2. **每条 `- ✅/❓/❌/➖` 判定 bullet 必须 ≤ 115 字**，且所有 bullet 正文严禁出现内部编号或禁词（`R0xx`/`Layer`/`C1-C7`/`坑点`/`adj`/`【数据计算】`）；",
@@ -328,6 +429,9 @@ def _build_brief_risk(
         "```text",
         _summarize_run_bundle(calc_txt),
         "```",
+    ])
+    lines.extend(_build_l1_supplemental_penetration(bundle, calc_json, dossier, ccy))
+    lines.extend([
         "",
         "## 报告期公告标题与 L0 提示",
     ])
@@ -345,7 +449,7 @@ def _build_brief_risk(
         if len(routine_anns) > 40:
             lines.append(f"- （其余 {len(routine_anns) - 40} 条较早常规公告均已扫描且未命中 L0 关键词）")
 
-    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=5500)
+    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=8500)
     lines.extend([
         "",
         "## 审计、治理与重点风险一手原文摘录（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",

@@ -388,3 +388,92 @@ def test_risk_scan_no_calc_truncation_zero_safety_announcements_and_hydrator_gap
     assert "计算器异常告警" in rep_txt
     assert "other_income" in rep_txt
 
+
+def test_risk_scan_l1_supplemental_penetration_and_expanded_evidence(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rs_compile_supp", SCRIPTS_DIR / "compile_ring.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    shared_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import bundle_io
+
+    bundle = bundle_io.load_bundle(SAMPLE_BUNDLE)
+    bundle["meta"]["market"] = "hk"
+    bundle["meta"]["currency"] = "CNY"
+    bundle["meta"]["data_through"] = "FY2026Q3"
+    bundle["fields"].pop("interest_expense", None)
+    bundle["fields"].pop("goodwill", None)
+    bundle["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17 * 1e6 * 100 / 1e6, "period_end": "2026-09-30"}
+    bundle["fields"]["cash_and_equivalents"]["unit"] = "CNY"
+    bundle["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17e8, "period_end": "2026-09-30"}
+    # Keep consistent unit scale of cash/debt/op in SAMPLE_BUNDLE (check actual unit)
+    b_unit = bundle["fields"]["operating_profit"].get("unit", "CNY_mn")
+    mult = 100.0 if b_unit.endswith("_mn") else 1e8
+    bundle["fields"]["cash_and_equivalents"]["unit"] = b_unit
+    bundle["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17 * mult, "period_end": "2026-09-30"}
+    bundle["fields"].setdefault("short_term_debt", {"unit": b_unit, "cumulative": False, "values": {}})
+    bundle["fields"]["short_term_debt"]["unit"] = b_unit
+    bundle["fields"]["short_term_debt"]["values"]["FY2026Q3"] = {"value": 600.0 * mult, "period_end": "2026-09-30"}
+    bundle["fields"]["interest_bearing_debt"]["values"]["FY2026Q3"] = {"value": 5391.29 * mult, "period_end": "2026-09-30"}
+    bundle["fields"]["operating_profit"]["values"]["FY2026Q3"] = {"value": 1700.0 * mult, "period_end": "2026-09-30"}
+
+    bpath = tmp_path / "hk_risk_bundle.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+
+    dossier = {
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "period": "FY2026Q3"},
+        "issues": [],
+        "announcements": [{"date": "2026-11-10", "title": "二零二六年第三季度業績", "l0_flagged": False}],
+        "note_index": [],
+        "filing_supplemental": {
+            "term_deposits_current_yi": 2159.44,
+            "term_deposits_noncurrent_yi": 412.15,
+            "term_deposits_and_other_yi": 2940.10,
+            "term_deposits_total_yi": 2940.10,
+            "goodwill_yi": 1537.89,
+            "goodwill_addition_yi": 92.0,
+            "prepayments_yi": 3233.70,
+            "interest_expense_yi": 100.18,
+            "capex_accrual_sq_yi": 814.33,
+            "capex_accrual_ytd_yi": 1661.53,
+            "capex_cash_sq_yi": 651.0,
+            "fcf_sq_yi": -691.0,
+            "fcf_ex_prepay_sq_yi": 169.0,
+            "audit_opinion_excerpt": {
+                "file": "00700_comp_2025_an.txt",
+                "line_start": 120,
+                "line_end": 145,
+                "text": "L120: 獨立核數師報告\nL125: 羅兵咸永道會計師事務所\nL130: 我們認為財務報表真實而中肯。",
+            },
+        },
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "income_opex", "file": "q3.txt", "line_start": 1, "line_end": 10, "section": "損益", "summary": "損益", "excerpt": "收入 207,336"},
+            {"ref_num": 2, "level": "L1", "category": "balance_notes", "file": "q3.txt", "line_start": 20, "line_end": 35, "section": "定期存款", "summary": "定期存款", "excerpt": "定期存款 215,944 預付款項 160,469"},
+            {"ref_num": 3, "level": "L1.5", "category": "companion_db", "file": "DB.md", "line_start": 1, "line_end": 20, "section": "DB", "summary": "DB", "excerpt": "歷史分部追蹤"},
+            {"ref_num": 4, "level": "L1.5", "category": "companion_disclosure", "file": "2026H1.json", "line_start": 1, "line_end": 10, "section": "披露", "summary": "披露", "excerpt": "補充口徑"},
+            {"ref_num": 5, "level": "L1", "category": "expense_nature", "file": "q3.txt", "line_start": 50, "line_end": 65, "section": "按性質", "summary": "按性質", "excerpt": "僱員福利開支 32,585"},
+        ],
+    }
+    dpath = tmp_path / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+
+    res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period="FY2026Q3")
+    assert res["ok"] is True
+    brief = Path(res["brief_path"]).read_text(encoding="utf-8")
+    assert "L1 财报附注补充穿透" in brief
+    assert "2159.44" in brief
+    assert "7.46x" in brief or "7.5x" in brief  # (2317.17 + 2159.44) / 600 = 7.46
+    assert "16.97x" in brief or "17.0x" in brief  # 1700.0 / 100.18 = 16.97
+    assert "1537.89" in brief and "92.0" in brief
+    assert "3233.7" in brief
+    assert "真實而中肯" in brief
+    assert "need_evidence" in brief and "严禁" in brief
+    selected = cr._select_risk_evidence(dossier["evidence_registry"], budget_chars=8500)
+    sel_cats = {e["category"] for e in selected}
+    assert {"balance_notes", "companion_db", "companion_disclosure", "expense_nature"} <= sel_cats
+
