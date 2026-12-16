@@ -1,7 +1,7 @@
 # AGENTS.md — 项目知识
 
 > 给在这里干活与安装/运行本仓的 Agent 读。仓库全貌与人工上手见 `README.md`，这里放**安装执行顺序、轻量依赖护栏与会做错事的硬规则**。
-> 最后更新：2026-12-12
+> 最后更新：2026-12-16
 
 ## 一、这是什么
 
@@ -130,7 +130,7 @@ uv run --isolated --no-project --python 3.10 \
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
 
-当前基线：**invest-shared 245 / earnings-teardown 308 / risk-scan 169 / 3r-framework 193**（4 个核心 skill 合计 **915 passed**）+ **data-pipeline 155 passed**（全仓合计 **1070 passed**）。
+当前基线：**invest-shared 246 / earnings-teardown 308 / risk-scan 169 / 3r-framework 196**（4 个核心 skill 合计 **919 passed**）+ **data-pipeline 156 passed**（全仓合计 **1075 passed**）。
 测试数量**只许增不许减**；删文件不许删测试。
 
 ## 八、提交纪律
@@ -164,6 +164,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 单类股美股 `sec_xbrl` `dei` 股本封面行挤占 `FY` 配额修复 | 已完成并验证（2026-12-14，`data-pipeline v0.3.1`）：`sec_xbrl.py` 新增 `_has_statement_fields()` 并在 `_filter_by_years()` 与同日 `FY/Q` 去重时过滤仅含 `dei:EntityCommonStockSharesOutstanding` 封面股本的虚增 `FY` 行，防止 `SPGI`/`AAPL`/`MSFT` 等单类股美股 10 年资产负债表被腰斩及误覆盖 `10-Q`；同步 `field_mapper.py` `infer_fiscal_year_end()` 跳过 `fp_trusted` 封面行防错猜 `02-07`；全仓 **1065 passed**（910 + 155） |
 | 预编译快路径 3R 跨年定性深度与《商界局外人》10 年 5 方向资本配置补全（方案 A） | 已完成并验证（2026-12-14，`invest-shared v1.4.2` + `3r-framework v3.1.2`）：`dossier_core.py` 扩充 `ma_divestiture`/`capital_allocation`/`strategy_candor` 锚点、倒序年报分层窗口（近 1 中报 + 至多 4 年报，历史年报预留纵向配额）与电话会管理层 Q&A 关键词；`compile_ring.py` 新增 `_summarize_3r_check` 全 6 计算器摘要、`_build_outsiders_capital_ledger`（10 年 5 方向台账）与 `_select_qualitative_evidence`（跨年原文摘录与战略漂移 5 步核验）；`hydrate_ring.py` 落盘 `Right People` 10 年资本配置台账表；全仓 **1067 passed**（912 + 155） |
 | 预编译快路径跨环截断修复（`dossier_core` + `risk-scan` + `earnings-teardown`） | 已完成并验证（2026-12-14，`invest-shared v1.4.3` + `risk-scan v2.1.2` + `earnings-teardown v4.1.2`）：① `dossier_core.py` 扩充 L0 风险词、改公告按同桶日期降序、改 `build_note_index` 按最新中报+年报倒序分文件配额，并在 `render_dossier_markdown` 实现按分类轮询均衡配额与 `>24 KB` 省略提示；② `risk-scan` `compile_ring.py` 新增 `_summarize_run_bundle` 保留 `[1/8]`–`[8/8]` 全段（重点保 `[7/8]` 排险红灯/`[8/8]` Layer 1/告警/缺口）、修复 `0.0` 真零显示、输出全量公告统计与缺公告护栏、直嵌审计/承诺原文与附注地图并扩充 `risk_summary_for_3r.json`，`hydrate_ring.py` 在 `## 数据口径` 显式回填计算器 `gaps`/`zero_defaults`/`warnings`；③ `earnings-teardown` `compile_ring.py` 在 `brief_teardown.md` 完整内嵌三层滚动核心表、近五季资产负债表、`calc_verify.py` 质量穿透（比率桥/归属切割/转固监测）、同业对比、公告/电话会原文 L1/L1.5 摘录、附注地图与结构化 Wave-1 摘要，`hydrate_ring.py` 补全表 B（费用率/核心获现率/DSO-DIO）与表 C（存货/固定资产）且保持 `W1`/`W2` 零告警；全仓 **1070 passed**（915 + 155） |
+| P1 十年《商界局外人》资本配置全口径补全、同年季报排序与 `Q2` 反单季退化门禁 | 已完成并验证（2026-12-16，`data-pipeline v0.3.2` + `invest-shared v1.4.4` + `3r-framework v3.1.3`）：① `data-pipeline` `sec_xbrl.py` 与 `bundle_builder.py` 新增 `AcquisitionsPaid`/`DebtIssued`/`DebtRepaid`/`net_debt_issued` 透出至 `manifest.xbrl_supplemental`；② `invest-shared` `dossier_core.py` 升级 `_filing_year_desc_key` 精确识别完整日期与期次确保同年选最新季报（Q3 优先于 Q1），并对季报主摘录设 45% 上限防 10-Q 饿死最新年报；③ `3r-framework` 新增纯标准库 `scripts/capital_allocation.py`（接入 `compile_ring.py` 与 `cloud-manifest.txt`），补齐 `interest_bearing_debt` 优先有息负债、单位自适应 `xbrl_supplemental`、分红+回购+并购资金来源判定（`funding_verdict`）、诚实 `shares_span` 股本缩减+加权股本交叉核验、同匹配年份 SBC 占比及「`NOPAT ÷ 期末投入资本（含商誉）`」重大并购前后 ROIC 追踪；`hydrate_ring.py` 扩展 P1 资本配置表（含累计/变动列、OCF/SBC/净外部融资或净发债/含商誉 ROIC 行及汇总结论）并将 10 年累计 OCF/CapEx/FCF 入真值池；`report_assertions.py` `check_q2()` 严禁正文 P1 退化为单季切面；全仓 **1075 passed**（919 + 156） |
 
 ## 十、常见坑
 
