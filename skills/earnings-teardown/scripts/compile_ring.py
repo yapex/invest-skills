@@ -50,14 +50,27 @@ def _pct(val: Optional[float]) -> Optional[float]:
     return round(float(val), 1)
 
 
-def _build_bs_5q(bundle: dict[str, Any], period: str) -> list[dict[str, Any]]:
+def _build_bs_5q(
+    bundle: dict[str, Any],
+    period: str,
+    dossier: Optional[dict[str, Any]] = None,
+) -> list[dict[str, Any]]:
     cash_map = dict(_BIO.series(bundle, "cash_and_equivalents"))
+    td_map = dict(_BIO.series(bundle, "term_deposits"))
     debt_map = dict(_BIO.series(bundle, "interest_bearing_debt"))
     ar_map = dict(_BIO.series(bundle, "accounts_receivable"))
     inv_map = dict(_BIO.series(bundle, "inventory"))
     cl_map = dict(_BIO.series(bundle, "contract_liab")) or dict(_BIO.series(bundle, "deferred_revenue"))
     fa_map = dict(_BIO.series(bundle, "fixed_assets"))
     cip_map = dict(_BIO.series(bundle, "construction_in_progress"))
+
+    supp = (dossier or {}).get("filing_supplemental") or {}
+    supp_td_yi = (
+        supp.get("term_deposits_total_yi")
+        or supp.get("term_deposits_and_other_yi")
+        or supp.get("term_deposits_bs_total_yi")
+    )
+    eff_p = _BIO.canonical_period(period) or period
 
     all_periods = sorted(
         {p for p, _ in _BIO.series(bundle, "cash_and_equivalents")},
@@ -72,12 +85,24 @@ def _build_bs_5q(bundle: dict[str, Any], period: str) -> list[dict[str, Any]]:
     for p in chosen:
         c = cash_map.get(p)
         d = debt_map.get(p)
-        net_c = (c - d) if (isinstance(c, (int, float)) and isinstance(d, (int, float))) else None
+        cash_yi = _yi(c)
+        debt_yi = _yi(d)
+        net_c_yi = round(cash_yi - debt_yi, 2) if (cash_yi is not None and debt_yi is not None) else None
+        td_yi = _yi(td_map.get(p))
+        if td_yi is None and p == eff_p and isinstance(supp_td_yi, (int, float)):
+            td_yi = round(float(supp_td_yi), 2)
+        broad_net_yi = (
+            round(cash_yi + td_yi - debt_yi, 2)
+            if (cash_yi is not None and debt_yi is not None and td_yi is not None)
+            else None
+        )
         rows.append({
             "period": p,
-            "cash_yi": _yi(c),
-            "debt_yi": _yi(d),
-            "net_cash_yi": _yi(net_c),
+            "cash_yi": cash_yi,
+            "term_deposits_yi": td_yi,
+            "debt_yi": debt_yi,
+            "net_cash_yi": net_c_yi,
+            "broad_net_cash_yi": broad_net_yi,
             "ar_yi": _yi(ar_map.get(p)),
             "inventory_yi": _yi(inv_map.get(p)),
             "contract_liab_yi": _yi(cl_map.get(p)),
@@ -183,19 +208,26 @@ def _summarize_teardown_verify(calc_txt: str, max_chars: int = 5800) -> str:
 
 def _select_teardown_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 7500,
+    budget_chars: int = 12000,
 ) -> list[dict[str, Any]]:
     priority = {
         "transcript_remarks": 0,
         "transcript_qa": 1,
-        "transcript_quant": 2,
+        "expense_nature": 2,
+        "mda_profitability": 2,
         "segments": 3,
-        "rpo_backlog": 4,
-        "income_opex": 5,
-        "cashflow_capital": 6,
-        "commitments": 7,
-        "strategy_candor": 8,
-        "ma_divestiture": 9,
+        "cashflow_capital": 4,
+        "balance_notes": 5,
+        "transcript_prior": 6,
+        "companion_disclosure": 6,
+        "companion_quotes": 7,
+        "companion_db": 7,
+        "rpo_backlog": 8,
+        "income_opex": 9,
+        "transcript_quant": 10,
+        "commitments": 11,
+        "ma_divestiture": 12,
+        "strategy_candor": 13,
     }
     ordered = sorted(
         list(evidence_registry),
@@ -253,7 +285,7 @@ def _build_brief_teardown(
         "- **W2 中文 STE 100% 硬红线（极重要，违例告警）**：",
         "  1. 正文每句 ≤ 45 字（上限 60 字），**0 个** ≥3 逗号/分号的长句；",
         "  2. **0 个「被」字**（全改为主动句），**0 个弱动词**（禁：`进行`、`作出`、`呈现`、`录得`、`予以`、`加以`）；",
-        "  3. **0 个黑话比喻与夸张词**（禁：`显著`/`大幅`/`飙升`/`暴涨`/`暴跌`/`安全垫`/`勾稽`/`穿透`/`斜率`/`放量`/`退坡`/`黑箱`/`硬闸`/`留痕`/`锚点`/`闭环`/`托底`/`门槛`/`阵痛`/`现金牛`）；",
+        "  3. **0 个黑话比喻与夸张词**（禁：`显著`/`大幅`/`飙升`/`暴涨`/`暴跌`/`安全垫`/`勾稽`/`穿透`/`斜率`/`放量`/`退坡`/`黑箱`/`硬闸`/`留痕`/`锚点`/`闭环`/`托底`/`门槛`/`阵痛`/`现金牛`/`失速`/`造血`/`吞噬`/`反超`/`拖累`）；",
         "  4. 英文缩写（如 `TTM`、`OCF`、`FCF`、`CapEx`、`SBC`、`PE`、`DSO`、`DIO`）首次出现必附中文全称；",
         "  5. 正文只用 `[1]`、`[2]` 轻量编号，**禁止写裸文件名（`.txt`/`.pdf`）、`L行号` 或 `[call ...]`**（全部留给水合器放入文末 `### 3.3`）。",
         "  - *反例*：公司营收**呈现显著**增长，**被**新业务推动，毛利率**大幅**扩张。",
@@ -278,7 +310,7 @@ def _build_brief_teardown(
         ("营业收入", "revenue_yi", "revenue_pct", ""),
         ("毛利", "gross_profit_yi", "gross_profit_pct", ""),
         ("毛利率", "gross_margin_pct", None, "%"),
-        ("营业利润", "operating_profit_yi", None, ""),
+        ("营业利润", "operating_profit_yi", "operating_profit_pct", ""),
         ("营业利润率", "operating_margin_pct", None, "%"),
         ("核心利润", "core_profit_yi", "core_profit_pct", ""),
         ("核心利润率", "core_margin_pct", None, "%"),
@@ -309,18 +341,34 @@ def _build_brief_teardown(
 
     bs_rows = summary.get("bs_5q") or []
     if bs_rows:
-        lines.extend([
-            "",
-            f"## 近五季度资产负债表追踪（{amt}）",
-            "| 期末期次 | 现金 | 有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 | 在建工程 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ])
-        for row in bs_rows:
-            lines.append(
-                f"| {row['period']} | {_fmt_td(row.get('cash_yi'))} | {_fmt_td(row.get('debt_yi'))} | "
-                f"{_fmt_td(row.get('net_cash_yi'))} | {_fmt_td(row.get('ar_yi'))} | {_fmt_td(row.get('inventory_yi'))} | "
-                f"{_fmt_td(row.get('contract_liab_yi'))} | {_fmt_td(row.get('fixed_assets_yi'))} | {_fmt_td(row.get('cip_yi'))} |"
-            )
+        has_td = any(r.get("term_deposits_yi") is not None for r in bs_rows)
+        if has_td:
+            lines.extend([
+                "",
+                f"## 近五季度资产负债表追踪（{amt}，含定期存款广义净现金）",
+                "| 期末期次 | 现金 | 定期存款及其他 | 有息负债 | 广义净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 | 在建工程 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for row in bs_rows:
+                bnc = row.get("broad_net_cash_yi") if row.get("broad_net_cash_yi") is not None else row.get("net_cash_yi")
+                lines.append(
+                    f"| {row['period']} | {_fmt_td(row.get('cash_yi'))} | {_fmt_td(row.get('term_deposits_yi'))} | {_fmt_td(row.get('debt_yi'))} | "
+                    f"{_fmt_td(bnc)} | {_fmt_td(row.get('ar_yi'))} | {_fmt_td(row.get('inventory_yi'))} | "
+                    f"{_fmt_td(row.get('contract_liab_yi'))} | {_fmt_td(row.get('fixed_assets_yi'))} | {_fmt_td(row.get('cip_yi'))} |"
+                )
+        else:
+            lines.extend([
+                "",
+                f"## 近五季度资产负债表追踪（{amt}）",
+                "| 期末期次 | 现金 | 有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 | 在建工程 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for row in bs_rows:
+                lines.append(
+                    f"| {row['period']} | {_fmt_td(row.get('cash_yi'))} | {_fmt_td(row.get('debt_yi'))} | "
+                    f"{_fmt_td(row.get('net_cash_yi'))} | {_fmt_td(row.get('ar_yi'))} | {_fmt_td(row.get('inventory_yi'))} | "
+                    f"{_fmt_td(row.get('contract_liab_yi'))} | {_fmt_td(row.get('fixed_assets_yi'))} | {_fmt_td(row.get('cip_yi'))} |"
+                )
 
     lines.extend([
         "",
@@ -376,7 +424,39 @@ def _build_brief_teardown(
         for ann in routine_anns[:15]:
             lines.append(f"  - [公告] {ann.get('date') or ''} {ann['title']}".strip())
 
-    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=7500)
+    supp = dossier.get("filing_supplemental") or {}
+    supp_bits: list[str] = []
+    for sk, lbl in (
+        ("non_ifrs_op_sq_yi", "单季 Non-IFRS 经营盈利"),
+        ("non_ifrs_ex_ai_op_yi", "剔除新AI产品经营盈利"),
+        ("non_ifrs_np_sq_yi", "单季 Non-IFRS 归母净利"),
+        ("non_ifrs_np_ytd_yi", "累计 Non-IFRS 归母净利"),
+        ("capex_accrual_sq_yi", "单季权责资本开支"),
+        ("capex_accrual_ytd_yi", "累计权责资本开支"),
+        ("capex_cash_sq_yi", "单季现金资本开支"),
+        ("fcf_sq_yi", "单季自由现金流"),
+        ("fcf_ex_prepay_sq_yi", "剔除算力预付款后 FCF"),
+        ("prepayments_yi", "预付款项及按金"),
+        ("term_deposits_and_other_yi", "定期存款及其他"),
+        ("goodwill_yi", "账面商誉"),
+        ("goodwill_addition_yi", "本期新增商誉"),
+        ("interest_expense_yi", "累计利息支出"),
+    ):
+        if supp.get(sk) is not None:
+            supp_bits.append(f"{lbl} {supp[sk]} {amt}")
+    if supp_bits:
+        lines.extend(["", "## L1 附注与经营补充数据（原文直抽，已纳入真值池）", "- " + "｜".join(supp_bits)])
+
+    prior_items = dossier.get("prior_tracking_items") or []
+    lines.append("\n## 上期跟踪项核销台账（严禁编造不存在的上期编号）")
+    if prior_items:
+        for it in prior_items[:15]:
+            lines.append(f"- `{it['id']}`（`{it['file']}` L{it['line']}）：{it['text']}")
+        lines.append("- **核销要求**：`prior_tracking` 必须逐条对照以上真实编号给出本期核查进展。")
+    else:
+        lines.append("- ⚠️ 本期未传入结构化上期跟踪台账；`prior_tracking` 块只能写「本期无预置上期跟踪台账，新建下期跟踪项如下：...」，**严禁编造**假上期跟踪编号或历史预期。")
+
+    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=12000)
     lines.append("\n## 分部、费用、资产与电话会 L1/L1.5 一手原文摘录（正文仅用 `[1]`/`[2]` 引用）")
     if curated_ev:
         for ev in curated_ev:
@@ -436,10 +516,10 @@ def _build_brief_teardown(
         "| 1. 对应议题一 | 量化作废阈值（如连续两季毛利率跌破 35%） | FY2026 年报 | 重估判断 |",
         "| 2. 对应议题二 | 量化作废阈值 | FY2026 年报 | 重估判断 |",
         "<!-- BLOCK: silence_rows -->",
-        "| 口径切换 | 本期无 | 下期年报核实 |",
+        "| 口径切换 | 本期无（写「未披露/沉默」前须核对 L1 摘录与附注地图如业务合并/按性质划分开支/预付款项，已披露禁写沉默） | 下期年报核实 |",
         "| 缺席量化指引 | 管理层未给出明年费用率区间 | 下期年报核实 |",
         "<!-- BLOCK: prior_tracking -->",
-        "1. **上期跟踪项 1**。本期核查结果。",
+        "1. **跟踪项（仅引用上方真实编号，无台账则标新建下期跟踪项）**。本期核查结果。",
         "```",
     ])
     return "\n".join(lines) + "\n"
@@ -530,8 +610,14 @@ def compile_ring(
             if (isinstance(int_raw, (int, float)) and isinstance(rev_raw, (int, float)) and float(rev_raw))
             else None
         )
+        ocf_raw = v.get("operating_cash_flow")
         ocf_core = v.get("ocf_to_core")
         ocf_par = v.get("ocf_to_parent")
+        ocf_op = (
+            round(float(ocf_raw) / float(op_raw), 2)
+            if (isinstance(ocf_raw, (int, float)) and isinstance(op_raw, (int, float)) and float(op_raw) != 0.0)
+            else None
+        )
         return {
             "revenue_yi": _yi(rev_raw),
             "operating_cost_yi": _yi(v.get("operating_cost")),
@@ -544,7 +630,7 @@ def compile_ring(
             "operating_profit_yi": _yi(op_raw),
             "core_profit_yi": _yi(v.get("core_profit")),
             "parent_np_yi": _yi(v.get("parent_net_profit")),
-            "ocf_yi": _yi(v.get("operating_cash_flow")),
+            "ocf_yi": _yi(ocf_raw),
             "capex_yi": _yi(abs(float(cap_raw))) if isinstance(cap_raw, (int, float)) else None,
             "fcf_yi": _yi(v.get("free_cash_flow")),
             "capex_basis": v.get("capex_basis"),
@@ -557,6 +643,7 @@ def compile_ring(
             "core_margin_pct": _pct(v.get("core_profit_margin")),
             "net_margin_pct": _pct(v.get("parent_net_margin")),
             "ocf_to_core": round(float(ocf_core), 2) if isinstance(ocf_core, (int, float)) else None,
+            "ocf_to_op": ocf_op,
             "ocf_to_parent": round(float(ocf_par), 2) if isinstance(ocf_par, (int, float)) else None,
         }
 
@@ -580,6 +667,14 @@ def compile_ring(
     _, close_val = _BIO.series(bundle, "close")[-1] if _BIO.series(bundle, "close") else (None, None)
     _, shares_val = _BIO.series(bundle, "total_shares")[-1] if _BIO.series(bundle, "total_shares") else (None, None)
 
+    def _chg_pct(cur_v: Any, ref_v: Any) -> Optional[float]:
+        if isinstance(cur_v, (int, float)) and isinstance(ref_v, (int, float)) and ref_v != 0:
+            return round((float(cur_v) - float(ref_v)) / abs(float(ref_v)) * 100.0, 1)
+        return None
+
+    sq_yoy_vals = sq_raw.get("yoy_values") or {}
+    sq_qoq_vals = sq_raw.get("qoq_values") or {}
+
     summary = {
         "ok": ok_calc,
         "company": meta.get("company") or meta.get("code") or "",
@@ -599,11 +694,12 @@ def compile_ring(
             "yoy_period": sq_raw.get("yoy_period") or "",
             "qoq_period": sq_raw.get("qoq_period") or "",
             "values": _pack_vals(sq_vals),
-            "yoy_values": _pack_vals(sq_raw.get("yoy_values") or {}),
-            "qoq_values": _pack_vals(sq_raw.get("qoq_values") or {}),
+            "yoy_values": _pack_vals(sq_yoy_vals),
+            "qoq_values": _pack_vals(sq_qoq_vals),
             "yoy": {
                 "revenue_pct": _pct(sq_yoy.get("revenue")),
                 "gross_profit_pct": _pct(sq_yoy.get("gross_profit")),
+                "operating_profit_pct": _pct(sq_yoy.get("operating_profit")) if sq_yoy.get("operating_profit") is not None else _chg_pct(sq_vals.get("operating_profit"), sq_yoy_vals.get("operating_profit")),
                 "core_profit_pct": _pct(sq_yoy.get("core_profit")),
                 "parent_np_pct": _pct(sq_yoy.get("parent_net_profit")),
                 "ocf_pct": _pct(sq_yoy.get("operating_cash_flow")),
@@ -612,6 +708,7 @@ def compile_ring(
             "qoq": {
                 "revenue_pct": _pct(sq_qoq.get("revenue")),
                 "gross_profit_pct": _pct(sq_qoq.get("gross_profit")),
+                "operating_profit_pct": _pct(sq_qoq.get("operating_profit")) if sq_qoq.get("operating_profit") is not None else _chg_pct(sq_vals.get("operating_profit"), sq_qoq_vals.get("operating_profit")),
                 "core_profit_pct": _pct(sq_qoq.get("core_profit")),
                 "parent_np_pct": _pct(sq_qoq.get("parent_net_profit")),
                 "ocf_pct": _pct(sq_qoq.get("operating_cash_flow")),
@@ -644,7 +741,7 @@ def compile_ring(
             "ttm_vs_fy_prev": ann_raw.get("ttm_vs_fy_prev") or {},
             "overlap_warning": ann_raw.get("overlap_warning"),
         },
-        "bs_5q": _build_bs_5q(bundle, eff_period),
+        "bs_5q": _build_bs_5q(bundle, eff_period, dossier=dossier),
         "quality_checks": calc_json.get("quality_checks") or {},
         "identities": calc_json.get("identities") or [],
         "triggered_adapters": _detect_adapters(bundle),

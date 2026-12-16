@@ -93,12 +93,18 @@ def _render_core_kpi_table(summary: dict[str, Any]) -> str:
         else "注：近 4 季滚动（TTM）与年报对照均按同一本位币计量。"
     )
 
+    has_core = any(d.get("core_profit_yi") is not None for d in (sq_v, ttm, *ann[:2]))
+    prof_lbl = "核心利润（利润率）" if has_core else "营业利润（核心利润缺项回退）（利润率）"
+    prof_val_k = "core_profit_yi" if has_core else "operating_profit_yi"
+    prof_pct_k = "core_margin_pct" if has_core else "operating_margin_pct"
+    prof_yoy_k = "core_profit_pct" if has_core else "operating_profit_pct"
+
     lines = [
         f"| 核心指标（{amt}，除标注外） | {col1} | {col2} | {col3} | 前两年年报（{fy_hdr}） |",
         "|---|---:|---:|---:|---:|",
         f"| 营业收入 | {_fmt_num(sq_v.get('revenue_yi'))} | {_chg('revenue_pct')} | {_fmt_num(ttm.get('revenue_yi'))} | {_fy_pair('revenue_yi')} |",
         f"| 毛利（毛利率） | {_fmt_num(sq_v.get('gross_profit_yi'))}（{_fmt_pct(sq_v.get('gross_margin_pct'))}） | {_chg('gross_profit_pct')} | {_fmt_num(ttm.get('gross_profit_yi'))}（{_fmt_pct(ttm.get('gross_margin_pct'))}） | {_fy_pair('gross_margin_pct', True)} |",
-        f"| 核心利润（利润率） | {_fmt_num(sq_v.get('core_profit_yi'))}（{_fmt_pct(sq_v.get('core_margin_pct'))}） | {_chg('core_profit_pct')} | {_fmt_num(ttm.get('core_profit_yi'))}（{_fmt_pct(ttm.get('core_margin_pct'))}） | {_fy_pair('core_margin_pct', True)} |",
+        f"| {prof_lbl} | {_fmt_num(sq_v.get(prof_val_k))}（{_fmt_pct(sq_v.get(prof_pct_k))}） | {_chg(prof_yoy_k)} | {_fmt_num(ttm.get(prof_val_k))}（{_fmt_pct(ttm.get(prof_pct_k))}） | {_fy_pair(prof_pct_k, True)} |",
         f"| 归母净利润（净利率） | {_fmt_num(sq_v.get('parent_np_yi'))}（{_fmt_pct(sq_v.get('net_margin_pct'))}） | {_chg('parent_np_pct')} | {_fmt_num(ttm.get('parent_np_yi'))}（{_fmt_pct(ttm.get('net_margin_pct'))}） | {_fy_pair('net_margin_pct', True)} |",
         f"| 经营活动现金流（OCF）/ 自由现金流（FCF） | {_fmt_num(sq_v.get('ocf_yi'))} / {_fmt_num(sq_v.get('fcf_yi'))} | {_chg('ocf_pct')} | {_fmt_num(ttm.get('ocf_yi'))} / {_fmt_num(ttm.get('fcf_yi'))} | {_fy_pair('fcf_yi')} |",
         "",
@@ -127,11 +133,13 @@ def _render_appendix_tables(summary: dict[str, Any]) -> str:
         f"| 科目 | {sq.get('period')} 单期 | {sq.get('yoy_period') or '上年同期'} | 同比 | {sq.get('qoq_period') or '上期参考'} | TTM | {a1['period']} | {a0['period']} |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    has_core = any(d.get("core_profit_yi") is not None for d in (sq_v, ttm, a1, a0))
+    prof_row = ("核心利润", "core_profit_yi", "core_profit_pct") if has_core else ("营业利润（核心利润缺项回退）", "operating_profit_yi", "operating_profit_pct")
     for lbl, key, ykey in (
         ("营业收入", "revenue_yi", "revenue_pct"),
         ("营业成本", "operating_cost_yi", None),
         ("毛利", "gross_profit_yi", "gross_profit_pct"),
-        ("核心利润", "core_profit_yi", "core_profit_pct"),
+        prof_row,
         ("归母净利润", "parent_np_yi", "parent_np_pct"),
         ("经营现金流", "ocf_yi", "ocf_pct"),
         ("自由现金流", "fcf_yi", "fcf_pct"),
@@ -155,11 +163,18 @@ def _render_appendix_tables(summary: dict[str, Any]) -> str:
         lines.append(
             f"| 研发费用率 | {_fmt_pct(sq_v.get('rd_rate_pct'))} | {_fmt_pct(yoy_v.get('rd_rate_pct'))} | {_fmt_pct(ttm.get('rd_rate_pct'))} | {_fmt_pct(a1.get('rd_rate_pct'))} | {_fmt_pct(a0.get('rd_rate_pct'))} |"
         )
-    lines.extend([
-        f"| 核心利润率 | {_fmt_pct(sq_v.get('core_margin_pct'))} | {_fmt_pct(yoy_v.get('core_margin_pct'))} | {_fmt_pct(ttm.get('core_margin_pct'))} | {_fmt_pct(a1.get('core_margin_pct'))} | {_fmt_pct(a0.get('core_margin_pct'))} |",
-        f"| 净利率 | {_fmt_pct(sq_v.get('net_margin_pct'))} | {_fmt_pct(yoy_v.get('net_margin_pct'))} | {_fmt_pct(ttm.get('net_margin_pct'))} | {_fmt_pct(a1.get('net_margin_pct'))} | {_fmt_pct(a0.get('net_margin_pct'))} |",
-        f"| 核心利润获现率 | {_fmt_num(sq_v.get('ocf_to_core'))} | {_fmt_num(yoy_v.get('ocf_to_core'))} | {_fmt_num(ttm.get('ocf_to_core'))} | {_fmt_num(a1.get('ocf_to_core'))} | {_fmt_num(a0.get('ocf_to_core'))} |",
-    ])
+    if has_core:
+        lines.extend([
+            f"| 核心利润率 | {_fmt_pct(sq_v.get('core_margin_pct'))} | {_fmt_pct(yoy_v.get('core_margin_pct'))} | {_fmt_pct(ttm.get('core_margin_pct'))} | {_fmt_pct(a1.get('core_margin_pct'))} | {_fmt_pct(a0.get('core_margin_pct'))} |",
+            f"| 净利率 | {_fmt_pct(sq_v.get('net_margin_pct'))} | {_fmt_pct(yoy_v.get('net_margin_pct'))} | {_fmt_pct(ttm.get('net_margin_pct'))} | {_fmt_pct(a1.get('net_margin_pct'))} | {_fmt_pct(a0.get('net_margin_pct'))} |",
+            f"| 核心利润获现率 | {_fmt_num(sq_v.get('ocf_to_core'))} | {_fmt_num(yoy_v.get('ocf_to_core'))} | {_fmt_num(ttm.get('ocf_to_core'))} | {_fmt_num(a1.get('ocf_to_core'))} | {_fmt_num(a0.get('ocf_to_core'))} |",
+        ])
+    else:
+        lines.extend([
+            f"| 营业利润率 | {_fmt_pct(sq_v.get('operating_margin_pct'))} | {_fmt_pct(yoy_v.get('operating_margin_pct'))} | {_fmt_pct(ttm.get('operating_margin_pct'))} | {_fmt_pct(a1.get('operating_margin_pct'))} | {_fmt_pct(a0.get('operating_margin_pct'))} |",
+            f"| 净利率 | {_fmt_pct(sq_v.get('net_margin_pct'))} | {_fmt_pct(yoy_v.get('net_margin_pct'))} | {_fmt_pct(ttm.get('net_margin_pct'))} | {_fmt_pct(a1.get('net_margin_pct'))} | {_fmt_pct(a0.get('net_margin_pct'))} |",
+            f"| 营业利润获现率 | {_fmt_num(sq_v.get('ocf_to_op'))} | {_fmt_num(yoy_v.get('ocf_to_op'))} | {_fmt_num(ttm.get('ocf_to_op'))} | {_fmt_num(a1.get('ocf_to_op'))} | {_fmt_num(a0.get('ocf_to_op'))} |",
+        ])
     turn_notes: list[str] = []
     if ttm.get("dso_days") is not None:
         turn_notes.append(f"近 4 季滚动（TTM）应收账款周转天数（DSO）为 {_fmt_num(ttm.get('dso_days'), ' 天')}。")
@@ -167,20 +182,40 @@ def _render_appendix_tables(summary: dict[str, Any]) -> str:
         turn_notes.append(f"近 4 季滚动（TTM）存货周转天数（DIO）为 {_fmt_num(ttm.get('dio_days'), ' 天')}。")
     if turn_notes:
         lines.extend(["", " ".join(turn_notes)])
-    lines.extend([
-        "",
-        f"#### 表 C：近五季度资产负债表追踪（单位：{amt}）",
-        "",
-        "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
-    ])
-    for row in summary.get("bs_5q") or []:
-        lines.append(
-            f"| {row['period']} | {_fmt_num(row.get('cash_yi'))} | {_fmt_num(row.get('debt_yi'))} | "
-            f"{_fmt_num(row.get('net_cash_yi'))} | {_fmt_num(row.get('ar_yi'))} | "
-            f"{_fmt_num(row.get('inventory_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} | "
-            f"{_fmt_num(row.get('fixed_assets_yi'))} |"
-        )
+    bs_rows = summary.get("bs_5q") or []
+    has_td = any(isinstance(r, dict) and r.get("term_deposits_yi") is not None for r in bs_rows)
+    if has_td:
+        lines.extend([
+            "",
+            f"#### 表 C：近五季度资产负债表追踪（单位：{amt}，含定期存款广义净现金）",
+            "",
+            "| 期末期次 | 现金及等价物 | 定期存款及其他 | 总有息负债 | 广义净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for row in bs_rows:
+            bnc = row.get("broad_net_cash_yi") if row.get("broad_net_cash_yi") is not None else row.get("net_cash_yi")
+            lines.append(
+                f"| {row['period']} | {_fmt_num(row.get('cash_yi'))} | {_fmt_num(row.get('term_deposits_yi'))} | {_fmt_num(row.get('debt_yi'))} | "
+                f"{_fmt_num(bnc)} | {_fmt_num(row.get('ar_yi'))} | "
+                f"{_fmt_num(row.get('inventory_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} | "
+                f"{_fmt_num(row.get('fixed_assets_yi'))} |"
+            )
+        lines.extend(["", "注：广义净现金 = 现金及等价物 + 定期存款及其他 - 总有息负债。"])
+    else:
+        lines.extend([
+            "",
+            f"#### 表 C：近五季度资产负债表追踪（单位：{amt}）",
+            "",
+            "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for row in bs_rows:
+            lines.append(
+                f"| {row['period']} | {_fmt_num(row.get('cash_yi'))} | {_fmt_num(row.get('debt_yi'))} | "
+                f"{_fmt_num(row.get('net_cash_yi'))} | {_fmt_num(row.get('ar_yi'))} | "
+                f"{_fmt_num(row.get('inventory_yi'))} | {_fmt_num(row.get('contract_liab_yi'))} | "
+                f"{_fmt_num(row.get('fixed_assets_yi'))} |"
+            )
     return "\n".join(lines)
 
 
@@ -285,6 +320,14 @@ def _extract_ground_truth(summary: dict[str, Any], dossier: Optional[dict[str, A
             val = d.get(src_k)
             if isinstance(val, (int, float)):
                 ring_gt.setdefault(dst_k, []).append(float(val))
+    for row in summary.get("bs_5q") or []:
+        if isinstance(row, dict):
+            c_v = row.get("cash_yi")
+            td_v = row.get("term_deposits_yi")
+            if isinstance(c_v, (int, float)) and isinstance(td_v, (int, float)):
+                ring_gt.setdefault("cash", []).append(round(float(c_v) + float(td_v), 2))
+            if isinstance(row.get("broad_net_cash_yi"), (int, float)):
+                ring_gt.setdefault("cash", []).append(float(row["broad_net_cash_yi"]))
     pool = (dossier or {}).get("ground_truth_pool") or {}
     return _HC.merge_ground_truth_pools(pool, ring_gt)
 
@@ -457,6 +500,9 @@ def hydrate_ring(
         "ste_diagnostics": {
             "total_sents": ste_diag["total_sents"],
             "long_sents_count": len(ste_diag["long_sents"]),
+            "jargon": list(ste_diag.get("jargon") or []),
+            "passive": list(ste_diag.get("passive") or []),
+            "weak_verbs": list(ste_diag.get("weak_verbs") or []),
             "has_violations": ste_diag["has_violations"],
         },
         "w1_auto_annotated": w1_added,

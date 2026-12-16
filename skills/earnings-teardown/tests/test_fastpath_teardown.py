@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 SAMPLE_BUNDLE = SKILL_DIR / "examples" / "sample-bundle.json"
@@ -462,4 +464,163 @@ def test_teardown_brief_full_context_and_hydrated_appendix_tables(tmp_path: Path
     assert "| 核心利润获现率 |" in rep_md
     assert "应收账款周转天数（DSO）" in rep_md
     assert "| 期末期次 | 总现金及等价物 | 总有息负债 | 净现金 | 应收账款 | 存货 | 合同负债 | 固定资产 |" in rep_md
+
+
+def test_teardown_broad_net_cash_core_profit_fallback_and_prior_tracking(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("et_compile_test", SCRIPTS_DIR / "compile_ring.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b = dict(raw)
+    b["meta"] = dict(raw["meta"], market="hk", currency="CNY", data_through="FY2026Q3")
+    b["fields"] = json.loads(json.dumps(raw["fields"]))
+    # Set HK balance sheet narrow cash=2317.17, debt=5391.29, while supplemental term_deposits_total_yi=2940.10
+    b_unit = b["fields"]["cash_and_equivalents"].get("unit", "CNY_mn")
+    mult = 100.0 if b_unit.endswith("_mn") else 1e8
+    b["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17 * mult, "period_end": "2026-09-30"}
+    b["fields"].setdefault("interest_bearing_debt", {"unit": b_unit, "cumulative": False, "values": {}})
+    b["fields"]["interest_bearing_debt"]["values"]["FY2026Q3"] = {"value": 5391.29 * mult, "period_end": "2026-09-30"}
+
+    mat_dir = tmp_path / "materials"
+    tr_dir = mat_dir / "transcripts"
+    tr_dir.mkdir(parents=True)
+    (tr_dir / "2026Q3_transcript_L1.md").write_text(
+        "\n".join([
+            "# 2026Q3",
+            "来源: 官方业绩会",
+            "URL: https://example.com/ir",
+            "拉取日: 2026-12-16",
+            "层级: L1",
+            "Q&A: WorkBuddy reasoning.",
+        ]),
+        encoding="utf-8",
+    )
+
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "quote_currency": "HKD", "period": "FY2026Q3", "as_of": "2026-12-11", "materials_dir": str(mat_dir)},
+        "issues": [],
+        "transcript_meta": {"status": "ok", "file": "2026Q3_transcript_L1.md", "body_period": "FY2026Q3", "has_qa": True, "nav_noise_stripped": 0},
+        "filing_supplemental": {
+            "term_deposits_total_yi": 2940.10,
+            "term_deposits_and_other_yi": 2940.10,
+            "non_ifrs_op_sq_yi": 680.73,
+            "non_ifrs_ex_ai_op_yi": 833.0,
+            "prepayments_yi": 3233.70,
+            "capex_accrual_sq_yi": 814.33,
+            "capex_cash_sq_yi": 651.0,
+            "fcf_sq_yi": -691.0,
+            "fcf_ex_prepay_sq_yi": 169.0,
+        },
+        "prior_tracking_items": [
+            {"id": "TX-001", "file": "DB.md", "line": 12, "text": "- TX-001: 跟踪 AI 基础设施折旧对毛利率影响"},
+        ],
+        "ground_truth_pool": {
+            "operating_profit": [591.0, 680.73, 833.0, 2200.0, 2000.0],
+            "fcf": [-691.0, 169.0],
+        },
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "expense_nature", "file": "q3.txt", "line_start": 1658, "line_end": 1685, "section": "3 按性質劃分的開支", "summary": "按性质开支", "excerpt": "僱員福利開支 32,585 技術基礎設施 19,991"},
+            {"ref_num": 2, "level": "L1.5", "category": "transcript_qa", "file": "2026Q3_transcript_L1.md", "line_start": 288, "line_end": 320, "section": "Q&A", "summary": "管理层 Q&A", "excerpt": "WorkBuddy reasoning & AI infra spend"},
+            {"ref_num": 3, "level": "L1.5", "category": "transcript_prior", "file": "2026Q2_transcript_ir.md", "line_start": 10, "line_end": 30, "section": "Prior Q2", "summary": "上季电话会", "excerpt": "Q2 capex lump sum"},
+        ],
+    }
+
+    bs_5q = cr._build_bs_5q(b, "FY2026Q3", dossier=dossier)
+    assert bs_5q[0]["period"] == "FY2026Q3"
+    assert bs_5q[0]["term_deposits_yi"] == pytest.approx(2940.10, abs=0.05)
+    # broad_net_cash = 2317.17 + 2940.10 - 5391.29 = -134.02 (matches filing -137.02 class, NOT -3074 narrow!)
+    assert bs_5q[0]["broad_net_cash_yi"] == pytest.approx(-134.02, abs=0.5)
+
+    bpath = tmp_path / "hk_td_bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+    dpath = tmp_path / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    out_dir = tmp_path / "compiled"
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period="FY2026Q3")
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "TX-001" in brief
+    assert "32,585" in brief and "169.0" in brief
+    assert "失速" in brief and "造血" in brief and "吞噬" in brief
+
+    # Hydrate with missing core_profit across all periods => falls back cleanly to 营业利润 instead of blank '—（—）'
+    sum_path = out_dir / "precalc" / "teardown_summary.json"
+    summary = json.loads(sum_path.read_text(encoding="utf-8"))
+    for blk in (summary["sq"]["values"], summary["ttm"], *summary["annuals"]):
+        blk["core_profit_yi"] = None
+        blk["core_margin_pct"] = None
+        blk["ocf_to_core"] = None
+    sum_path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+
+    j_path = tmp_path / "j_td.md"
+    j_path.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"accounting_standard": "IFRS", "report_period_label": "2026 年第三季度", "dynamic_lens": "AI 算力投入与利润分化", "verdict_summary": "公司主业盈利稳健。算力采购导致单季自由现金流转负。"}
+```
+<!-- BLOCK: core_overview -->
+单季营业利润维持稳健，剔除算力采购预付款后自由现金流（FCF）转为 169.00 亿元 [1][2]。
+
+<!-- BLOCK: issues_list -->
+1. **议题一（AI 算力开支与盈利能力）**：技术基础设施成本增长，剔除预付后自由现金流（FCF）为 169.00 亿元 [1]。
+2. **议题二（现金流与资产负债表）**：期末现金 2317.17 亿元与定期存款 2940.10 亿元覆盖短期需求 [2]。
+
+<!-- BLOCK: open_question -->
+下期年报核查算力预付款交付进度。
+
+<!-- BLOCK: issues_detail -->
+### 1.1 议题一：AI 算力开支与盈利能力
+
+**异动起点**。技术基础设施与研发支出同比增加 [1]。
+
+**核查路径与假设检验**。我们核查按性质划分开支与电话会口径。
+
+- **假设 A（新 AI 投入阶段性影响营业利润）→ 已证实。** 附注确认雇员与基础设施成本变化，管理层说明推理算力投入节奏 [1][2]。
+
+**分层判断与护城河含义**。
+- **L1 财报实锤层**：按性质划分的开支表列明基础设施成本明细 [1]。
+- **L2/L3 推论与披露缺口**：电话会说明新业务仍处投入期 [2]。
+- **对护城河的实质影响**：主业竞争力保持稳固。
+
+> **延伸关注点（暂未展开，可按需追问）**：
+> 1. **算力折旧节奏**。关注下期年报明细。
+
+<!-- BLOCK: baseline_and_valuation -->
+- **常规业务支柱**。核心业务增长稳健，近 4 季滚动（TTM）趋势稳定 [1]。
+- **费用控制与权益归属**。一般费用管理平稳，权益归属清晰。
+- **资本开支与资产安全**。定期存款与现金储备充足，短期偿债压力可控。
+- **当前估值参考**：市值与市盈率（PE）仅作客观对照，不构成买卖建议。
+
+**已核实、影响不大的次要波动（确认全表已查明，不占用正文篇幅）**：
+1. **利息收入微调**。对核心盈利影响有限。
+
+<!-- BLOCK: falsify_rows -->
+| 1. 盈利与投入匹配 | 连续两季营业利润率低于 22% | FY2026 年报 | 重估投入产出比 |
+| 2. 广义现金流充裕 | 连续两季自由现金流低于 100 亿元 | FY2026 年报 | 复核现金调度节奏 |
+
+<!-- BLOCK: silence_rows -->
+| 未来算力指引 | 管理层未给出明年资本开支具体数字 | 下期年报核实 |
+
+<!-- BLOCK: prior_tracking -->
+1. **TX-001**。基础设施折旧增加已在三季报附注体现，下期继续跟踪。
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_hk.md"
+    hp = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_path), "--out", str(out_md), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stdout + "\n" + hp.stderr
+    h_res = json.loads(hp.stdout)
+    assert "ste_diagnostics" in h_res and "jargon" in h_res["ste_diagnostics"]
+    rep_md = out_md.read_text(encoding="utf-8")
+    assert "营业利润（核心利润缺项回退）" in rep_md
+    assert "定期存款及其他" in rep_md and "广义净现金" in rep_md
+    assert "核心利润（利润率） | —（—）" not in rep_md
 
