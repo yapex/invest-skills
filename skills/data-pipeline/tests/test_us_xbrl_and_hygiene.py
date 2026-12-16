@@ -452,3 +452,137 @@ def test_sec_xbrl_dei_cover_rows_do_not_halve_balance_sheet_years(
     for yr in range(2016, 2026):
         assert f"FY{yr}" in ta_vals, f"missing FY{yr} in total_assets"
         assert f"FY{yr}" in ts_vals, f"missing FY{yr} in total_shares"
+
+
+def test_us_xbrl_extracts_acquisitions_and_debt_issuance_into_supplemental(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    sec_provider = SecXbrlProvider(config=cfg)
+
+    us_gaap: dict[str, Any] = {
+        "Revenues": {"units": {"USD": []}},
+        "CostOfRevenue": {"units": {"USD": []}},
+        "GrossProfit": {"units": {"USD": []}},
+        "SellingGeneralAndAdministrativeExpense": {"units": {"USD": []}},
+        "OperatingIncomeLoss": {"units": {"USD": []}},
+        "IncomeTaxExpenseBenefit": {"units": {"USD": []}},
+        "NetIncomeLoss": {"units": {"USD": []}},
+        "Assets": {"units": {"USD": []}},
+        "Liabilities": {"units": {"USD": []}},
+        "StockholdersEquity": {"units": {"USD": []}},
+        "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": []}},
+        "AccountsReceivableNetCurrent": {"units": {"USD": []}},
+        "LongTermDebtNoncurrent": {"units": {"USD": []}},
+        "ContractWithCustomerLiabilityCurrent": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": []}},
+        "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": []}},
+        "PaymentsOfDividends": {"units": {"USD": []}},
+        "PaymentsForRepurchaseOfCommonStock": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInInvestingActivities": {"units": {"USD": []}},
+        "NetCashProvidedByUsedInFinancingActivities": {"units": {"USD": []}},
+        "PaymentsToAcquireBusinessesNetOfCashAcquired": {"units": {"USD": []}},
+        "ProceedsFromIssuanceOfLongTermDebt": {"units": {"USD": []}},
+        "RepaymentsOfLongTermDebt": {"units": {"USD": []}},
+    }
+
+    for yr in range(2016, 2026):
+        s, e = f"{yr}-01-01", f"{yr}-12-31"
+        filed = f"{yr + 1}-02-15"
+        rev = 50e9 + (yr - 2016) * 5e9
+        cost = rev * 0.30
+        gp = rev - cost
+        sga = rev * 0.25
+        op = gp - sga
+        tax = op * 0.21
+        ni = op - tax
+        us_gaap["Revenues"]["units"]["USD"].append(_fact(s, e, rev, fy=yr, filed=filed))
+        us_gaap["CostOfRevenue"]["units"]["USD"].append(_fact(s, e, cost, fy=yr, filed=filed))
+        us_gaap["GrossProfit"]["units"]["USD"].append(_fact(s, e, gp, fy=yr, filed=filed))
+        us_gaap["SellingGeneralAndAdministrativeExpense"]["units"]["USD"].append(_fact(s, e, sga, fy=yr, filed=filed))
+        us_gaap["OperatingIncomeLoss"]["units"]["USD"].append(_fact(s, e, op, fy=yr, filed=filed))
+        us_gaap["IncomeTaxExpenseBenefit"]["units"]["USD"].append(_fact(s, e, tax, fy=yr, filed=filed))
+        us_gaap["NetIncomeLoss"]["units"]["USD"].append(_fact(s, e, ni, fy=yr, filed=filed))
+        us_gaap["Assets"]["units"]["USD"].append(_fact(None, e, 150e9, fy=yr, filed=filed))
+        us_gaap["Liabilities"]["units"]["USD"].append(_fact(None, e, 90e9, fy=yr, filed=filed))
+        us_gaap["StockholdersEquity"]["units"]["USD"].append(_fact(None, e, 60e9, fy=yr, filed=filed))
+        us_gaap["CashAndCashEquivalentsAtCarryingValue"]["units"]["USD"].append(_fact(None, e, 20e9, fy=yr, filed=filed))
+        us_gaap["AccountsReceivableNetCurrent"]["units"]["USD"].append(_fact(None, e, 12e9, fy=yr, filed=filed))
+        us_gaap["LongTermDebtNoncurrent"]["units"]["USD"].append(_fact(None, e, 55e9, fy=yr, filed=filed))
+        us_gaap["ContractWithCustomerLiabilityCurrent"]["units"]["USD"].append(_fact(None, e, 10e9, fy=yr, filed=filed))
+        us_gaap["NetCashProvidedByUsedInOperatingActivities"]["units"]["USD"].append(_fact(s, e, ni * 1.15, fy=yr, filed=filed))
+        us_gaap["PaymentsToAcquirePropertyPlantAndEquipment"]["units"]["USD"].append(_fact(s, e, 3e9, fy=yr, filed=filed))
+        us_gaap["PaymentsOfDividends"]["units"]["USD"].append(_fact(s, e, 4e9, fy=yr, filed=filed))
+        us_gaap["PaymentsForRepurchaseOfCommonStock"]["units"]["USD"].append(_fact(s, e, 8e9, fy=yr, filed=filed))
+        us_gaap["NetCashProvidedByUsedInInvestingActivities"]["units"]["USD"].append(_fact(s, e, -12e9 if yr == 2025 else -3e9, fy=yr, filed=filed))
+        us_gaap["NetCashProvidedByUsedInFinancingActivities"]["units"]["USD"].append(_fact(s, e, -8e9, fy=yr, filed=filed))
+
+    # FY2025: both acquisitions, debt issuance, and debt repayment present
+    us_gaap["PaymentsToAcquireBusinessesNetOfCashAcquired"]["units"]["USD"].append(
+        _fact("2025-01-01", "2025-12-31", 1250e6, fy=2025, filed="2026-02-15")
+    )
+    us_gaap["ProceedsFromIssuanceOfLongTermDebt"]["units"]["USD"].append(
+        _fact("2025-01-01", "2025-12-31", 1500e6, fy=2025, filed="2026-02-15")
+    )
+    us_gaap["RepaymentsOfLongTermDebt"]["units"]["USD"].append(
+        _fact("2025-01-01", "2025-12-31", 400e6, fy=2025, filed="2026-02-15")
+    )
+    # FY2024: only debt issuance present (single-sided net_debt_issued)
+    us_gaap["ProceedsFromIssuanceOfLongTermDebt"]["units"]["USD"].append(
+        _fact("2024-01-01", "2024-12-31", 600e6, fy=2024, filed="2025-02-15")
+    )
+    # FY2023: only debt repayment present (negative single-sided net_debt_issued)
+    us_gaap["RepaymentsOfLongTermDebt"]["units"]["USD"].append(
+        _fact("2023-01-01", "2023-12-31", 350e6, fy=2023, filed="2024-02-15")
+    )
+
+    companyfacts = {"entityName": "Moody's Test Corp.", "facts": {"us-gaap": us_gaap}}
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 1059556, "ticker": "MCO", "title": "Moody's Corp."}})
+        if "CIK0001059556.json" in url:
+            return json.dumps(companyfacts)
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(sec_xbrl_mod, "http_get", fake_get)
+
+    quote_prov = _DummyProvider("quote_direct", "quote", {"price": 475.0, "total_shares": 1.724e8, "market_cap": 81.89e9})
+    kline_prov = _DummyProvider(
+        "sina_us_kline",
+        "kline",
+        {"bars": [{"date": "2026-02-20", "close": 475.0}, {"date": "2025-02-20", "close": 450.0}]},
+    )
+    engine = FallbackEngine(
+        providers={"sec_xbrl": sec_provider, "quote_direct": quote_prov, "sina_us_kline": kline_prov},
+        domain_chains={"financials": ["sec_xbrl"], "quote": ["quote_direct"], "kline": ["sina_us_kline"]},
+    )
+
+    _bundle, manifest, summary = build_bundle(
+        "usMCO",
+        target="all",
+        period="FY2025",
+        config=cfg,
+        engine=engine,
+        ir_store=IrMaterialsStore(cfg.ir_root),
+        db_store=InvestDbStore(cfg.db_root),
+        fallback_filings=False,
+        auto_fetch_transcript=False,
+        save_db=False,
+    )
+    supp = manifest.get("xbrl_supplemental") or {}
+    fy25 = supp.get("FY2025") or {}
+    assert fy25.get("unit") == "USD_mn"
+    assert fy25.get("acquisitions_paid") == pytest.approx(1250.0, rel=1e-4)
+    assert fy25.get("debt_issued") == pytest.approx(1500.0, rel=1e-4)
+    assert fy25.get("debt_repaid") == pytest.approx(400.0, rel=1e-4)
+    assert fy25.get("net_debt_issued") == pytest.approx(1100.0, rel=1e-4)
+
+    fy24 = supp.get("FY2024") or {}
+    assert fy24.get("debt_issued") == pytest.approx(600.0, rel=1e-4)
+    assert fy24.get("net_debt_issued") == pytest.approx(600.0, rel=1e-4)
+
+    fy23 = supp.get("FY2023") or {}
+    assert fy23.get("debt_repaid") == pytest.approx(350.0, rel=1e-4)
+    assert fy23.get("net_debt_issued") == pytest.approx(-350.0, rel=1e-4)
+    assert summary["passed"] is True, summary["errors"]

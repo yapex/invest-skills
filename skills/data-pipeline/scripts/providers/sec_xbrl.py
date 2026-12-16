@@ -451,6 +451,37 @@ CASHFLOW_SPECS: tuple[FieldSpec, ...] = (
             ("ifrs-full", "ExpenseFromSharebasedPaymentTransactionsWithEmployees"),
         ),
     ),
+    (
+        "AcquisitionsPaid",
+        "currency",
+        (
+            ("us-gaap", "PaymentsToAcquireBusinessesNetOfCashAcquired"),
+            ("us-gaap", "PaymentsToAcquireBusinessesGross"),
+            (
+                "ifrs-full",
+                "CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities",
+            ),
+        ),
+    ),
+    (
+        "DebtIssued",
+        "currency",
+        (
+            ("us-gaap", "ProceedsFromIssuanceOfLongTermDebt"),
+            ("us-gaap", "ProceedsFromIssuanceOfDebt"),
+            ("us-gaap", "ProceedsFromDebtNetOfIssuanceCosts"),
+            ("ifrs-full", "ProceedsFromBorrowingsClassifiedAsFinancingActivities"),
+        ),
+    ),
+    (
+        "DebtRepaid",
+        "currency",
+        (
+            ("us-gaap", "RepaymentsOfLongTermDebt"),
+            ("us-gaap", "RepaymentsOfDebt"),
+            ("ifrs-full", "RepaymentsOfBorrowingsClassifiedAsFinancingActivities"),
+        ),
+    ),
 )
 
 

@@ -893,6 +893,20 @@ def _extract_xbrl_supplemental(
                 buyback = row.get("ShareRepurchase")
                 if isinstance(buyback, (int, float)) and not isinstance(buyback, bool):
                     rec.setdefault("buyback_paid", round(abs(float(buyback)) / 1e6, 4))
+                acq = row.get("AcquisitionsPaid")
+                if isinstance(acq, (int, float)) and not isinstance(acq, bool):
+                    rec.setdefault("acquisitions_paid", round(abs(float(acq)) / 1e6, 4))
+                d_iss = row.get("DebtIssued")
+                if isinstance(d_iss, (int, float)) and not isinstance(d_iss, bool):
+                    rec.setdefault("debt_issued", round(abs(float(d_iss)) / 1e6, 4))
+                d_rep = row.get("DebtRepaid")
+                if isinstance(d_rep, (int, float)) and not isinstance(d_rep, bool):
+                    rec.setdefault("debt_repaid", round(abs(float(d_rep)) / 1e6, 4))
+                if "debt_issued" in rec or "debt_repaid" in rec:
+                    rec["net_debt_issued"] = round(
+                        float(rec.get("debt_issued") or 0.0) - float(rec.get("debt_repaid") or 0.0),
+                        4,
+                    )
     return {k: v for k, v in out.items() if len(v) > 1}
 
 
