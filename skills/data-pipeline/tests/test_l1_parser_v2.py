@@ -873,3 +873,42 @@ def test_hk_l1_term_deposits_prepayment_interest_accrual_capex_and_non_ifrs() ->
         assert err is None and hit is not None, f"{fname}: {err}"
         assert hit.value_mn == pytest.approx(expected_mn, abs=1.0), f"{fname}: got {hit.value_mn} != {expected_mn}"
 
+
+def test_hk_l1_double_spaced_5col_fy_and_english_balance_sheet() -> None:
+    # 1) Double-spaced >25 lines below header + 5-col FY table (`三個月` + `年度`) must pick col 4 (79,198), not Q4 (19,632)
+    hk_an_double_spaced = "\n".join([
+        "截至下列日期止三個月 截至下列日期止年度",
+        *([""] * 28),
+        "（人民幣百萬元，另有指明者除外）",
+        "利息及相關開支 3,323 3,206 3,340 13,456 12,447",
+        "資本開支 (d) 19,632 12,983 36,578 79,198 76,760",
+    ])
+    hit_cap, err_cap = extract_hk_field_from_text(hk_an_double_spaced, "capital_expenditure_accrual", "hk00700/2025_an.txt")
+    assert err_cap is None and hit_cap is not None
+    assert hit_cap.value_mn == pytest.approx(79_198.0, abs=1.0)
+    hit_int, err_int = extract_hk_field_from_text(hk_an_double_spaced, "interest_expense", "hk00700/2025_an.txt")
+    assert err_int is None and hit_int is not None
+    assert hit_int.value_mn == pytest.approx(13_456.0, abs=1.0)
+
+    # 2) English HK filing CONSOLIDATE BALANCE SHEET must isolate BS span and ignore later note mentions
+    hk_en = "\n".join([
+        "CONSOLIDATED BALANCE SHEET",
+        "(RMB in millions)",
+        "Non-current assets",
+        "Prepayments 16,000 12,000",
+        "Term deposits 41,215 70,302",
+        "Current assets",
+        "Prepayments 14,000 10,000",
+        "Term deposits 215,944 236,801",
+        "Consolidated Statement of Cash Flows",
+        "Notes to the Consolidated Financial Statements",
+        "Term deposits note schedule 999,999 888,888",
+    ])
+    hit_td, err_td = extract_hk_field_from_text(hk_en, "term_deposits", "hk00700/2026_en.txt")
+    assert err_td is None and hit_td is not None
+    assert hit_td.value_mn == pytest.approx(257_159.0, abs=1.0)
+    hit_pp, err_pp = extract_hk_field_from_text(hk_en, "prepayment", "hk00700/2026_en.txt")
+    assert err_pp is None and hit_pp is not None
+    assert hit_pp.value_mn == pytest.approx(30_000.0, abs=1.0)
+
+

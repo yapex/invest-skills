@@ -46,9 +46,10 @@ _YEAR_LIKE_RE = re.compile(r"^(?:19|20)\d{2}$")
 # (「单位：千元」 would otherwise also satisfy the looser 「单位：元」 rule).
 _UNIT_ANY_RE = re.compile(
     r"(?:单位|單位)\s*(?:[：:]|为|為)\s*[^\n]{0,20}?(亿元|億元|百万元|百萬元|万元|萬元|千元|元)"
-    r"|(人民幣百萬元|人民币百万元|RMB\s*million|人民幣千元|人民币千元|RMB\s*thousand"
-    r"|港幣百萬元|港元百萬元|HK\$\s*million|港幣千元|港元千元|HK\$\s*thousand"
-    r"|美元百萬元|美元百万元|US\$\s*million|美元千元|US\$\s*thousand)",
+    r"|(人民幣百萬元|人民币百万元|人民幣千元|人民币千元"
+    r"|港幣百萬元|港元百萬元|港幣千元|港元千元"
+    r"|美元百萬元|美元百万元|美元千元"
+    r"|(?:\bin\s+|(?:RMB|HK\$|HKD|US\$|USD)\s*(?:in\s+)?)(?:millions?|thousands?))",
     re.IGNORECASE,
 )
 _UNIT_WORD_SCALE: dict[str, float] = {
@@ -147,7 +148,13 @@ def _scale_of_unit_match(m: "re.Match[str]") -> Optional[float]:
         return _UNIT_WORD_SCALE.get(word)
     ctx = (m.group(2) or "").strip().lower()
     ctx = re.sub(r"\s+", " ", ctx)
-    return _UNIT_CONTEXT_SCALE.get(ctx)
+    if ctx in _UNIT_CONTEXT_SCALE:
+        return _UNIT_CONTEXT_SCALE[ctx]
+    if ctx.endswith(("millions", "million")):
+        return 1e6
+    if ctx.endswith(("thousands", "thousand")):
+        return 1e3
+    return None
 
 
 @dataclass(frozen=True)
@@ -395,11 +402,24 @@ _HK_BALANCE_HINTS: tuple[str, ...] = (
     "資產負債表",
     "簡明綜合財務狀況表",
     "簡明綜合資產負債表",
+    "ConsolidatedBalanceSheet",
+    "ConsolidatedStatementofFinancialPosition",
+    "CondensedConsolidatedBalanceSheet",
+    "CondensedConsolidatedStatementofFinancialPosition",
 )
 _HK_CASHFLOW_HINTS: tuple[str, ...] = (
     "綜合現金流量表",
     "現金流量表",
     "簡明綜合現金流量表",
+)
+
+_EN_BS_STOP_HINTS: tuple[str, ...] = (
+    "ConsolidatedStatementofChangesinEquity",
+    "ConsolidatedStatementofCashFlows",
+    "CondensedConsolidatedStatementofChangesinEquity",
+    "CondensedConsolidatedStatementofCashFlows",
+    "NotesToTheConsolidatedFinancialStatements",
+    "NotesToTheCondensedConsolidatedFinancialInformation",
 )
 
 _HK_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
@@ -409,6 +429,10 @@ _HK_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
     "綜合財務狀況表": ("綜合權益變動表", "綜合現金流量表", "綜合財務報表附註", "財務報表附註"),
     "綜合資產負債表": ("綜合權益變動表", "綜合現金流量表", "綜合財務報表附註", "財務報表附註"),
     "綜合現金流量表": ("綜合財務報表附註", "財務報表附註"),
+    "ConsolidatedBalanceSheet": _EN_BS_STOP_HINTS,
+    "ConsolidatedStatementofFinancialPosition": _EN_BS_STOP_HINTS,
+    "CondensedConsolidatedBalanceSheet": _EN_BS_STOP_HINTS,
+    "CondensedConsolidatedStatementofFinancialPosition": _EN_BS_STOP_HINTS,
 }
 
 # Table-driven HK (Traditional Chinese) three-statement extraction rules.
@@ -820,12 +844,16 @@ def _find_section_spans(
     """Return (start_flat, end_flat) spans anchored on the requested statement headings."""
     if not section_hints:
         return [(0, len(doc.flat))]
+    flat_lower = doc.flat.lower()
     for hint in section_hints:
         spans: list[tuple[int, int]] = []
         non_condensed: list[tuple[int, int]] = []
+        is_ascii = hint.isascii()
+        hay = flat_lower if is_ascii else doc.flat
+        needle = re.sub(r"\s+", "", hint).lower() if is_ascii else hint
         start = 0
         while len(spans) < 40:
-            pos = doc.flat.find(hint, start)
+            pos = hay.find(needle, start)
             if pos < 0:
                 break
             # Do not let "流動負債" match inside "非流動負債"
@@ -838,7 +866,9 @@ def _find_section_spans(
             end = min(pos + window, len(doc.flat))
             if stop_hints_map and hint in stop_hints_map:
                 for stop_h in stop_hints_map[hint]:
-                    stop_pos = doc.flat.find(stop_h, pos + len(hint), end)
+                    stop_hay = flat_lower if stop_h.isascii() else doc.flat
+                    stop_needle = stop_h.lower() if stop_h.isascii() else stop_h
+                    stop_pos = stop_hay.find(stop_needle, pos + len(needle), end)
                     if stop_pos > pos:
                         end = min(end, stop_pos)
             spans.append((pos, end))
@@ -1697,10 +1727,10 @@ def _extract_hk_cumulative_row_from_doc(
             continue
         num_line = s
         src_line = i
-        tail = s[min(len(s), m.end()) :]
+        tail = s[m.end():] if m.end() <= len(s) else ""
         nums_raw: list[float] = []
-        for m_num in _NUM_RE.finditer(s):
-            after = s[m_num.end() : m_num.end() + 2]
+        for m_num in _NUM_RE.finditer(tail):
+            after = tail[m_num.end() : m_num.end() + 2]
             if after and after[0] in ("%", "％"):
                 continue
             tok = m_num.group(0).strip()
@@ -1730,13 +1760,21 @@ def _extract_hk_cumulative_row_from_doc(
                     break
         if not nums_raw:
             continue
-        hdr_win = "\n".join(doc.lines[max(0, i - 25) : i])
+        # Walk upward up to 50 lines to find the closest explicit period table header (`截至...止三個月/九個月/年度`)
+        hdr_win = ""
+        for hk in range(i - 1, max(-1, i - 51), -1):
+            hl = doc.lines[hk].strip()
+            if hl and ("截至" in hl) and any(tok in hl for tok in ("三個月", "三个月", "六個月", "六个月", "九個月", "九个月", "年度", "十二個月")):
+                hdr_win = "\n".join(doc.lines[max(0, hk - 1) : min(i, hk + 3)])
+                break
+        if not hdr_win:
+            hdr_win = "\n".join(doc.lines[max(0, i - 35) : i])
         has_3m = ("三個月" in hdr_win or "三个月" in hdr_win)
         has_cum = ("九個月" in hdr_win or "九个月" in hdr_win or "六個月" in hdr_win or "六个月" in hdr_win)
         has_fy = ("年度" in hdr_win or "十二個月" in hdr_win or "全年" in hdr_win)
-        if len(nums_raw) >= 5 and has_3m and has_cum:
+        if len(nums_raw) >= 5 and has_3m and (has_cum or has_fy):
             picked = nums_raw[3]
-        elif len(nums_raw) == 4 and has_3m and has_cum:
+        elif len(nums_raw) == 4 and has_3m and (has_cum or has_fy):
             picked = nums_raw[2]
         else:
             picked = nums_raw[0]
