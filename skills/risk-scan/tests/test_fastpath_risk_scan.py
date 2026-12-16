@@ -504,3 +504,92 @@ def test_risk_scan_select_evidence_prioritizes_audit_opinion_without_starving_no
     assert {9, 4, 5, 6, 7, 8} <= sel_refs
 
 
+def test_risk_scan_cash_gt_interest_gate_and_goodwill_period(tmp_path: Path) -> None:
+    import importlib.util
+    import pytest
+
+    cr_spec = importlib.util.spec_from_file_location("test_rs_cr_fix", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    hr_spec = importlib.util.spec_from_file_location("test_rs_hr_fix", SCRIPTS_DIR / "hydrate_ring.py")
+    assert hr_spec is not None and hr_spec.loader is not None
+    hr = importlib.util.module_from_spec(hr_spec)
+    hr_spec.loader.exec_module(hr)
+
+    raw = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bundle = dict(raw)
+    bundle["meta"] = dict(raw["meta"], market="hk", currency="CNY", data_through="FY2026Q3")
+    bundle["fields"] = json.loads(json.dumps(raw["fields"]))
+    c_unit = bundle["fields"]["cash_and_equivalents"].get("unit", "CNY_mn")
+    mult = 100.0 if c_unit.endswith("_mn") else 1e8
+    bundle["fields"]["cash_and_equivalents"]["values"]["FY2026Q3"] = {"value": 2317.17 * mult, "period_end": "2026-09-30"}
+    bundle["fields"].setdefault("short_term_debt", {"unit": c_unit, "cumulative": False, "values": {}})
+    bundle["fields"]["short_term_debt"]["values"]["FY2026Q3"] = {"value": 600.0 * mult, "period_end": "2026-09-30"}
+    bundle["fields"].setdefault("interest_bearing_debt", {"unit": c_unit, "cumulative": False, "values": {}})
+    bundle["fields"]["interest_bearing_debt"]["values"]["FY2026Q3"] = {"value": 5391.29 * mult, "period_end": "2026-09-30"}
+    bundle["fields"]["operating_profit"] = {
+        "unit": c_unit,
+        "cumulative": False,
+        "values": {"FY2026Q3": {"value": 600.0 * mult, "period_end": "2026-09-30"}},
+    }
+    # Ensure interest_expense absent at FY2026Q3 initially
+    if "interest_expense" in bundle["fields"]:
+        bundle["fields"]["interest_expense"].get("values", {}).pop("FY2026Q3", None)
+
+    bpath = tmp_path / "hk_b.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+
+    # Case A: bundle lacks interest_expense, operating_profit cumulative=False vs interest_expense_horizon="ytd" => NO ratio division
+    dossier_a = {
+        "meta": {"company": "腾讯控股", "code": "00700.HK", "market": "hk", "currency": "CNY", "period": "FY2026Q3"},
+        "issues": [],
+        "filing_supplemental": {
+            "term_deposits_current_yi": 2159.44,
+            "term_deposits_total_yi": 2940.10,
+            "interest_expense_yi": 100.18,
+            "interest_expense_period": "FY2026Q3",
+            "interest_expense_horizon": "ytd",
+            "goodwill_yi": 168.78,
+            "goodwill_period": "FY2025",
+            "goodwill_addition_yi": 12.5,
+        },
+        "evidence_registry": [
+            {"ref_num": 1, "level": "L1", "category": "balance_notes", "file": "q3.txt", "line_start": 1, "line_end": 10, "section": "BS", "summary": "BS", "excerpt": "定期存款 215,944"},
+        ],
+    }
+    dpath_a = tmp_path / "d_a.json"
+    dpath_a.write_text(json.dumps(dossier_a, ensure_ascii=False), encoding="utf-8")
+    out_a = tmp_path / "out_a"
+    res_a = cr.compile_ring(bundle_path=bpath, dossier_path=dpath_a, out_dir=out_a, period="FY2026Q3")
+    assert res_a["ok"] is True
+    brief_a = Path(res_a["brief_path"]).read_text(encoding="utf-8")
+    assert "口径未与营业利润直接相除" in brief_a
+    assert "结构化包缺 `interest_expense`" not in brief_a
+    assert "FY2025末账面商誉 168.78" in brief_a
+    assert "口径注意：账面商誉取自 FY2025 末，勿与 FY2026Q3 本期新增商誉直接混为同一截面" in brief_a
+
+    # Verify latest_cash_yi wiring -> hydrate_ring._extract_ground_truth computes 5257.27 and 4476.61
+    summary_a = json.loads(Path(res_a["risk_summary_for_3r"]).read_text(encoding="utf-8"))
+    calc_a = json.loads(Path(res_a["risk_bundle_json"]).read_text(encoding="utf-8"))
+    assert summary_a["latest_cash_yi"] == pytest.approx(2317.17, abs=0.01)
+    gt = hr._extract_ground_truth(summary_a, calc_a, dossier_a)
+    assert any(abs(v - 5257.27) < 0.05 for v in gt.get("cash", [])), gt
+    assert any(abs(v - 4476.61) < 0.05 for v in gt.get("cash", [])), gt
+
+    # Case B: bundle ALREADY has interest_expense at FY2026Q3 => skip L1 interest block completely
+    bundle_b = json.loads(json.dumps(bundle))
+    bundle_b["fields"].setdefault("interest_expense", {"unit": c_unit, "cumulative": True, "values": {}})
+    bundle_b["fields"]["interest_expense"]["values"]["FY2026Q3"] = {"value": 1.31 * mult, "period_end": "2026-09-30"}
+    bpath_b = tmp_path / "cn_b.json"
+    bpath_b.write_text(json.dumps(bundle_b, ensure_ascii=False), encoding="utf-8")
+    out_b = tmp_path / "out_b"
+    res_b = cr.compile_ring(bundle_path=bpath_b, dossier_path=dpath_a, out_dir=out_b, period="FY2026Q3")
+    assert res_b["ok"] is True
+    brief_b = Path(res_b["brief_path"]).read_text(encoding="utf-8")
+    assert "结构化包缺 `interest_expense`" not in brief_b
+    assert "L1 利息保障倍数复核" not in brief_b
+    assert "L1 利息支出附注" not in brief_b
+
+

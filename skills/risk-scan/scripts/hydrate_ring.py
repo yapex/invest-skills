@@ -199,17 +199,17 @@ def _extract_ground_truth(
             ring_gt.setdefault("ocf", []).append(float(rec["ocf_adjusted"]))
     supp = (dossier or {}).get("filing_supplemental") or {}
     if isinstance(supp, dict):
-        for r in (summary.get("overview_rows") or [])[:1]:
-            cash_v = None
-            for row_s in (calc_json or {}).get("solvency", {}).get("rows") or []:
-                if isinstance(row_s, dict) and row_s.get("cash_yi") is not None:
-                    cash_v = float(row_s["cash_yi"])
-            td_cur = supp.get("term_deposits_current_yi")
-            td_tot = supp.get("term_deposits_total_yi") or supp.get("term_deposits_and_other_yi")
-            if cash_v is not None and isinstance(td_tot, (int, float)):
-                ring_gt.setdefault("cash", []).append(round(cash_v + float(td_tot), 2))
-            if cash_v is not None and isinstance(td_cur, (int, float)):
-                ring_gt.setdefault("cash", []).append(round(cash_v + float(td_cur), 2))
+        cash_v = summary.get("latest_cash_yi")
+        if cash_v is None:
+            pool_cash = ((dossier or {}).get("ground_truth_pool") or {}).get("cash") or []
+            if pool_cash and isinstance(pool_cash[-1], (int, float)):
+                cash_v = float(pool_cash[-1])
+        td_cur = supp.get("term_deposits_current_yi")
+        td_tot = supp.get("term_deposits_total_yi") or supp.get("term_deposits_and_other_yi")
+        if cash_v is not None and isinstance(td_tot, (int, float)):
+            ring_gt.setdefault("cash", []).append(round(float(cash_v) + float(td_tot), 2))
+        if cash_v is not None and isinstance(td_cur, (int, float)):
+            ring_gt.setdefault("cash", []).append(round(float(cash_v) + float(td_cur), 2))
     pool = (dossier or {}).get("ground_truth_pool") or {}
     return _HC.merge_ground_truth_pools(pool, ring_gt)
 

@@ -261,27 +261,48 @@ def _build_l1_supplemental_penetration(
         liq_bits.append("说明：`run_bundle.py` 狭义现金短债比未计入定期存款，若广义现金短债比充足严禁对流动性误降级")
         out.append("- **广义流动性与定存复核**：" + "｜".join(liq_bits) + "。")
 
-    int_yi = supp.get("interest_expense_yi")
-    op_yi = _latest_bundle_val_yi(bundle, "operating_profit", eff_period)
-    if isinstance(int_yi, (int, float)) and int_yi > 0:
-        if op_yi is not None:
-            cov = round(op_yi / float(int_yi), 2)
-            out.append(
-                f"- **L1 利息保障倍数复核**：结构化包缺 `interest_expense`；L1 附注当期利息支出 {int_yi:.2f} {ccy}，"
-                f"营业利润 {op_yi:.2f} {ccy} ÷ {int_yi:.2f} = **{cov:.2f}x**（结构化包缺该字段非违约信号）。"
+    bundle_int_map = _series_map(bundle, "interest_expense")
+    if not (eff_period and bundle_int_map.get(eff_period) is not None):
+        int_yi = supp.get("interest_expense_yi")
+        op_map = _series_map(bundle, "operating_profit")
+        op_raw = op_map.get(eff_period) if eff_period else None
+        op_yi = round(float(op_raw) / YI, 2) if op_raw is not None else None
+        if isinstance(int_yi, (int, float)) and int_yi > 0:
+            int_p = supp.get("interest_expense_period")
+            period_ok = (not int_p) or (not eff_period) or (_BIO.canonical_period(str(int_p)) == eff_period)
+            op_cum = ((bundle.get("fields") or {}).get("operating_profit") or {}).get("cumulative")
+            int_hor = supp.get("interest_expense_horizon")
+            eff_parts = _BIO.period_parts(eff_period) if eff_period else None
+            is_eff_fy = bool(eff_parts and eff_parts[1] == "FY")
+            horizon_mismatch = (
+                (op_cum is False and int_hor in ("ytd", "fy"))
+                or (not is_eff_fy and int_hor == "fy")
+                or (op_cum is True and not is_eff_fy and int_hor == "sq")
             )
-        else:
-            out.append(f"- **L1 利息支出附注**：当期利息支出 {int_yi:.2f} {ccy}。")
+            if op_yi is not None and period_ok and not horizon_mismatch:
+                cov = round(op_yi / float(int_yi), 2)
+                out.append(
+                    f"- **L1 利息保障倍数复核**：结构化包缺 `interest_expense`；L1 附注当期利息支出 {int_yi:.2f} {ccy}，"
+                    f"营业利润 {op_yi:.2f} {ccy} ÷ {int_yi:.2f} = **{cov:.2f}x**（结构化包缺该字段非违约信号）。"
+                )
+            else:
+                out.append(
+                    f"- **L1 利息支出附注**：当期利息支出 {int_yi:.2f} {ccy}"
+                    f"（期次 {int_p or eff_period}，口径未与营业利润直接相除）。"
+                )
 
     gw_yi = supp.get("goodwill_yi")
+    gw_p = supp.get("goodwill_period")
     gw_add_yi = supp.get("goodwill_addition_yi")
     prepay_yi = supp.get("prepayments_yi")
     if gw_yi is not None or gw_add_yi is not None or prepay_yi is not None:
         asset_bits: list[str] = []
         if gw_yi is not None:
-            asset_bits.append(f"账面商誉 {gw_yi:.2f} {ccy}")
+            asset_bits.append(f"{gw_p}末账面商誉 {gw_yi:.2f} {ccy}" if gw_p else f"账面商誉 {gw_yi:.2f} {ccy}")
         if gw_add_yi is not None:
             asset_bits.append(f"本期新增商誉约 {gw_add_yi:.2f} {ccy}")
+        if gw_p and eff_period and _BIO.canonical_period(str(gw_p)) != eff_period and gw_add_yi is not None:
+            asset_bits.append(f"口径注意：账面商誉取自 {gw_p} 末，勿与 {eff_period} 本期新增商誉直接混为同一截面")
         if prepay_yi is not None:
             asset_bits.append(f"预付款项及按金 {prepay_yi:.2f} {ccy}")
         asset_bits.append("铁律：若附注已列示商誉余额，严禁因结构化包按 0 计而误写「无商誉」或降级；若含大额算力/采购预付须结合经营现金流波动说明")
@@ -597,6 +618,7 @@ def compile_ring(
     if rf_list:
         verdict_parts.append(f"排险红灯:{len(rf_list)}条")
 
+    eff_period = _BIO.canonical_period(calc_json.get("data_through") or meta.get("data_through") or "") or ""
     warnings_all = list(calc_json.get("warnings") or [])
     risk_summary_for_3r = {
         "company": calc_json.get("company") or meta.get("company"),
@@ -605,6 +627,7 @@ def compile_ring(
         "currency": meta.get("currency") or spec["default_currency"],
         "amount_unit": calc_json.get("amount_unit") or "亿",
         "data_through": calc_json.get("data_through") or meta.get("data_through"),
+        "latest_cash_yi": _latest_bundle_val_yi(bundle, "cash_and_equivalents", eff_period),
         "cagr": (calc_json.get("cagr") or {}).get("value"),
         "gaps_count": len(calc_json.get("gaps") or []),
         "gaps": list(calc_json.get("gaps") or [])[:12],
