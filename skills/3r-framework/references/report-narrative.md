@@ -49,6 +49,7 @@
 3. **图表规范（5 图固定锚点）**：`templates/charts/render_charts.py` 产出 `chart_roe.png`（ROE/ROIC vs 资金成本）· `chart_gm.png`（提价权毛利率/毛销差）· `chart_cash.png`（现金与利润）· `chart_capex.png`（CapEx 趋势）· `chart_pe.png`（10 年 PE 分位，禁用绝对股价线）。图题写论点、图注标 Δ 变动（含纵轴截断 `y_floor` 说明）；回归尺寸常规 `1462×663` px、PE 图 `1462×696` px。
 4. **调色板语义（严禁 `charts.json` 写裸十六进制）**：`blue` `#1c4e8a`（主序列）｜`amber` `#b8860b`（参考线/次指标）｜`red` `#c0392b`（正向增长/高估红线）｜`ink` `#15181d`（正文标注）｜`muted` `#6b6f76`（坐标轴脚注）｜`gray` `#9aa0a8`（对照背景）｜`line` `#e5e1d8`（网格）。
 5. **图表/HTML 渲染后视觉与术语核查**：每张图 `naturalWidth > 0`；无图例压柱、无数值标注重叠、负号 `−` 字体无乱码、边缘文字无裁切；HTML 交付须核检 KPI 卡片与图题无未释义英文缩写/内部编号并通过 `lint_report.py --html`。
+6. **移动端友好短段排版（零删减）**：遵循 `../invest-shared/analysis-principles/SKILL.md` §六第 17 条，每段控制在 2–3 句（≤ 150 字）、段间及标题/表格/列表前后必留空行，长分析模块用 `###`/`####` 小标题或短子要点展开，在保证全部定量实证与引用零删减前提下消除 250+ 字巨型单行块。
 
 ## 5. 竞品对照、黑箱归因边界与多空延伸问答
 

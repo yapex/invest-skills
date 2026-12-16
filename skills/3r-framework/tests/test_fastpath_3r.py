@@ -1217,3 +1217,120 @@ def test_3r_b2_blueprint_prior_moat_anchor_and_web_evidence_hydration(tmp_path: 
     assert h_bad["ok"] is False and "WEB_EVIDENCE_UNGROUNDED" in h_bad["failed_codes"]
 
 
+def test_3r_mobile_readability_heading_blueprint_giant_bullet_and_q2_anti_bypass(tmp_path: Path) -> None:
+    import importlib.util
+
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b_mob.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    mat = tmp_path / "mat"
+    mat.mkdir()
+    dossier = dossier_core.build_shared_dossier(bpath, materials_dir=mat, period=bundle["meta"]["data_through"])
+    dpath = tmp_path / "dossier.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    out_dir = tmp_path / "compiled"
+    spec = importlib.util.spec_from_file_location("test_3r_compile_mob", SCRIPTS_DIR / "compile_ring.py")
+    assert spec is not None and spec.loader is not None
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=out_dir, period=bundle["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief_txt = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "### M0 赚钱机制" in brief_txt and "移动端友好排版" in brief_txt
+
+    # 1) Legacy giant 400-char single-line bullet & heading-style blueprint both hydrate cleanly with 0 FAIL / 0 WARN
+    j_giant = tmp_path / "j_giant.md"
+    j_giant.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "长期现金流与资本配置纪律清晰。", "pricing_grade": "B 级"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.45, "base_reason": "常态化扣非盈余基数。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 需求稳固 | ✅ | 十年营收延续增长 | H1（2027 年） |
+| 2. 独占与提价（B2/B3） | 壁垒稳固与 B 级提价权 | ✅ | 毛利率与毛销差稳健 | H2（2027 年） |
+| 3. 含金量与回报（B4/B5） | 高现金转化 | ✅ | 十年净现比达标 | H3（2027 年） |
+| 4. Right People（P1/P2） | 十年分红与回购稳定 | ✅ | 持续分红与回购 | H4（年度股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：公司以高粘性主业和全国性渠道网络为核心变现底座，2026Q3 集团实现持续增长并维持高毛利结构 [1]：其一为主力核心产品持续提供稳定收入来源和高质量经营现金流贡献；其二为政企与企业客户提供高毛利增值服务与年度订阅支持；其三通过多年积累的线下终端网络与软件生态形成高客户沉淀与自然复购。
+- **B1 需求长青与抹掉测试**：底层需求稳固且竞争对手难以在十年周期内无缝替代 [1]。
+- **B2 护城河战史与鱼塘份额**：经历两轮价格战后主业盈利维持稳定，空头提出两点质疑：① **成本周期波动**：短期原材料涨价可能压制毛利率 [W1]；② **竞争加剧**：新兴区域竞争对手发起补贴促销 [W1]。**实证回应**：首先，公司通过高端产品结构升级与成本优化已平稳对冲上游材料涨价影响；其次，主要竞争对手投入不足一年便因单位经济持续亏损收窄补贴规模；再次，核心大客户留存率持续保持高位水平 [1]。
+<!-- BLOCK: pricing_power -->
+### B3 提价权（危机压力测试）
+
+**B 级（结构升级型）**。
+
+- **定量检验**：十年毛利率稳定且毛销差同步提升，不存在用高销售费用换增长的假象。
+<!-- BLOCK: moat_and_roic -->
+### B4–B5 含金量与复利引擎
+
+十年自由现金流转化稳健，投入资本回报长期达标 [1]。
+
+### B6 侵蚀因子
+
+关注下游需求阶段性波动与行业价格竞争节奏（⚠️）。
+<!-- BLOCK: people -->
+### P1 十年资本配置能力（《商界局外人》五方向长周期评价）
+
+2016–2025 年累计经营现金流（OCF）充沛，分红与回购合计占比稳健，资本配置以股东长期回报为主，并维持低杠杆债务结构（✅）。
+
+### P2 诚信与战略漂移
+
+历史战略承诺兑现度高，可安心持有五年（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}，悲观 {{dcf.pess_ps}}，乐观 {{dcf.opt_ps}}），现价隐含十年增速 **{{dcf.implied_g_10y}}**；极端高估卖出线 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 30% | FY2027 年报 | 红线卖出 |
+| H2 | 毛销差 | 跌破 20% | FY2027 年报 | 降仓复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+<!-- BLOCK: web_evidence -->
+| W1 | 竞争核查 | 2026 年 11 月 19 日同业财报显示行业定价秩序稳定 | https://example.com/peer.pdf | L1-竞品 |
+""",
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "r_mobile.md"
+    hp = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_giant), "--out", str(out_md), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp.returncode == 0, hp.stderr + hp.stdout
+    h_res = json.loads(hp.stdout)
+    assert h_res["ok"] is True and h_res["failed_codes"] == [] and h_res["warn_codes"] == [], h_res
+    assert h_res["readability"]["enumerations_split"] >= 2
+    rep = out_md.read_text(encoding="utf-8")
+    assert "**资本配置汇总**：\n\n- **造血与再投资**" in rep
+    assert "  - 其一为主力核心产品" in rep
+    assert "  - ① **成本周期波动**" in rep
+    assert "    - 首先，公司通过高端产品结构升级" in rep
+
+    # 2) Degraded single-quarter P1 MUST STILL FAIL Q2 even with multi-line 资本配置汇总 table rendered below
+    j_bad_q2 = tmp_path / "j_bad_q2.md"
+    j_bad_q2.write_text(
+        j_giant.read_text(encoding="utf-8").replace(
+            "2016–2025 年累计经营现金流（OCF）充沛，分红与回购合计占比稳健，资本配置以股东长期回报为主，并维持低杠杆债务结构（✅）。",
+            "2026Q1 单季分红 2.00 亿元，本季回购 1.00 亿元（✅）。",
+        ),
+        encoding="utf-8",
+    )
+    out_bad = tmp_path / "r_bad_q2.md"
+    hp_bad = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dpath), "--judgment", str(j_bad_q2), "--out", str(out_bad), "--precalc-dir", str(out_dir / "precalc"), "--mode", "local", "--run-lint", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert hp_bad.returncode != 0
+    bad_res = json.loads(hp_bad.stdout)
+    assert "Q2" in bad_res["failed_codes"], bad_res
+
+
+

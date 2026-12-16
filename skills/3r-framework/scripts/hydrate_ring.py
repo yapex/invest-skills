@@ -292,9 +292,9 @@ def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
         cap_s = f"{ct['capex_sum_yi']:.2f}" if ct.get("capex_sum_yi") is not None else "—"
         cap_pct = f"{ct['capex_to_ocf_pct']:.1f}%" if ct.get("capex_to_ocf_pct") is not None else "—"
         notes.append(
-            f"{span} 累计经营现金流（OCF）{ct['ocf_sum_yi']:.2f} {amt_unit}、"
+            f"- **造血与再投资**：{span} 累计经营现金流（OCF）{ct['ocf_sum_yi']:.2f} {amt_unit}、"
             f"资本开支（CapEx）{cap_s} {amt_unit}（占经营现金流 {cap_pct}）、"
-            f"自由现金流（FCF）{ct['fcf_sum_yi']:.2f} {amt_unit}"
+            f"自由现金流（FCF）{ct['fcf_sum_yi']:.2f} {amt_unit}。"
         )
     if ct.get("div_sum_yi") is not None or ct.get("bb_sum_yi") is not None:
         div_s = f"{ct['div_sum_yi']:.2f}" if ct.get("div_sum_yi") is not None else "—"
@@ -303,7 +303,7 @@ def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
         if ct.get("shareholder_return_sum_yi") is not None:
             ret_pct = f"{ct['shareholder_return_to_fcf_pct']:.1f}%" if ct.get("shareholder_return_to_fcf_pct") is not None else "—"
             ret_part = f"（分红与回购合计 {ct['shareholder_return_sum_yi']:.2f} {amt_unit}，占自由现金流 {ret_pct}）"
-        notes.append(f"累计分红 {div_s} {amt_unit}、累计回购 {bb_s} {amt_unit}{ret_part}")
+        notes.append(f"- **分红与回购**：累计分红 {div_s} {amt_unit}、累计回购 {bb_s} {amt_unit}{ret_part}。")
     if ct.get("funding_verdict"):
         ext_bits: list[str] = []
         if ct.get("net_external_financing_sum_yi") is not None:
@@ -313,45 +313,48 @@ def _render_capital_allocation_table(summary: dict[str, Any]) -> str:
         if ct.get("net_debt_issued_sum_yi") is not None:
             ext_bits.append(f"直接发债净额 {ct['net_debt_issued_sum_yi']:+.2f} {amt_unit}")
         ext_s = f"（{'，'.join(ext_bits)}）" if ext_bits else ""
-        notes.append(f"资金来源判定：{ct['funding_verdict']}{ext_s}")
+        notes.append(f"- **资金来源判定**：{ct['funding_verdict']}{ext_s}。")
+    share_sbc_bits: list[str] = []
     if ct.get("shares_change_pct") is not None:
         wsh_s = (
             f"（加权平均股数 {ct.get('weighted_shares_span')} 变动 {ct['weighted_shares_change_pct']:+.1f}%）"
             if ct.get("weighted_shares_change_pct") is not None
             else ""
         )
-        notes.append(f"期末总股本（{ct.get('shares_span') or span}）净变动 {ct['shares_change_pct']:+.1f}%{wsh_s}")
+        share_sbc_bits.append(f"期末总股本（{ct.get('shares_span') or span}）净变动 {ct['shares_change_pct']:+.1f}%{wsh_s}")
     if ct.get("sbc_sum_yi") is not None:
         sbc_bits = [f"覆盖 {ct.get('sbc_years_count')} 年"]
         if ct.get("sbc_to_ocf_pct") is not None:
             sbc_bits.append(f"占同期经营现金流 {ct['sbc_to_ocf_pct']:.1f}%")
         if ct.get("net_buyback_after_sbc_yi") is not None:
             sbc_bits.append(f"扣激励后净回购 {ct['net_buyback_after_sbc_yi']:.2f} {amt_unit}")
-        notes.append(f"累计股权激励费用（SBC）{ct['sbc_sum_yi']:.2f} {amt_unit}（{'，'.join(sbc_bits)}）")
+        share_sbc_bits.append(f"累计股权激励费用（SBC）{ct['sbc_sum_yi']:.2f} {amt_unit}（{'，'.join(sbc_bits)}）")
     if ct.get("buyback_timing_verdict"):
-        notes.append(f"回购市盈率（PE）择时：{ct['buyback_timing_verdict']}")
+        share_sbc_bits.append(f"回购市盈率（PE）择时：{ct['buyback_timing_verdict']}")
+    if share_sbc_bits:
+        notes.append("- **股本、股权激励与回购择时**：" + "；".join(share_sbc_bits) + "。")
     if ct.get("roic_incl_gw_median_pct") is not None:
         basis = str(ct.get("roic_incl_gw_basis") or "NOPAT ÷ 期末投入资本（含商誉）")
         if "NOPAT" in basis and "税后净营业利润" not in basis:
             basis = basis.replace("NOPAT", "税后净营业利润（NOPAT）", 1)
+        notes.append(
+            f"- **含商誉投入资本回报率（ROIC）**：中位数 {ct['roic_incl_gw_median_pct']:.1f}%、"
+            f"最新 {ct['roic_incl_gw_latest_pct']:.1f}%（口径：{basis}）。"
+        )
         ma_evs = ct.get("major_ma_events") or []
-        ma_str = ""
         if ma_evs:
-            parts = []
+            notes.append("- **重大并购前后含商誉 ROIC 追踪**：")
             for ev in ma_evs:
                 pre_s = f"{ev['roic_pre_avg_pct']:.1f}%" if ev.get("roic_pre_avg_pct") is not None else "—"
                 cur_s = f"{ev['roic_year_pct']:.1f}%" if ev.get("roic_year_pct") is not None else "—"
                 post_s = f"{ev['roic_post_avg_pct']:.1f}%" if ev.get("roic_post_avg_pct") is not None else "—"
                 out_s = f"{ev['ma_outflow_yi']:.2f} {amt_unit}" if ev.get("ma_outflow_yi") is not None else "—"
-                parts.append(f"{ev['year']}年（{out_s}）：前 {pre_s} → 当年 {cur_s} → 后 {post_s}")
-            ma_str = "；重大并购前后含商誉 ROIC：" + " / ".join(parts)
-        notes.append(
-            f"含商誉投入资本回报率（ROIC，口径：{basis}）"
-            f"中位数 {ct['roic_incl_gw_median_pct']:.1f}%、最新 {ct['roic_incl_gw_latest_pct']:.1f}%{ma_str}"
-        )
+                notes.append(f"  - {ev['year']}年（{out_s}）：前 {pre_s} → 当年 {cur_s} → 后 {post_s}")
     if notes:
         out.append("")
-        out.append("- **资本配置汇总**：" + "；".join(notes) + "。")
+        out.append("**资本配置汇总**：")
+        out.append("")
+        out.extend(notes)
     return "\n".join(out)
 
 
@@ -428,6 +431,7 @@ def _render_appendix(
     lines.extend([
         "",
         "### r ±1pp 敏感性矩阵",
+        "",
         "| r | 悲观 | 中性 | 乐观 |",
         "|---|---:|---:|---:|",
     ])
@@ -437,6 +441,7 @@ def _render_appendix(
     lines.extend([
         "",
         "### 一手证据来源索引",
+        "",
         "| 编号 | 层级 | 来源文件与定位 | 摘要 |",
         "|---|---|---|---|",
     ])
@@ -733,8 +738,13 @@ def hydrate_ring(
         "",
         _render_ten_year_table(summary),
         "",
-        _render_peer_table(dossier),
+        *(
+            [_render_peer_table(dossier), ""]
+            if _render_peer_table(dossier)
+            else []
+        ),
         pp_blk,
+        "",
         moat_blk,
         "",
         "## 2. Right People",
@@ -762,6 +772,7 @@ def hydrate_ring(
     web_check = _HC.validate_web_evidence(purified_body, web_entries)
     appendix = _render_appendix(mode, summary, raw_info, cited_entries, dossier, val_params, web_entries=web_entries)
     full_md = purified_body + "\n\n" + appendix
+    full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)
 
@@ -816,6 +827,7 @@ def hydrate_ring(
         "charts": charts_res,
         "unresolved_placeholders": unresolved,
         "w1_auto_annotated": w1_added,
+        "readability": layout_stats,
         "purification_notes": purify_notes,
         "currency_warnings": ccy_warns,
         "grounding": grounding,

@@ -521,18 +521,30 @@ def check_q2(lines, add):
 
     table_lines = []
     prose_lines = []
+    in_auto_cap_summary = False
     for raw in sec_lines:
         st = raw.strip()
         if not st or SEP_ROW_RE.match(st) or HEADING_RE.match(raw):
+            if HEADING_RE.match(raw):
+                in_auto_cap_summary = False
             continue
         if (
             st.startswith("|")
             or st.startswith("**十年《商界局外人》")
-            or re.match(r"^[-*+]\s+\*\*资本配置汇总\*\*", st)
+            or re.match(r"^(?:[-*+]\s+)?\*\*资本配置汇总\*\*", st)
         ):
             table_lines.append(raw)
-        else:
-            prose_lines.append(raw)
+            if re.match(r"^\*\*资本配置汇总\*\*[：:]?\s*$", st):
+                in_auto_cap_summary = True
+            elif not st.startswith("|"):
+                in_auto_cap_summary = False
+            continue
+        if in_auto_cap_summary:
+            if re.match(r"^[-*+]\s+", st):
+                table_lines.append(raw)
+                continue
+            in_auto_cap_summary = False
+        prose_lines.append(raw)
 
     table_years = set()
     table_num_count = 0
