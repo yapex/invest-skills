@@ -61,8 +61,59 @@ def _latest_periodic_spec(mkt: str, ref: date) -> tuple[str, dict[str, Any]]:
     return f"FY{y}Q3", {"kind": "quarterly", "year": y}
 
 
+MIN_LEGACY_TRUNCATED_SCAN_BYTES = 2_000_000
+LEGACY_TRUNCATED_TXT_CHARS = 500_000
+
+
+def is_truncated_pdf_txt(txt_path: Path, pdf_path: Optional[Path] = None) -> bool:
+    """Detect legacy 500,000-char capped TXT conversions that still have a full sibling PDF."""
+    pdf = pdf_path if pdf_path is not None else txt_path.with_suffix(".pdf")
+    if not txt_path.is_file() or not pdf.is_file():
+        return False
+    try:
+        sz = txt_path.stat().st_size
+    except OSError:
+        return False
+    if sz < LEGACY_TRUNCATED_TXT_CHARS or sz > MIN_LEGACY_TRUNCATED_SCAN_BYTES:
+        return False
+    try:
+        text = txt_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return (
+        len(text) == LEGACY_TRUNCATED_TXT_CHARS
+        or len(text.rstrip("\r\n")) == LEGACY_TRUNCATED_TXT_CHARS
+    )
+
+
+def is_upgradeable_hk_interim_notice(
+    txt_path: Path,
+    mkt: str,
+    kind: str,
+    year: Optional[int],
+    ref_date: date,
+) -> bool:
+    """Return True when a small HK Interim Results Notice can be upgraded to the full Interim Report."""
+    if mkt != "hk" or kind not in ("semiannual", "interim") or year is None:
+        return False
+    if ref_date < date(int(year), 9, 15):
+        return False
+    if not txt_path.is_file():
+        return False
+    try:
+        sz = txt_path.stat().st_size
+        if sz <= 0 or sz >= 160_000:
+            return False
+        head = txt_path.read_text(encoding="utf-8", errors="ignore")[:4000]
+    except OSError:
+        return False
+    has_notice = ("中期業績" in head) or ("Interim Results" in head)
+    has_full = ("中期報告" in head) or ("Interim Report" in head)
+    return has_notice and not has_full
+
+
 def _pick_pdf_without_txt(files: Sequence[Path], period: str) -> Optional[Path]:
-    """Find a local .pdf matching `period` whose sibling .txt is missing or empty."""
+    """Find a local .pdf matching `period` whose sibling .txt is missing, empty, or legacy-truncated."""
     import re
 
     m = re.match(r"^FY(\d{4})(Q[1-4]|H[12])?$", period)
@@ -85,14 +136,17 @@ def _pick_pdf_without_txt(files: Sequence[Path], period: str) -> Optional[Path]:
 
     candidates.sort(key=lambda p: (len(p.name), p.name))
     pdf = candidates[0]
+    md = pdf.with_suffix(".md")
+    if md.is_file() and md.stat().st_size > 0:
+        return None
     txt = pdf.with_suffix(".txt")
-    if txt.is_file() and txt.stat().st_size > 0:
+    if txt.is_file() and txt.stat().st_size > 0 and not is_truncated_pdf_txt(txt, pdf):
         return None
     return pdf
 
 
 def _extract_unconverted_pdf(env_data: Any) -> Optional[Path]:
-    """Return pdf_path from a filings Envelope if the PDF exists but its TXT does not."""
+    """Return pdf_path from a filings Envelope if the PDF exists without sibling .md or .txt."""
     if not isinstance(env_data, dict):
         return None
     raw_pdf = env_data.get("pdf_path")
@@ -101,8 +155,11 @@ def _extract_unconverted_pdf(env_data: Any) -> Optional[Path]:
     pdf_path = Path(str(raw_pdf))
     if not pdf_path.is_file():
         return None
+    md_path = pdf_path.with_suffix(".md")
+    if md_path.is_file() and md_path.stat().st_size > 0:
+        return None
     raw_txt = env_data.get("txt_path") or env_data.get("path")
-    txt_path = Path(str(raw_txt)) if raw_txt and str(raw_txt).lower().endswith(".txt") else pdf_path.with_suffix(".txt")
+    txt_path = Path(str(raw_txt)) if raw_txt and str(raw_txt).lower().endswith((".txt", ".md")) else pdf_path.with_suffix(".txt")
     if txt_path.is_file() and txt_path.stat().st_size > 0:
         return None
     return pdf_path
@@ -161,7 +218,7 @@ def ensure_filings(
     for label, params in plan:
         requested.append(label)
         txt = _pick_filing_for_period(existing_files, label)
-        if txt is not None and txt.is_file() and txt.stat().st_size > 0:
+        if txt is not None and txt.is_file() and txt.stat().st_size > 0 and not is_truncated_pdf_txt(txt):
             cached.append(label)
             continue
         pdf_only = _pick_pdf_without_txt(existing_files, label)

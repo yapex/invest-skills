@@ -15,6 +15,8 @@ from builders.filing_fetcher import (
     _extract_unconverted_pdf,
     _latest_periodic_spec,
     _pick_pdf_without_txt,
+    is_truncated_pdf_txt,
+    is_upgradeable_hk_interim_notice,
 )
 from builders.filings_fallback import _pick_filing_for_period
 from builders.transcript_indexer import index_transcripts
@@ -24,6 +26,7 @@ from core.io_utils import atomic_write_json
 from core.protocol import CallerError, Envelope
 from core.symbols import bare_code, canonical_symbol, market_code
 from providers.registry import build_engine
+from providers.transcript import normalize_company_transcripts
 from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
@@ -427,18 +430,30 @@ def _prepare_filings(
         if not refresh and label.startswith("FY"):
             txt = _pick_filing_for_period(existing_periodic, label)
             if txt is not None and txt.is_file() and txt.stat().st_size > 0:
-                pdf_sib = txt.with_suffix(".pdf")
-                entries.append(
-                    {
-                        "period": label,
-                        "kind": kind,
-                        "status": "cached",
-                        "path": str(txt),
-                        "pdf_path": str(pdf_sib) if pdf_sib.is_file() else None,
-                        "provider": "local_cache",
-                    }
-                )
-                continue
+                raw_yr = params.get("year")
+                int_yr = raw_yr if isinstance(raw_yr, int) else None
+                if not is_truncated_pdf_txt(txt):
+                    if is_upgradeable_hk_interim_notice(txt, mkt, kind, int_yr, ref_date):
+                        fetch_params = dict(params)
+                        fetch_params["use_cache"] = False
+                        fetch_params["force"] = True
+                        if mkt != "us":
+                            fetch_params["name"] = resolved_name
+                        fetch_params["_fallback_cached_txt"] = str(txt)
+                        missing_tasks.append((label, fetch_params))
+                        continue
+                    pdf_sib = txt.with_suffix(".pdf")
+                    entries.append(
+                        {
+                            "period": label,
+                            "kind": kind,
+                            "status": "cached",
+                            "path": str(txt),
+                            "pdf_path": str(pdf_sib) if pdf_sib.is_file() else None,
+                            "provider": "local_cache",
+                        }
+                    )
+                    continue
 
             pdf_only = _pick_pdf_without_txt(existing_periodic, label)
             if pdf_only is not None:
@@ -467,8 +482,10 @@ def _prepare_filings(
             eff_workers = min(eff_workers, _SEC_MAX_WORKERS)
 
         def _fetch_one(lbl: str, prms: dict[str, Any]) -> tuple[str, dict[str, Any], Optional[Envelope], Optional[Exception]]:
+            clean_prms = {k: v for k, v in prms.items() if not k.startswith("_")}
+            eff_refresh = bool(refresh or clean_prms.get("force", False))
             try:
-                env = eng.get("filings", canon, refresh=refresh, **prms)
+                env = eng.get("filings", canon, refresh=eff_refresh, **clean_prms)
                 return lbl, prms, env, None
             except Exception as exc:
                 return lbl, prms, None, exc
@@ -476,7 +493,22 @@ def _prepare_filings(
         outcomes = _run_concurrent(missing_tasks, _fetch_one, eff_workers)
         for lbl, prms, env, exc in outcomes:
             kind = str(prms.get("kind", "report"))
+            fallback_cached = prms.get("_fallback_cached_txt")
             if exc is not None:
+                if fallback_cached:
+                    ftxt = Path(str(fallback_cached))
+                    fpdf = ftxt.with_suffix(".pdf")
+                    entries.append(
+                        {
+                            "period": lbl,
+                            "kind": kind,
+                            "status": "cached",
+                            "path": str(ftxt),
+                            "pdf_path": str(fpdf) if fpdf.is_file() else None,
+                            "provider": "local_cache",
+                        }
+                    )
+                    continue
                 entries.append(
                     {
                         "period": lbl,
@@ -491,6 +523,20 @@ def _prepare_filings(
                 continue
 
             if env is None or not isinstance(env.data, dict):
+                if fallback_cached:
+                    ftxt = Path(str(fallback_cached))
+                    fpdf = ftxt.with_suffix(".pdf")
+                    entries.append(
+                        {
+                            "period": lbl,
+                            "kind": kind,
+                            "status": "cached",
+                            "path": str(ftxt),
+                            "pdf_path": str(fpdf) if fpdf.is_file() else None,
+                            "provider": "local_cache",
+                        }
+                    )
+                    continue
                 entries.append(
                     {
                         "period": lbl,
@@ -506,6 +552,20 @@ def _prepare_filings(
 
             data = env.data
             if data.get("kind") in ("none", "not_found"):
+                if fallback_cached:
+                    ftxt = Path(str(fallback_cached))
+                    fpdf = ftxt.with_suffix(".pdf")
+                    entries.append(
+                        {
+                            "period": lbl,
+                            "kind": kind,
+                            "status": "cached",
+                            "path": str(ftxt),
+                            "pdf_path": str(fpdf) if fpdf.is_file() else None,
+                            "provider": "local_cache",
+                        }
+                    )
+                    continue
                 entries.append(
                     {
                         "period": lbl,
@@ -738,6 +798,9 @@ def _prepare_transcript(
         out["status"] = classify_fetch_error(exc)
         out["error"] = f"{type(exc).__name__}: {exc}"
 
+    normed = normalize_company_transcripts(ir.company_dir(canon) / "transcripts")
+    if normed:
+        out["normalized_headers"] = normed
     out["index"] = index_transcripts(ir, canon)
     if not out["latest_path"] and out["index"]:
         out["latest_path"] = out["index"][0].get("path")
@@ -827,10 +890,20 @@ def _prepare_bundle(
                 src_bpath is None or db.root.resolve() not in src_bpath.resolve().parents
             ):
                 period_key = str((reused_bundle.get("meta") or {}).get("data_through") or "latest")
-                saved_b = db.save_bundle(canon, period_key, reused_bundle)
-                saved_m = db.save_manifest(canon, period_key, reused_manifest)
-                saved_paths = {"bundle": str(saved_b), "manifest": str(saved_m)}
-                reused_manifest["saved_paths"] = saved_paths
+                existing_db = db.find_latest_bundle(canon, period=period_key)
+                if (
+                    existing_db is not None
+                    and src_bpath is not None
+                    and existing_db[0].stat().st_mtime_ns >= src_bpath.stat().st_mtime_ns
+                ):
+                    saved_paths = {"bundle": str(existing_db[0])}
+                    if existing_db[1] is not None:
+                        saved_paths["manifest"] = str(existing_db[1])
+                else:
+                    saved_b = db.save_bundle(canon, period_key, reused_bundle)
+                    saved_m = db.save_manifest(canon, period_key, reused_manifest)
+                    saved_paths = {"bundle": str(saved_b), "manifest": str(saved_m)}
+                    reused_manifest["saved_paths"] = saved_paths
             elif saved_paths is None and src_bpath is not None and db.root.resolve() in src_bpath.resolve().parents:
                 saved_paths = {"bundle": str(src_bpath)}
                 if src_mpath is not None:

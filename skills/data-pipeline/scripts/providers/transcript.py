@@ -189,6 +189,141 @@ def _infer_transcript_tier(source: str) -> str:
     return "L3（单源第三方转写，公告数字对账后升 L1.5）"
 
 
+_H8_HEADER_MAX_LINES = 12
+_H8_FRONTMATTER_RE = re.compile(r"^---\s*$")
+_H8_DECOR_SEP_RE = re.compile(r"^\s*[-=*_]{3,}\s*$")
+_H8_KEY_VALUE_RE = re.compile(r"^\s*[\w\u4e00-\u9fff -]{1,16}\s*[:：]")
+_H8_LEVEL_RE = re.compile(r"层级\s*(?:[:：|｜]|\s)\s*(?:L\s*\d|待重抓|未取得)")
+_H8_SOURCE_VAL_RE = re.compile(r"^\s*(?:来源|來源|source)\s*[:：]\s*(.+?)\s*$", re.IGNORECASE)
+_H8_URL_VAL_RE = re.compile(r"https?://[^\s)>]+")
+_H8_FETCH_VAL_RE = re.compile(
+    r"(?:拉取日?|抓取(?:时间|日期)?|fetched(?:\s+at|\s+date)?|date)\s*[:：]\s*(\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+_H8_LEGACY_FETCH_LINE_RE = re.compile(
+    r"^(\s*)(?:抓取(?:时间|日期)?|fetched(?:\s+at|\s+date)?)\s*([:：]\s*.+)$",
+    re.IGNORECASE,
+)
+
+
+def _h8_header_slice(lines: list[str]) -> tuple[int, int, bool]:
+    """Return `(start, end, is_frontmatter)` matching `_transcript_util.header_block()`."""
+    if lines and _H8_FRONTMATTER_RE.match(lines[0]):
+        limit = min(len(lines), _H8_HEADER_MAX_LINES)
+        end = next((i for i in range(1, limit) if _H8_FRONTMATTER_RE.match(lines[i])), limit)
+        return 1, end, True
+    start = 1 if (lines and lines[0].startswith("# ")) else 0
+    end = start
+    for idx in range(start, len(lines)):
+        if not lines[idx].strip():
+            break
+        end = idx + 1
+        if (end - start) >= _H8_HEADER_MAX_LINES:
+            break
+    return start, end, False
+
+
+def ensure_transcript_header(path: Path, *, default_fetch_date: Optional[str] = None) -> bool:
+    """Normalize a transcript markdown file's top header to satisfy H8 (来源/URL/拉取日/层级).
+
+    Preserves body line numbers when upgrading legacy `抓取时间:` lines or replacing trailing
+    decorative `====` separator lines. Returns True if modified, False if already compliant.
+    """
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        return False
+    lines = text.splitlines()
+    h_start, h_end, is_frontmatter = _h8_header_slice(lines)
+    block_text = "\n".join(lines[h_start:h_end])
+
+    has_source = bool(re.search(r"来源", block_text))
+    has_url = bool(re.search(r"URL|https?://", block_text, re.I))
+    has_fetch = bool(re.search(r"拉取", block_text))
+    has_tier = bool(_H8_LEVEL_RE.search(block_text))
+    if has_source and has_url and has_fetch and has_tier:
+        return False
+
+    source_val = "本地存档"
+    for ln in lines[:20]:
+        ms = _H8_SOURCE_VAL_RE.match(ln)
+        if ms:
+            source_val = ms.group(1).strip()
+            break
+
+    head30 = "\n".join(lines[:30])
+    m_url = _H8_URL_VAL_RE.search(head30)
+    url_val = m_url.group(0) if m_url else "本地存档（无公开直链）"
+
+    head20 = "\n".join(lines[:20])
+    m_fetch = _H8_FETCH_VAL_RE.search(head20)
+    if m_fetch:
+        fetch_val = m_fetch.group(1)
+    elif default_fetch_date:
+        fetch_val = default_fetch_date
+    else:
+        fetch_val = datetime.date.fromtimestamp(path.stat().st_mtime).isoformat()
+
+    tier_val = _infer_transcript_tier(source_val)
+    modified = False
+
+    if not has_fetch:
+        for idx in range(h_start, h_end):
+            mf = _H8_LEGACY_FETCH_LINE_RE.match(lines[idx])
+            if mf:
+                lines[idx] = f"{mf.group(1)}拉取日{mf.group(2)}"
+                has_fetch = True
+                modified = True
+                break
+
+    to_add: list[str] = []
+    if not has_source:
+        to_add.append(f"来源: {source_val}")
+    if not has_url:
+        to_add.append(f"URL: {url_val}")
+    if not has_fetch:
+        to_add.append(f"拉取日: {fetch_val}")
+    if not has_tier:
+        to_add.append(f"层级: {tier_val}")
+
+    if to_add:
+        modified = True
+        if is_frontmatter:
+            lines[1:1] = to_add
+        elif h_end > h_start and _H8_DECOR_SEP_RE.match(lines[h_end - 1]):
+            lines[h_end - 1] = to_add[0]
+            if len(to_add) > 1:
+                lines[h_end:h_end] = to_add[1:]
+        elif h_end > h_start and any(_H8_KEY_VALUE_RE.match(ln) for ln in lines[h_start:h_end]):
+            lines[h_start:h_start] = to_add
+        else:
+            if lines and lines[0].startswith("# "):
+                insert_lines = list(to_add)
+                if len(lines) > 1 and lines[1].strip():
+                    insert_lines.append("")
+                lines[1:1] = insert_lines
+            else:
+                lines[0:0] = [*to_add, ""]
+
+    if not modified:
+        return False
+    out_text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    atomic_write_text(path, out_text)
+    return True
+
+
+def normalize_company_transcripts(tdir: Path) -> list[str]:
+    """Ensure all `*_transcript*.md` files under a company's transcripts/ dir meet H8 headers."""
+    if not tdir.is_dir():
+        return []
+    changed: list[str] = []
+    for p in sorted(tdir.glob("*_transcript*.md")):
+        if ensure_transcript_header(p):
+            changed.append(p.name)
+    return changed
+
+
 class TranscriptProvider:
     """Download and archive earnings call transcripts / CN IR minutes."""
 
@@ -493,6 +628,7 @@ class TranscriptProvider:
             if req_period:
                 matched = [p for p in existing if p.name.upper().startswith(f"{req_period}_")]
                 if matched:
+                    ensure_transcript_header(matched[-1])
                     return Envelope(
                         domain="transcript",
                         symbol=canon,
@@ -509,6 +645,7 @@ class TranscriptProvider:
                     )
             else:
                 latest = existing[-1]
+                ensure_transcript_header(latest)
                 latest_tag = latest.name[: -len("_transcript.md")]
                 return Envelope(
                     domain="transcript",

@@ -1054,6 +1054,8 @@ def check_reusable_bundle(
     if not candidates:
         return None, None, None, None, None, "not_found"
 
+    candidates.sort(key=lambda pair: pair[0].stat().st_mtime_ns, reverse=True)
+
     target_dt = date.fromisoformat(target_date)
     last_reason = "not_found"
     for bpath, mpath in candidates:

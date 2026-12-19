@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -1038,3 +1040,201 @@ def test_prepare_one_stop_backfill_and_validation_failure_and_multi_cli(
     for canon in ("sh600519", "hk02020"):
         assert (out_dir / f"{canon}_bundle.json").is_file()
         assert (out_dir / f"{canon}_manifest.json").is_file()
+
+
+def test_prepare_reconverts_legacy_500k_truncated_txt_and_upgrades_hk_interim_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    cdir = ir.company_dir("hk09992")
+    cdir.mkdir(parents=True, exist_ok=True)
+    ir.transcript_dir("hk09992").mkdir(parents=True, exist_ok=True)
+
+    # 1) Legacy 500,000-char truncated TXT alongside valid full PDF
+    pdf_2025 = cdir / "09992_test_2025_an.pdf"
+    pdf_2025.write_bytes(_make_pdf_bytes("Pop Mart 2025 Annual Report Consolidated Balance Sheet", min_chars=90))
+    txt_2025 = cdir / "09992_test_2025_an.txt"
+    txt_2025.write_text("x" * 500_000, encoding="utf-8")
+
+    # 2) Small August HK Interim Results Notice eligible for full Interim Report upgrade after Sept 15
+    txt_2026_ir = cdir / "09992_test_2026_ir.txt"
+    txt_2026_ir.write_text("截至2026年6月30日止六個月的中期業績公告\n收益 17,172,921\n", encoding="utf-8")
+
+    batch_calls: list[list[Path]] = []
+    real_batch = ir.batch_pdf_to_txt
+
+    def _spy_batch(paths: Any, **kw: Any) -> dict[Path, Path | Exception]:
+        plist = [Path(p) for p in paths]
+        batch_calls.append(plist)
+        return real_batch(plist, **kw)
+
+    monkeypatch.setattr(ir, "batch_pdf_to_txt", _spy_batch)
+
+    filings_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _MockProvider:
+        name = "mock_hkex"
+
+        def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+            if domain == "profile":
+                return Envelope(domain="profile", symbol=symbol, provider="w", data={"name": "泡泡玛特"}, ccy="HKD")
+            if domain == "events":
+                return Envelope(domain="events", symbol=symbol, provider="w", data={"notices": []})
+            if domain == "transcript":
+                return Envelope(domain="transcript", symbol=symbol, provider="t", data={"kind": "none"})
+            if domain == "filings":
+                filings_calls.append((symbol, dict(params)))
+                if params.get("kind") == "semiannual" and int(params.get("year", 0)) == 2026:
+                    txt_2026_ir.write_text(
+                        "二零二六年中期報告\n中期簡明綜合現金流量表\n經營活動所得現金淨額 3,637,300\n",
+                        encoding="utf-8",
+                    )
+                    return Envelope(
+                        domain="filings",
+                        symbol=symbol,
+                        provider="hkex",
+                        data={"kind": "txt", "path": str(txt_2026_ir), "txt_path": str(txt_2026_ir), "year": 2026},
+                    )
+                if params.get("kind") == "quarterly":
+                    raise RuntimeError("No HKEX filing matched for hk09992 (kind=quarterly)")
+                p = cdir / f"09992_test_{params.get('year')}_an.txt"
+                p.write_text(f"annual {params.get('year')}", encoding="utf-8")
+                return Envelope(domain="filings", symbol=symbol, provider="hkex", data={"kind": "txt", "path": str(p)})
+            raise RuntimeError(f"Unexpected domain {domain}")
+
+    prov = _MockProvider()
+    eng = FallbackEngine(
+        providers={"mock_hkex": prov},
+        domain_chains={"profile": ["mock_hkex"], "events": ["mock_hkex"], "transcript": ["mock_hkex"], "filings": ["mock_hkex"]},
+        cache=None,
+        archive=None,
+    )
+
+    res = prepare_materials(
+        "hk09992",
+        company_name="泡泡玛特",
+        scope="recent",
+        years=1,
+        with_bundle=False,
+        include_transcript=False,
+        include_notices=False,
+        refresh=False,
+        engine=eng,
+        ir_store=ir,
+        config=cfg,
+        as_of="2026-10-15",
+    )
+    assert res["ok"] is True
+    assert any(pdf_2025 in batch for batch in batch_calls), "500k truncated TXT must trigger local PDF reconversion"
+    assert len(txt_2025.read_text(encoding="utf-8")) < 500_000
+    assert not any(p.get("kind") == "report" and p.get("year") == 2025 for _, p in filings_calls)
+    ir_upgrades = [p for _, p in filings_calls if p.get("kind") == "semiannual" and p.get("year") == 2026]
+    assert len(ir_upgrades) == 1
+    assert ir_upgrades[0].get("force") is True and ir_upgrades[0].get("use_cache") is False
+    assert "中期報告" in txt_2026_ir.read_text(encoding="utf-8")
+
+
+def test_check_reusable_bundle_prefers_newer_db_over_older_out_path(tmp_path: Path) -> None:
+    from builders._shared import load_standard_fields, load_validate_bundle
+    from builders.bundle_builder import _register_real_gaps, _requirements_path, check_reusable_bundle
+    from storage.invest_db import InvestDbStore
+
+    today = date.today().isoformat()
+    vb = load_validate_bundle()
+    std_fields = load_standard_fields()
+    rpath = _requirements_path("earnings-teardown", "cn")
+    assert rpath is not None
+    reqs = {"earnings-teardown": vb.load_requirements(rpath)}
+
+    def _valid_bundle(tag: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        b = {
+            "schema_version": "1.0",
+            "meta": {
+                "company": tag,
+                "code": "600519",
+                "market": "cn",
+                "currency": "CNY",
+                "quote_currency": "CNY",
+                "data_through": "FY2025",
+                "period_end": "2025-12-31",
+                "as_of": today,
+            },
+            "fields": {},
+            "issues": [],
+        }
+        _register_real_gaps(b, std_fields, reqs, ["earnings-teardown"])
+        m = {
+            "schema_version": "1.0",
+            "symbol": "sh600519",
+            "period": "FY2025",
+            "as_of": today,
+            "built_date": today,
+        }
+        return b, m
+
+    out_path = tmp_path / "work" / "bundle.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    old_bundle, old_manifest = _valid_bundle("OldOutBundle")
+    out_path.write_text(json.dumps(old_bundle), encoding="utf-8")
+    out_path.with_name("bundle_manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
+
+    db = InvestDbStore(tmp_path / "db")
+    new_bundle, new_manifest = _valid_bundle("NewDbBundle")
+    saved_db_path = db.save_bundle("sh600519", "FY2025", new_bundle)
+    db.save_manifest("sh600519", "FY2025", new_manifest)
+
+    now_ns = time.time_ns()
+    os.utime(out_path, ns=(now_ns - 10_000_000_000, now_ns - 10_000_000_000))
+    os.utime(saved_db_path, ns=(now_ns + 5_000_000_000, now_ns + 5_000_000_000))
+
+    reused_b, _reused_m, _summary, src_bpath, _src_mpath, reason = check_reusable_bundle(
+        "sh600519",
+        target="teardown",
+        out_path=out_path,
+        db_store=db,
+    )
+    assert reason == "reused"
+    assert reused_b is not None
+    assert reused_b["meta"]["company"] == "NewDbBundle"
+    assert src_bpath is not None and src_bpath.resolve() == saved_db_path.resolve()
+
+
+def test_prepare_normalizes_legacy_transcript_header_preserving_body_lines(
+    tmp_path: Path,
+) -> None:
+    """Legacy transcript headers upgrade in-place without shifting body citation line numbers."""
+    from providers.transcript import normalize_company_transcripts
+
+    tdir = tmp_path / "ir" / "hk09992" / "transcripts"
+    tdir.mkdir(parents=True, exist_ok=True)
+    tpath = tdir / "2026Q3_transcript.md"
+    legacy_lines = [
+        "来源: 微信公众号转载（Comein 路演平台录音转写）",
+        "原文链接: https://mp.weixin.qq.com/s/WiBGUibPOgsTLFZIQ0zs4w",
+        "路演回放: https://net.comein.cn/roadshow/home/6492006231673845",
+        "播出日期: 2026-10-27 | 时长: 59分31秒",
+        "抓取时间: 2026-10-28",
+        "========================================",
+        "",
+        "主要业务数据",
+        "问答环节",
+    ]
+    tpath.write_text("\n".join(legacy_lines) + "\n", encoding="utf-8")
+    qa_line_before = legacy_lines.index("问答环节") + 1
+
+    changed = normalize_company_transcripts(tdir)
+    assert changed == ["2026Q3_transcript.md"]
+
+    updated_lines = tpath.read_text(encoding="utf-8").splitlines()
+    assert len(updated_lines) == len(legacy_lines)
+    assert updated_lines.index("问答环节") + 1 == qa_line_before
+    head12 = "\n".join(updated_lines[:12])
+    assert "来源:" in head12
+    assert "https://mp.weixin.qq.com/s/WiBGUibPOgsTLFZIQ0zs4w" in head12
+    assert "拉取日: 2026-10-28" in head12
+    assert "层级: L3（单源第三方转写，公告数字对账后升 L1.5）" in head12
+    assert "=" * 40 not in head12
+
+    # Idempotent on subsequent runs
+    assert normalize_company_transcripts(tdir) == []
