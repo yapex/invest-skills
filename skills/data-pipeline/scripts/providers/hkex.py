@@ -235,12 +235,15 @@ class HkexProvider:
         year_pat = str(year) if year is not None else "*"
         matches = [
             p
-            for p in comp_dir.glob(f"{bare}_*_{year_pat}_{suffix}.txt")
+            for p in (
+                list(comp_dir.glob(f"{bare}_*_{year_pat}_{suffix}.md"))
+                + list(comp_dir.glob(f"{bare}_*_{year_pat}_{suffix}.txt"))
+            )
             if p.is_file() and p.stat().st_size > 0
         ]
         if not matches:
             return None
-        matches.sort(key=lambda p: (p.stat().st_mtime, p.name))
+        matches.sort(key=lambda p: (1 if p.suffix.lower() == ".md" else 0, p.stat().st_mtime, p.name))
         return matches[-1]
 
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
@@ -284,12 +287,13 @@ class HkexProvider:
         if use_cache:
             cached_txt = self._find_cached_txt(comp_dir, bare, suffix, year)
             if cached_txt is not None:
+                c_kind = "md" if cached_txt.suffix.lower() == ".md" else "txt"
                 paired_pdf = cached_txt.with_suffix(".pdf")
                 data: dict[str, Any] = {
-                    "kind": "txt",
+                    "kind": c_kind,
                     "filing_kind": kind,
                     "path": str(cached_txt),
-                    "txt_path": str(cached_txt),
+                    f"{c_kind}_path": str(cached_txt),
                 }
                 if paired_pdf.is_file():
                     data["pdf_path"] = str(paired_pdf)
@@ -367,29 +371,37 @@ class HkexProvider:
 
         comp_dir.mkdir(parents=True, exist_ok=True)
         pdf_path = comp_dir / f"{bare}_{name}_{fy}_{suffix}.pdf"
+        md_path = pdf_path.with_suffix(".md")
         txt_path = pdf_path.with_suffix(".txt")
 
-        if use_cache and txt_path.is_file() and txt_path.stat().st_size > 0:
-            return Envelope(
-                domain="filings",
-                symbol=canon,
-                provider=self.name,
-                data={
-                    "kind": "txt",
-                    "filing_kind": kind,
-                    "path": str(txt_path),
-                    "txt_path": str(txt_path),
-                    "pdf_path": str(pdf_path),
-                    "title": title,
-                    "url": url,
-                    "year": fy,
-                },
-                as_of=as_of,
-                ccy="HKD",
-                notes=[f"命中本地缓存 ({kind})：{title}"],
+        if use_cache:
+            cached_out = (
+                md_path
+                if (md_path.is_file() and md_path.stat().st_size > 0)
+                else (txt_path if (txt_path.is_file() and txt_path.stat().st_size > 0) else None)
             )
+            if cached_out is not None:
+                c_kind = "md" if cached_out.suffix.lower() == ".md" else "txt"
+                return Envelope(
+                    domain="filings",
+                    symbol=canon,
+                    provider=self.name,
+                    data={
+                        "kind": c_kind,
+                        "filing_kind": kind,
+                        "path": str(cached_out),
+                        f"{c_kind}_path": str(cached_out),
+                        "pdf_path": str(pdf_path),
+                        "title": title,
+                        "url": url,
+                        "year": fy,
+                    },
+                    as_of=as_of,
+                    ccy="HKD",
+                    notes=[f"命中本地缓存 ({kind})：{title}"],
+                )
 
-        # 3) Download PDF and validate size + PyMuPDF conversion
+        # 3) Download PDF and validate size + conversion (mineru_service .md-first, fallback PyMuPDF .txt)
         pdf_bytes = http_get_bytes(
             url,
             headers=_HKEX_HEADERS,
@@ -402,27 +414,32 @@ class HkexProvider:
             )
 
         atomic_write_bytes(pdf_path, pdf_bytes)
+        out_path: Path | None = None
         try:
-            self.store.pdf_to_txt(
+            out_path = self.store.pdf_to_txt(
                 pdf_path,
-                txt_path,
+                None,
                 min_pages=min_pages,
                 min_chars=min_chars,
             )
         except Exception as exc:
             pdf_path.unlink(missing_ok=True)
+            if out_path is not None:
+                out_path.unlink(missing_ok=True)
+            md_path.unlink(missing_ok=True)
             txt_path.unlink(missing_ok=True)
             raise RuntimeError(f"HKEX PDF conversion failed for {pdf_path.name}: {exc}") from exc
 
+        out_kind = "md" if out_path.suffix.lower() == ".md" else "txt"
         return Envelope(
             domain="filings",
             symbol=canon,
             provider=self.name,
             data={
-                "kind": "txt",
+                "kind": out_kind,
                 "filing_kind": kind,
-                "path": str(txt_path),
-                "txt_path": str(txt_path),
+                "path": str(out_path),
+                f"{out_kind}_path": str(out_path),
                 "pdf_path": str(pdf_path),
                 "title": title,
                 "url": url,

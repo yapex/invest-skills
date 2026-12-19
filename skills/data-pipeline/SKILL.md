@@ -1,6 +1,6 @@
 ---
 name: data-pipeline
-version: 0.4.0
+version: 0.4.1
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，
@@ -32,7 +32,7 @@ description: >
 
 1. **Fetch 层**（`scripts/core/` + `scripts/providers/`）：14 provider 统一输出 `Envelope`，共享 `httpx` 连接池；`FallbackEngine` 查 `supports()`、瞬态重试与结构校验，写分层 TTL 缓存与 `envelope_log`；`financials` 按 `FINANCIALS_CHAINS`（CN `westock→hithink`、HK `westock`、US `sec_xbrl→westock`）并发合并。
 2. **Normalize / L1 优先层**（`scripts/builders/`）：
-   - **L1 核心**：A/H 股自动并发补采原件并多核 PDF→TXT，全三大表解析（`L1ParseCache` 指纹缓存）；港股自动识别原币并拦截 HKD L2 污染；L1 覆盖 L2 且偏差 >2% 记 `reconciliation_warnings`；美股 `sec_xbrl` 直标 `tier="L1"`, `anchor="section"`。
+   - **L1 核心**：A/H 股自动并发补采原件并优先经本机 `mineru_service`（`127.0.0.1:8792`）转写带页码标记的 `.md`（离线降级 PyMuPDF `.txt`），全三大表解析优先读 `.md`（`L1ParseCache` 指纹缓存）；港股自动识别原币并拦截 HKD L2 污染；L1 覆盖 L2 且偏差 >2% 记 `reconciliation_warnings`；美股 `sec_xbrl` 直标 `tier="L1"`, `anchor="section"`。
    - **L1.5 电话会**：`build` 自动补采并索引 `transcript_index`。
    - **L2 兜底**：仅补 L1 缺口与行情，余用恒等式派生，绝不编数。
 3. **Bundle 层**：支持 `--symbols` 并发构建 `bundle.json` + `manifest.json`，调 `../invest-shared/scripts/validate_bundle.py` 自检。

@@ -184,16 +184,16 @@ class CninfoProvider:
         candidates: list[Path] = []
 
         if kind == "report":
-            candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_an.txt"))
+            candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_an.md")) + list(comp_dir.glob(f"{code6}_*_{year_pat}_an.txt"))
         elif kind == "semiannual":
-            candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_hb.txt"))
+            candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_hb.md")) + list(comp_dir.glob(f"{code6}_*_{year_pat}_hb.txt"))
         elif kind == "quarterly":
             if quarter:
-                candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_{quarter}.txt"))
+                candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_{quarter}.md")) + list(comp_dir.glob(f"{code6}_*_{year_pat}_{quarter}.txt"))
             else:
-                candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_q[13].txt"))
+                candidates = list(comp_dir.glob(f"{code6}_*_{year_pat}_q[13].md")) + list(comp_dir.glob(f"{code6}_*_{year_pat}_q[13].txt"))
         elif kind == "notice":
-            all_notices = list(comp_dir.glob(f"{code6}_*_notice_*.txt"))
+            all_notices = list(comp_dir.glob(f"{code6}_*_notice_*.md")) + list(comp_dir.glob(f"{code6}_*_notice_*.txt"))
             if keyword:
                 candidates = [p for p in all_notices if keyword in p.name]
             else:
@@ -202,7 +202,7 @@ class CninfoProvider:
         valid = [p for p in candidates if p.is_file() and p.stat().st_size > 0]
         if not valid:
             return None
-        valid.sort(key=lambda p: (p.stat().st_mtime, p.name))
+        valid.sort(key=lambda p: (1 if p.suffix.lower() == ".md" else 0, p.stat().st_mtime, p.name))
         return valid[-1]
 
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
@@ -244,12 +244,13 @@ class CninfoProvider:
                 comp_dir, code6, kind, year=year, quarter=norm_q, keyword=keyword
             )
             if cached_txt is not None:
+                c_kind = "md" if cached_txt.suffix.lower() == ".md" else "txt"
                 paired_pdf = cached_txt.with_suffix(".pdf")
                 data: dict[str, Any] = {
-                    "kind": "txt",
+                    "kind": c_kind,
                     "filing_kind": kind,
                     "path": str(cached_txt),
-                    "txt_path": str(cached_txt),
+                    f"{c_kind}_path": str(cached_txt),
                 }
                 if paired_pdf.is_file():
                     data["pdf_path"] = str(paired_pdf)
@@ -334,29 +335,37 @@ class CninfoProvider:
 
         comp_dir.mkdir(parents=True, exist_ok=True)
         pdf_path = comp_dir / f"{stem}.pdf"
+        md_path = comp_dir / f"{stem}.md"
         txt_path = comp_dir / f"{stem}.txt"
 
-        # 3) Check exact target TXT cache if use_cache
-        if use_cache and txt_path.is_file() and txt_path.stat().st_size > 0:
-            return Envelope(
-                domain="filings",
-                symbol=canon,
-                provider=self.name,
-                data={
-                    "kind": "txt",
-                    "filing_kind": kind,
-                    "path": str(txt_path),
-                    "txt_path": str(txt_path),
-                    "pdf_path": str(pdf_path),
-                    "title": title,
-                    "url": pdf_url,
-                },
-                as_of=as_of,
-                ccy="CNY",
-                notes=[f"命中本地缓存 ({kind})：{title}"],
+        # 3) Check exact target MD (preferred) or TXT cache if use_cache
+        if use_cache:
+            cached_out = (
+                md_path
+                if (md_path.is_file() and md_path.stat().st_size > 0)
+                else (txt_path if (txt_path.is_file() and txt_path.stat().st_size > 0) else None)
             )
+            if cached_out is not None:
+                c_kind = "md" if cached_out.suffix.lower() == ".md" else "txt"
+                return Envelope(
+                    domain="filings",
+                    symbol=canon,
+                    provider=self.name,
+                    data={
+                        "kind": c_kind,
+                        "filing_kind": kind,
+                        "path": str(cached_out),
+                        f"{c_kind}_path": str(cached_out),
+                        "pdf_path": str(pdf_path),
+                        "title": title,
+                        "url": pdf_url,
+                    },
+                    as_of=as_of,
+                    ccy="CNY",
+                    notes=[f"命中本地缓存 ({kind})：{title}"],
+                )
 
-        # 4) Download PDF bytes and convert via IrMaterialsStore.pdf_to_txt()
+        # 4) Download PDF bytes and convert (mineru_service .md-first, fallback PyMuPDF .txt)
         pdf_bytes = http_get_bytes(
             pdf_url,
             headers=_CNINFO_HEADERS,
@@ -367,14 +376,15 @@ class CninfoProvider:
             raise RuntimeError(f"CNINFO downloaded non-PDF payload from {pdf_url}")
 
         atomic_write_bytes(pdf_path, pdf_bytes)
+        out_path: Path | None = None
         try:
-            self.store.pdf_to_txt(
+            out_path = self.store.pdf_to_txt(
                 pdf_path,
-                txt_path,
+                None,
                 min_pages=min_pages,
                 min_chars=min_chars,
             )
-            extracted = txt_path.read_text(encoding="utf-8")
+            extracted = out_path.read_text(encoding="utf-8")
             cn_count = _count_cn_chars(extracted)
             if cn_count < min_cn_chars:
                 raise ValueError(
@@ -383,18 +393,22 @@ class CninfoProvider:
                 )
         except Exception as exc:
             pdf_path.unlink(missing_ok=True)
+            if out_path is not None:
+                out_path.unlink(missing_ok=True)
+            md_path.unlink(missing_ok=True)
             txt_path.unlink(missing_ok=True)
             raise RuntimeError(f"CNINFO PDF validation/conversion failed for {pdf_path.name}: {exc}") from exc
 
+        out_kind = "md" if out_path.suffix.lower() == ".md" else "txt"
         return Envelope(
             domain="filings",
             symbol=canon,
             provider=self.name,
             data={
-                "kind": "txt",
+                "kind": out_kind,
                 "filing_kind": kind,
-                "path": str(txt_path),
-                "txt_path": str(txt_path),
+                "path": str(out_path),
+                f"{out_kind}_path": str(out_path),
                 "pdf_path": str(pdf_path),
                 "title": title,
                 "url": pdf_url,

@@ -11,14 +11,39 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Optional, Sequence
 
+import httpx
 import html2text
 import pymupdf
 
 from core.io_utils import atomic_write_text
 from core.symbols import bare_code, canonical_symbol
+from storage.mineru_client import (
+    batch_convert_via_mineru,
+    convert_pdf_via_mineru,
+    is_mineru_enabled,
+    markdown_to_plain_text,
+)
 
-_FILING_EXTS = frozenset({".pdf", ".txt", ".html", ".htm"})
+_FILING_EXTS = frozenset({".pdf", ".md", ".txt", ".html", ".htm"})
 _TRANSCRIPT_EXTS = frozenset({".txt", ".md", ".pdf", ".html", ".htm"})
+_PAGE_MARKER_RE = re.compile(r"<!--\s*page:\s*(\d+)\s*-->", re.IGNORECASE)
+
+
+def _effective_non_ws_chars(text: str) -> int:
+    """Count non-whitespace characters excluding synthetic `<!-- page: N -->` markers."""
+    stripped = _PAGE_MARKER_RE.sub("", text or "")
+    return len("".join(stripped.split()))
+
+
+def _mineru_md_meets_thresholds(md_text: str, *, min_pages: int, min_chars: int) -> bool:
+    if not md_text:
+        return False
+    if _effective_non_ws_chars(md_text) < min_chars:
+        return False
+    markers = _PAGE_MARKER_RE.findall(md_text)
+    if markers and len(markers) < min_pages:
+        return False
+    return True
 
 _VOID_HTML_TAGS = frozenset({
     "area", "base", "br", "col", "embed", "hr", "img", "input",
@@ -31,7 +56,7 @@ _HIDDEN_STYLE_RE = re.compile(
     r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE
 )
 _DUP_FILING_RE = re.compile(
-    r"^([A-Za-z0-9._-]+?)_.*_(\d{4}(?:-\d{2}-\d{2})?)_(10q|an|hb|q[1-4]|ir|ar)\.(txt|html|htm|pdf)$",
+    r"^([A-Za-z0-9._-]+?)_.*_(\d{4}(?:-\d{2}-\d{2})?)_(10q|an|hb|q[1-4]|ir|ar)\.(md|txt|html|htm|pdf)$",
     re.IGNORECASE,
 )
 
@@ -215,6 +240,41 @@ def _extract_pdf_to_txt(
     return dst
 
 
+def _extract_pdf_to_md_pymupdf(
+    src: Path,
+    dst: Path,
+    *,
+    min_pages: int = 1,
+    min_chars: int = 50,
+) -> Path:
+    if not src.is_file():
+        raise FileNotFoundError(f"PDF file not found: {src}")
+
+    parts: list[str] = []
+    with pymupdf.open(src) as doc:
+        page_count = len(doc)
+        if page_count < min_pages:
+            raise ValueError(
+                f"PDF {src.name} has {page_count} page(s), below min_pages={min_pages}"
+            )
+        for idx in range(page_count):
+            text = (doc.load_page(idx).get_text("text") or "").strip()
+            if text:
+                parts.append(f"<!-- page: {idx + 1} -->\n\n{text}")
+            else:
+                parts.append(f"<!-- page: {idx + 1} -->")
+
+    combined = "\n\n".join(parts)
+    non_ws_chars = _effective_non_ws_chars(combined)
+    if non_ws_chars < min_chars:
+        raise ValueError(
+            f"PDF {src.name} extracted only {non_ws_chars} non-whitespace char(s) "
+            f"(min_chars={min_chars}); likely scanned or blank PDF"
+        )
+    _atomic_write_text(dst, combined + "\n")
+    return dst
+
+
 def _convert_one_pdf(
     args: tuple[str, Optional[str], int, int],
 ) -> tuple[str, str]:
@@ -250,6 +310,87 @@ class IrMaterialsStore:
     def transcript_dir(self, symbol: str) -> Path:
         return self.company_dir(symbol) / "transcripts"
 
+    def pdf_to_md(
+        self,
+        pdf_path: Path | str,
+        md_path: Optional[Path | str] = None,
+        *,
+        tier: str = "auto",
+        min_pages: int = 1,
+        min_chars: int = 50,
+        base_url: Optional[str] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> Path:
+        """Convert PDF to page-marked Markdown via mineru_service, falling back to PyMuPDF."""
+        src = Path(pdf_path)
+        dst = Path(md_path) if md_path is not None else src.with_suffix(".md")
+        if not src.is_file():
+            raise FileNotFoundError(f"PDF file not found: {src}")
+
+        md_text = convert_pdf_via_mineru(
+            src,
+            tier=tier,
+            priority="normal",
+            base_url=base_url,
+            transport=transport,
+        )
+        if md_text is not None and _mineru_md_meets_thresholds(md_text, min_pages=min_pages, min_chars=min_chars):
+            _atomic_write_text(dst, md_text)
+            return dst
+
+        return _extract_pdf_to_md_pymupdf(src, dst, min_pages=min_pages, min_chars=min_chars)
+
+    def batch_pdf_to_md(
+        self,
+        pdf_paths: Sequence[Path | str],
+        *,
+        tier: str = "auto",
+        max_workers: Optional[int] = None,
+        min_pages: int = 1,
+        min_chars: int = 50,
+        base_url: Optional[str] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> dict[Path, Path | Exception]:
+        """Batch-convert PDFs to sibling .md via mineru_service /v1/jobs, falling back per file to PyMuPDF."""
+        paths = [Path(p) for p in pdf_paths]
+        if not paths:
+            return {}
+
+        results: dict[Path, Path | Exception] = {}
+        pending: list[Path] = []
+
+        if is_mineru_enabled(base_url=base_url, transport=transport):
+            mineru_out = batch_convert_via_mineru(
+                paths,
+                tier=tier,
+                priority="normal",
+                base_url=base_url,
+                transport=transport,
+            )
+            if mineru_out is not None:
+                for p in paths:
+                    md_text = mineru_out.get(p)
+                    if md_text and _mineru_md_meets_thresholds(md_text, min_pages=min_pages, min_chars=min_chars):
+                        dst = p.with_suffix(".md")
+                        try:
+                            _atomic_write_text(dst, md_text)
+                            results[p] = dst
+                        except Exception as exc:
+                            results[p] = exc
+                    else:
+                        pending.append(p)
+            else:
+                pending = list(paths)
+        else:
+            pending = list(paths)
+
+        for p in pending:
+            try:
+                results[p] = _extract_pdf_to_md_pymupdf(p, p.with_suffix(".md"), min_pages=min_pages, min_chars=min_chars)
+            except Exception as exc:
+                results[p] = exc
+        return results
+
     def pdf_to_txt(
         self,
         pdf_path: Path | str,
@@ -258,8 +399,18 @@ class IrMaterialsStore:
         min_pages: int = 1,
         min_chars: int = 50,
     ) -> Path:
-        """Extract text page-by-page using PyMuPDF, rejecting scanned/blank PDFs, and write UTF-8 atomically."""
+        """Convert PDF; prefers mineru_service (.md-first) when enabled, else PyMuPDF .txt."""
         src = Path(pdf_path)
+        if is_mineru_enabled():
+            md_text = convert_pdf_via_mineru(src, tier="auto", priority="normal")
+            if md_text is not None and _mineru_md_meets_thresholds(md_text, min_pages=min_pages, min_chars=min_chars):
+                md_dst = src.with_suffix(".md")
+                _atomic_write_text(md_dst, md_text)
+                if txt_path is not None and Path(txt_path).suffix.lower() == ".txt":
+                    _atomic_write_text(Path(txt_path), markdown_to_plain_text(md_text))
+                    return Path(txt_path)
+                return md_dst
+
         dst = Path(txt_path) if txt_path is not None else src.with_suffix(".txt")
         return _extract_pdf_to_txt(src, dst, min_pages=min_pages, min_chars=min_chars)
 
@@ -271,16 +422,45 @@ class IrMaterialsStore:
         min_pages: int = 1,
         min_chars: int = 50,
     ) -> dict[Path, Path | Exception]:
-        """Convert multiple PDFs to TXT in parallel across CPU cores, falling back to serial on error."""
+        """Convert multiple PDFs; uses mineru_service (.md-first) when enabled, else parallel PyMuPDF .txt."""
         paths = [Path(p) for p in pdf_paths]
         if not paths:
             return {}
 
-        results: dict[Path, Path | Exception] = {}
+        if is_mineru_enabled():
+            mineru_out = batch_convert_via_mineru(paths, tier="auto", priority="normal")
+            if mineru_out is not None:
+                results: dict[Path, Path | Exception] = {}
+                fallback_paths: list[Path] = []
+                for p in paths:
+                    md_text = mineru_out.get(p)
+                    if md_text and _mineru_md_meets_thresholds(md_text, min_pages=min_pages, min_chars=min_chars):
+                        dst = p.with_suffix(".md")
+                        try:
+                            _atomic_write_text(dst, md_text)
+                            results[p] = dst
+                        except Exception as exc:
+                            results[p] = exc
+                    else:
+                        fallback_paths.append(p)
+                if not fallback_paths:
+                    return results
+                for p in fallback_paths:
+                    try:
+                        results[p] = _extract_pdf_to_txt(
+                            p, p.with_suffix(".txt"), min_pages=min_pages, min_chars=min_chars
+                        )
+                    except Exception as exc:
+                        results[p] = exc
+                return results
+
+        results = {}
         if len(paths) == 1:
             p = paths[0]
             try:
-                results[p] = self.pdf_to_txt(p, min_pages=min_pages, min_chars=min_chars)
+                results[p] = _extract_pdf_to_txt(
+                    p, p.with_suffix(".txt"), min_pages=min_pages, min_chars=min_chars
+                )
             except Exception as exc:
                 results[p] = exc
             return results
@@ -304,7 +484,9 @@ class IrMaterialsStore:
                 if p in results:
                     continue
                 try:
-                    results[p] = self.pdf_to_txt(p, min_pages=min_pages, min_chars=min_chars)
+                    results[p] = _extract_pdf_to_txt(
+                        p, p.with_suffix(".txt"), min_pages=min_pages, min_chars=min_chars
+                    )
                 except Exception as exc:
                     results[p] = exc
         return results
@@ -398,7 +580,3 @@ class IrMaterialsStore:
 
         matches.sort(key=lambda p: p.as_posix())
         return matches
-
-    def deduplicate_filing_paths(self, paths: Sequence[Path]) -> list[Path]:
-        """Deduplicate same-(ticker, period, kind, ext) filings, preferring clean non-XBRL-blob files."""
-        return deduplicate_filing_paths(paths)

@@ -13,7 +13,8 @@
 └── transcripts/<period>_*.{txt,md,pdf,html,htm}
 ```
 
-- **写入与隔离**：临时文件 + `fsync` + `os.replace()` 原子落盘；`pdf_to_txt()` / `batch_pdf_to_txt()` 强制 `min_pages >= 1` 与非空白 `>= 50` 字符防扫描空转；`find_filings()` 跳过 `transcripts/`，`find_transcripts()` 仅扫 `transcripts/`。
+- **写入与隔离**：临时文件 + `fsync` + `os.replace()` 原子落盘；启用 `mineru_service`（默认 `http://127.0.0.1:8792`，pytest 下默认关闭）时 PDF 优先转写为带 `<!-- page: N -->` 标记的同名 `.md`（兼容保留存量 `.txt`），服务离线自动降级 PyMuPDF；`pdf_to_md()` / `pdf_to_txt()` 强制 `min_pages >= 1` 与非空白 `>= 50` 字符防扫描空转；`find_filings()` 跳过 `transcripts/`，`find_transcripts()` 仅扫 `transcripts/`。
+- **读取优先级**：`filings_fallback._pick_filing_for_period()` 优先选 `.md`（自动解包 Markdown/HTML 表格为逐行文本），回退存量 `.txt`。
 
 ## 二、`invest-db`（`INVEST_DB_ROOT`，默认 `$HOME/workspace/invest-db`）
 
