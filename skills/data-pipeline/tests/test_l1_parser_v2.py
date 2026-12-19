@@ -629,7 +629,7 @@ def test_hk_basic_eps_not_scaled_by_1e6_and_uses_ps_unit(tmp_path: Path) -> None
 
 def test_parser_version_bumped_for_new_extraction_rules() -> None:
     """新增/修改抽取规则必须提升版本号，否则 l1_cache 会返回旧解析结果。"""
-    assert PARSER_VERSION >= "2.7"
+    assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 8)
 
 
 def test_h2_period_maps_to_fy_without_keyerror(tmp_path: Path) -> None:
@@ -910,5 +910,216 @@ def test_hk_l1_double_spaced_5col_fy_and_english_balance_sheet() -> None:
     hit_pp, err_pp = extract_hk_field_from_text(hk_en, "prepayment", "hk00700/2026_en.txt")
     assert err_pp is None and hit_pp is not None
     assert hit_pp.value_mn == pytest.approx(30_000.0, abs=1.0)
+
+
+def test_hk_pwc_bilingual_two_year_statements_nil_dash_and_share_capital_table(tmp_path: Path) -> None:
+    """PwC HKEX bilingual annual + interim statements: bilingual 2Y header, synonyms, nil dash, and Note 25/13."""
+    from builders.filings_fallback import extract_hk_interest_bearing_debt_from_text
+
+    pwc_an_text = "\n".join(
+        [
+            "CONSOLIDATED STATEMENT OF PROFIT OR LOSS",
+            "AND OTHER COMPREHENSIVE INCOME",
+            "綜合損益及其他全面收益表",
+            "Year ended 31 December",
+            "截至12月31日止年度",
+            "2025",
+            "2024",
+            "2025年",
+            "2024年",
+            "Note",
+            "RMB’000",
+            "RMB’000",
+            "附註",
+            "人民幣千元",
+            "人民幣千元",
+            "Revenue",
+            "收益",
+            "6",
+            "37,120,052",
+            "13,037,749",
+            "Cost of sales",
+            "銷售成本",
+            "7",
+            "(10,355,136)",
+            "(4,329,984)",
+            "Gross profit 毛利 26,764,916 8,707,765",
+            "經銷及銷售開支 7 (8,082,433) (3,650,464)",
+            "一般及行政開支 7 (1,770,114) (947,093)",
+            "經營溢利 16,890,474 4,154,272",
+            "財務收入 10 158,966 212,335",
+            "財務開支 10 (82,471) (48,983)",
+            "財務收入－淨額 10 76,495 163,352",
+            "除所得稅前溢利 17,036,622 4,365,812",
+            "所得稅開支 11 (4,024,580) (1,057,467)",
+            "年內溢利 13,012,042 3,308,345",
+            "以下應佔溢利：",
+            "－本公司擁有人 12,775,689 3,125,473",
+            "－非控股權益 236,353 182,872",
+            "年內全面收益總額 12,832,458 3,460,496",
+            "以下應佔年內全面收益總額：",
+            "－本公司擁有人 12,590,104 3,269,817",
+            "－非控股權益 242,354 190,679",
+            "本公司擁有人應佔溢利的每股盈利",
+            "－基本（以每股人民幣元表示） 13 9.61 2.36",
+            "－攤薄（以每股人民幣元表示） 13 9.58 2.35",
+            "",
+            "綜合資產負債表",
+            "於12月31日",
+            "2025年 2024年",
+            "人民幣千元 人民幣千元",
+            "非流動資產",
+            "物業、廠房及設備 14 1,417,556 739,378",
+            "無形資產 15 208,665 135,400",
+            "總非流動資產 7,186,711 2,634,591",
+            "流動資產",
+            "貿易應收款項 20 921,240 477,723",
+            "存貨 22 5,472,839 1,524,521",
+            "現金及現金等價物 24 13,775,087 6,109,017",
+            "總流動資產 24,914,643 12,236,081",
+            "總資產 32,101,354 14,870,672",
+            "權益",
+            "本公司擁有人應佔權益 22,277,735 10,683,505",
+            "非控股權益 374,632 201,134",
+            "總權益 22,652,367 10,884,639",
+            "負債",
+            "非流動負債",
+            "租賃負債 16 2,275,301 601,469",
+            "總非流動負債 2,280,826 616,005",
+            "流動負債",
+            "貿易應付款項 29 1,858,216 1,010,109",
+            "合約負債 32 393,119 188,577",
+            "借款",
+            "34(c)",
+            "-",
+            "15,058",
+            "租賃負債 16 586,274 363,092",
+            "總流動負債 7,168,161 3,370,028",
+            "總負債 9,448,987 3,986,033",
+            "",
+            "綜合現金流量表",
+            "截至12月31日止年度",
+            "2025年 2024年",
+            "人民幣千元 人民幣千元",
+            "經營活動所得現金淨額 10,865,152 4,954,220",
+            "購買物業、廠房及設備 (985,250) (372,668)",
+            "購買無形資產 (186,287) (144,022)",
+            "投資活動（所使用）╱產生現金淨額 (988,896) 8,957",
+            "已付股息 34(c) (1,083,288) (378,015)",
+            "向一名非控股股東派付股息 17(a)(iv) (44,974) –",
+            "回購自身股份付款",
+            "25",
+            "–",
+            "(78,031)",
+            "融資活動所用現金淨額 (1,767,352) (958,503)",
+            "",
+            "綜合財務報表附註",
+            "10 財務收入－淨額",
+            "財務開支",
+            "－租賃負債利息開支",
+            "(81,887)",
+            "(42,628)",
+            "13 每股盈利",
+            "截至12月31日止年度 2025年 2024年",
+            "已發行普通股加權平均數減就股份獎勵計劃所持股份及本公司購回以註銷之股份之差（千股） 1,325,990 1,329,096",
+            "25 股本及庫存股",
+            "法定：",
+            "普通股數目 普通股面值 千美元",
+            "於2024年1月1日、2024年12月31日及2025年12月31日 5,000,000,000 500",
+            "Movements in issued and fully paid ordinary shares are as follows:",
+            "普通股數目 普通股面值 千美元 人民幣千元",
+            "於2024年1月1日 1,348,243,150 136 885",
+            "於2024年及2025年 12月31日 1,342,943,150 135 882",
+        ]
+    )
+
+    pwc_ir_text = "\n".join(
+        [
+            "中期簡明綜合損益及其他全面收益表",
+            "截至6月30日止六個月 2026年 2025年 人民幣千元 人民幣千元",
+            "收益 17,172,921 13,882,456",
+            "毛利 11,965,740 9,759,236",
+            "基本（以每股人民幣元表示） 10 3.80 3.44",
+            "攤薄（以每股人民幣元表示） 10 3.79 3.42",
+            "15 股本",
+            "已發行及繳足普通股：",
+            "普通股數目 普通股面值 千美元",
+            "於2026年6月30日 1,331,723,150 134 875",
+        ]
+    )
+
+    ir = IrMaterialsStore(tmp_path / "ir")
+    cdir = ir.company_dir("hk09992")
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "09992_popmart_2025_an.txt").write_text(pwc_an_text, encoding="utf-8")
+    (cdir / "09992_popmart_2026_ir.txt").write_text(pwc_ir_text, encoding="utf-8")
+
+    patch = build_fallback_patch(
+        "hk09992",
+        ["FY2025", "FY2026H1"],
+        ir,
+        "CNY",
+        cache_dir=tmp_path / "cache",
+    )
+    assert patch["_detected_currency"] == "CNY"
+    fields = patch["fields"]
+
+    expected_fy2025 = {
+        "operating_revenue": 37_120.052,
+        "total_revenue": 37_120.052,
+        "operating_cost": 10_355.136,
+        "gross_profit": 26_764.916,
+        "sell_expense": 8_082.433,
+        "admin_expense": 1_770.114,
+        "operating_profit": 16_890.474,
+        "finance_expense": -82.471,
+        "total_profit": 17_036.622,
+        "income_tax": 4_024.58,
+        "net_profit": 13_012.042,
+        "parent_net_profit": 12_775.689,
+        "minority_interest_income": 236.353,
+        "basic_eps": 9.61,
+        "diluted_eps": 9.58,
+        "non_current_assets": 7_186.711,
+        "accounts_receivable": 921.24,
+        "inventory": 5_472.839,
+        "cash_and_equivalents": 13_775.087,
+        "current_assets": 24_914.643,
+        "total_assets": 32_101.354,
+        "parent_equity": 22_277.735,
+        "total_equity": 22_652.367,
+        "non_current_liabilities": 2_280.826,
+        "accounts_payable": 1_858.216,
+        "contract_liab": 393.119,
+        "current_liabilities": 7_168.161,
+        "total_liabilities": 9_448.987,
+        "interest_bearing_debt": 0.0,
+        "operating_cash_flow": 10_865.152,
+        "capital_expenditure": 1_171.537,
+        "investing_cash_flow": -988.896,
+        "dividends_paid": 1_083.288,
+        "buyback_paid": 0.0,
+        "financing_cash_flow": -1_767.352,
+        "interest_expense": 81.887,
+        "weighted_avg_shares": 1_325_990_000.0,
+        "total_shares": 1_342_943_150.0,
+    }
+    for fname, want in expected_fy2025.items():
+        assert fname in fields, f"Missing FY2025 field {fname}"
+        cell = fields[fname]["values"].get("FY2025")
+        assert cell is not None, f"Missing FY2025 cell for {fname}"
+        assert cell["value"] == pytest.approx(want, rel=1e-4), f"{fname}: got {cell['value']} != {want}"
+
+    assert fields["buyback_paid"]["values"]["FY2025"].get("asserted_zero") is True
+    assert fields["interest_bearing_debt"]["values"]["FY2025"].get("asserted_zero") is True
+    assert fields["weighted_avg_shares"]["unit"] == "shares"
+    assert fields["total_shares"]["unit"] == "shares"
+
+    # Interim FY2026H1 (no leading dash on 基本/攤薄 EPS, single-date closing share count, no BS -> debt None)
+    assert fields["basic_eps"]["values"]["FY2026H1"]["value"] == pytest.approx(3.80, abs=1e-4)
+    assert fields["diluted_eps"]["values"]["FY2026H1"]["value"] == pytest.approx(3.79, abs=1e-4)
+    assert fields["total_shares"]["values"]["FY2026H1"]["value"] == pytest.approx(1_331_723_150.0, rel=1e-6)
+    debt_no_bs, _debt_err = extract_hk_interest_bearing_debt_from_text(pwc_ir_text, "09992_popmart_2026_ir.txt")
+    assert debt_no_bs is None
 
 
