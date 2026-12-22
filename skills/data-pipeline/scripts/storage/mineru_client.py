@@ -164,7 +164,7 @@ def batch_convert_via_mineru(
     pdf_paths: Sequence[Path],
     *,
     tier: str = "auto",
-    priority: str = "normal",
+    priority: str = "low",
     timeout: float = 1800.0,
     poll_interval: float = 0.5,
     base_url: str | None = None,

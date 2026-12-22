@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import json
 from pathlib import Path
 import re
+import shutil
+import time
 from typing import Any, Optional, Sequence
 
 from builders._shared import load_bundle_io
@@ -31,6 +34,20 @@ from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
 VALID_SCOPES = ("latest", "recent", "full")
+_HOT_CACHE_TTL_SEC = 6 * 3600
+
+_HK_US_DUAL_LISTED: dict[str, str] = {
+    "hk09961": "usTCOM",
+    "hk09988": "usBABA",
+    "hk09618": "usJD",
+    "hk09888": "usBIDU",
+    "hk09999": "usNTES",
+    "hk02015": "usLI",
+    "hk09868": "usXPEV",
+    "hk09866": "usNIO",
+    "hk01179": "usHTHT",
+    "hk09626": "usBILI",
+}
 
 _DEFAULT_SCOPE_YEARS: dict[str, int] = {
     "latest": 1,
@@ -178,9 +195,12 @@ def _build_filing_plan(
     ref: date,
     scope: str,
     years: Optional[int],
+    target: str = "all",
 ) -> list[tuple[str, dict[str, Any]]]:
     """Build ordered (slot_label, fetch_params) plan per market and scope."""
     eff_years = _resolve_scope_years(scope, years)
+    eff_target = (target or "all").strip().lower()
+    is_teardown = eff_target in ("teardown", "earnings-teardown")
     latest_fy = ref.year - 1
 
     if mkt == "us":
@@ -214,6 +234,9 @@ def _build_filing_plan(
             plan.append((f"FY{h1_yr}H1", {"kind": "semiannual", "year": h1_yr}))
             # Always probe Q3 on HK so quarterly filers (e.g. 00700) download and non-filers (02020) record not_available.
             plan.append((f"FY{q3_yr}Q3", {"kind": "quarterly", "year": q3_yr, "quarter": "q3"}))
+            if is_teardown:
+                # Include prior-year same Q3 notice (typically 10-20p) for YoY teardown comparisons.
+                plan.append((f"FY{q3_yr - 1}Q3", {"kind": "quarterly", "year": q3_yr - 1, "quarter": "q3"}))
             return plan
 
         h1_years = min(eff_years, 2) if scope == "recent" else min(eff_years, 5)
@@ -235,6 +258,12 @@ def _build_filing_plan(
             plan.append((f"FY{latest_fy - 1}", {"kind": "report", "year": latest_fy - 1}))
         latest_periodic, periodic_params = _latest_periodic_spec("cn", ref)
         plan.append((latest_periodic, periodic_params))
+        if is_teardown and isinstance(periodic_params.get("year"), int):
+            prev_yr = periodic_params["year"] - 1
+            prev_lbl = re.sub(r"^FY\d{4}", f"FY{prev_yr}", latest_periodic)
+            prev_params = dict(periodic_params)
+            prev_params["year"] = prev_yr
+            plan.append((prev_lbl, prev_params))
         return plan
 
     periodic_years = 1 if scope == "recent" else min(eff_years, 3)
@@ -413,9 +442,10 @@ def _prepare_filings(
     years: Optional[int],
     refresh: bool,
     max_workers: int,
+    target: str = "all",
 ) -> list[dict[str, Any]]:
     """Plan, check local periodic cache, and concurrently fetch missing filings."""
-    plan = _build_filing_plan(mkt, ref_date, scope, years)
+    plan = _build_filing_plan(mkt, ref_date, scope, years, target=target)
     existing_all = ir.find_filings(canon)
     existing_periodic = [p for p in existing_all if not _is_notice_file(p)]
 
@@ -624,6 +654,29 @@ def _prepare_notices(
     }
     notice_pdfs: list[tuple[dict[str, Any], Path]] = []
 
+    if (
+        not refresh
+        and mkt != "cn"
+        and notices_index_path.is_file()
+        and (time.time() - notices_index_path.stat().st_mtime) < _HOT_CACHE_TTL_SEC
+    ):
+        try:
+            cached = json.loads(notices_index_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict):
+                return (
+                    {
+                        "status": "cached",
+                        "index_path": str(notices_index_path),
+                        "count": int(cached.get("count") or len(cached.get("notices") or [])),
+                        "key_notices": [],
+                        "provider": cached.get("provider"),
+                        "hot_cache_hit": True,
+                    },
+                    notice_pdfs,
+                )
+        except (OSError, json.JSONDecodeError):
+            pass
+
     try:
         ev_env = eng.get(
             "events",
@@ -776,6 +829,26 @@ def _prepare_transcript(
         "provider": None,
         "index": [],
     }
+    materials_idx = ir.company_dir(canon) / "materials_index.json"
+    if (
+        not refresh
+        and materials_idx.is_file()
+        and (time.time() - materials_idx.stat().st_mtime) < _HOT_CACHE_TTL_SEC
+    ):
+        try:
+            mdoc = json.loads(materials_idx.read_text(encoding="utf-8"))
+            tr_cached = mdoc.get("transcripts") if isinstance(mdoc, dict) else None
+            if (
+                isinstance(tr_cached, dict)
+                and tr_cached.get("target_period") == req_period
+                and tr_cached.get("status") in ("ok", "cached", "downloaded", "not_available")
+            ):
+                cached_out = dict(tr_cached)
+                cached_out["hot_cache_hit"] = True
+                return cached_out
+        except (OSError, json.JSONDecodeError):
+            pass
+
     try:
         tr_params: dict[str, Any] = {
             "use_cache": not refresh,
@@ -797,6 +870,35 @@ def _prepare_transcript(
     except Exception as exc:
         out["status"] = classify_fetch_error(exc)
         out["error"] = f"{type(exc).__name__}: {exc}"
+
+    if out["status"] == "not_available" and mkt == "hk" and canon in _HK_US_DUAL_LISTED:
+        alt_sym = _HK_US_DUAL_LISTED[canon]
+        try:
+            alt_params: dict[str, Any] = {
+                "use_cache": not refresh,
+                "force": refresh,
+            }
+            if req_period:
+                alt_params["period"] = req_period
+            alt_env = eng.get("transcript", alt_sym, refresh=refresh, **alt_params)
+            alt_data = alt_env.data if isinstance(alt_env.data, dict) else {}
+            alt_kind = alt_data.get("kind")
+            raw_alt_path = alt_data.get("path")
+            if alt_kind not in ("none", "not_found", None) and raw_alt_path:
+                src_tr = Path(str(raw_alt_path))
+                if src_tr.is_file():
+                    tr_dir = ir.company_dir(canon) / "transcripts"
+                    tr_dir.mkdir(parents=True, exist_ok=True)
+                    dst_tr = tr_dir / src_tr.name
+                    if not dst_tr.exists() or src_tr.resolve() != dst_tr.resolve():
+                        shutil.copy2(str(src_tr), str(dst_tr))
+                    out["status"] = "cached" if (not refresh and _is_cache_hit_envelope(alt_env)) else "downloaded"
+                    out["latest_path"] = str(dst_tr)
+                    out["provider"] = f"{alt_env.provider}:{alt_sym}"
+                    out["dual_listed_fallback"] = alt_sym
+                    out.pop("error", None)
+        except Exception:
+            pass
 
     normed = normalize_company_transcripts(ir.company_dir(canon) / "transcripts")
     if normed:
@@ -1091,6 +1193,7 @@ def prepare_materials(
         years=years,
         refresh=refresh,
         max_workers=max_workers,
+        target=eff_target,
     )
 
     notices_out: dict[str, Any] = {

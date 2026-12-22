@@ -1238,3 +1238,123 @@ def test_prepare_normalizes_legacy_transcript_header_preserving_body_lines(
 
     # Idempotent on subsequent runs
     assert normalize_company_transcripts(tdir) == []
+
+
+def test_build_filing_plan_teardown_latest_includes_prior_year_q3_for_hk_and_cn() -> None:
+    hk_plan = _build_filing_plan("hk", date(2026, 12, 22), "latest", None, target="teardown")
+    hk_labels = [lbl for lbl, _ in hk_plan]
+    assert "FY2026Q3" in hk_labels
+    assert "FY2025Q3" in hk_labels
+
+    hk_non_td = _build_filing_plan("hk", date(2026, 12, 22), "latest", None, target="all")
+    assert "FY2025Q3" not in [lbl for lbl, _ in hk_non_td]
+
+    cn_plan = _build_filing_plan("cn", date(2026, 12, 22), "latest", None, target="teardown")
+    cn_labels = [lbl for lbl, _ in cn_plan]
+    assert "FY2026Q3" in cn_labels
+    assert "FY2025Q3" in cn_labels
+
+
+def test_hot_cache_ttl_skips_redundant_notices_and_transcript_probes(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    cdir = ir.company_dir("09961.HK")
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "notices_index.json").write_text(
+        json.dumps({"symbol": "hk09961", "count": 12, "provider": "westock", "notices": []}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (cdir / "materials_index.json").write_text(
+        json.dumps(
+            {
+                "transcripts": {
+                    "status": "not_available",
+                    "target_period": "2026Q3",
+                    "latest_path": None,
+                    "provider": "transcript",
+                    "index": [],
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    class _CountingEngine:
+        def get(self, domain: str, symbol: str, **_kwargs: Any) -> Envelope:
+            calls.append((domain, symbol))
+            raise AssertionError(f"Should have hit hot cache: {domain} {symbol}")
+
+    notices_out, pdfs = mp_mod._prepare_notices(
+        eng=_CountingEngine(),  # type: ignore[arg-type]
+        ir=ir,
+        canon="hk09961",
+        mkt="hk",
+        resolved_name="携程集团",
+        ref_date=date(2026, 12, 22),
+        notice_limit=30,
+        refresh=False,
+        max_workers=2,
+    )
+    assert notices_out["status"] == "cached"
+    assert notices_out["hot_cache_hit"] is True
+    assert notices_out["count"] == 12
+    assert pdfs == []
+
+    tr_out = mp_mod._prepare_transcript(
+        eng=_CountingEngine(),  # type: ignore[arg-type]
+        ir=ir,
+        canon="hk09961",
+        resolved_name="携程集团",
+        latest_filing={"period": "FY2026Q3"},
+        mkt="hk",
+        ref_date=date(2026, 12, 22),
+        refresh=False,
+    )
+    assert tr_out["status"] == "not_available"
+    assert tr_out["hot_cache_hit"] is True
+    assert calls == []
+
+
+def test_prepare_transcript_falls_back_to_us_dual_listed_ticker(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    ir = IrMaterialsStore(cfg.ir_root)
+    us_dir = ir.company_dir("TCOM") / "transcripts"
+    us_dir.mkdir(parents=True, exist_ok=True)
+    us_tr = us_dir / "FY2026Q3_TCOM_transcript.md"
+    us_tr.write_text("来源: 财报电话会\n\nManagement commentary\n", encoding="utf-8")
+
+    seen: list[str] = []
+
+    class _DualEngine:
+        def get(self, domain: str, symbol: str, **_kwargs: Any) -> Envelope:
+            assert domain == "transcript"
+            seen.append(symbol)
+            if symbol == "hk09961":
+                return Envelope(domain="transcript", symbol=symbol, provider="hk_tr", data={"kind": "none"})
+            if symbol == "usTCOM":
+                return Envelope(
+                    domain="transcript",
+                    symbol=symbol,
+                    provider="us_tr",
+                    data={"kind": "transcript", "path": str(us_tr)},
+                )
+            raise AssertionError(symbol)
+
+    out = mp_mod._prepare_transcript(
+        eng=_DualEngine(),  # type: ignore[arg-type]
+        ir=ir,
+        canon="hk09961",
+        resolved_name="携程集团",
+        latest_filing={"period": "FY2026Q3"},
+        mkt="hk",
+        ref_date=date(2026, 12, 22),
+        refresh=True,
+    )
+    assert seen == ["hk09961", "usTCOM"]
+    assert out["status"] == "downloaded"
+    assert out["dual_listed_fallback"] == "usTCOM"
+    assert Path(out["latest_path"]).is_file()
+    assert Path(out["latest_path"]).parent == ir.company_dir("09961.HK") / "transcripts"

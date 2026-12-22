@@ -329,3 +329,38 @@ def test_filings_fallback_ignores_deferred_section_comments_and_keeps_exact_line
     assert err is None and hit is not None
     assert hit.value_mn == pytest.approx(23745.0, abs=0.1)
     assert hit.source["line"] == 11
+
+
+def test_batch_convert_via_mineru_defaults_to_low_priority(tmp_path: Path) -> None:
+    import json
+    import httpx
+    from storage.mineru_client import batch_convert_via_mineru
+
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    captured: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and req.url.path == "/v1/jobs":
+            body = json.loads(req.content.decode("utf-8"))
+            captured.append(body)
+            return httpx.Response(202, json={"job_id": "j-1"})
+        if req.method == "GET" and req.url.path == "/v1/jobs/j-1":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "items": [
+                        {
+                            "path": str(pdf.resolve()),
+                            "status": "completed",
+                            "result": {"pages": [{"page_number": 1, "markdown": "hello"}]},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    out = batch_convert_via_mineru([pdf], base_url="http://mineru.local", transport=httpx.MockTransport(handler))
+    assert out is not None and pdf in out
+    assert captured[0]["items"][0]["priority"] == "low"
