@@ -841,7 +841,9 @@ def _prepare_transcript(
             if (
                 isinstance(tr_cached, dict)
                 and tr_cached.get("target_period") == req_period
-                and tr_cached.get("status") in ("ok", "cached", "downloaded", "not_available")
+                and tr_cached.get("status") in ("ok", "cached", "downloaded")
+                and tr_cached.get("latest_path")
+                and Path(str(tr_cached["latest_path"])).is_file()
             ):
                 cached_out = dict(tr_cached)
                 cached_out["hot_cache_hit"] = True

@@ -688,3 +688,119 @@ def test_transcript_rejects_path_traversal_and_sec_edgar_honors_proxy(
     assert env.data["format"] == "sec_10k_html"
     assert seen_proxy and all(u is True and p == "http://127.0.0.1:7890" for u, p in seen_proxy), seen_proxy
 
+
+def test_transcript_roic_fetch_cleaning_and_no_hot_cache_for_not_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    prov = TranscriptProvider(config=cfg, store=store)
+
+    nav_lines = "\n".join(
+        [
+            "Title: Trip.com Group Ltd. (TCOM) Q3 FY2026 Earnings Call Transcript",
+            "URL Source: https://roic.ai/quote/TCOM/transcripts/2026-year/3-quarter",
+            "Published Time: 2026-12-02",
+            "Markdown Content:",
+            "[ROIC AI](https://www.roic.ai/)",
+            "Open Transcript List",
+            "# Q3 FY2026 · Earnings Call Transcript December 2, 2026",
+            "Audio 0:00 54:38",
+            "Operator",
+        ]
+    )
+    body_para = (
+        "Good morning and welcome to Trip.com Group third quarter of 2026 earnings conference call. "
+        "International gross bookings grew roughly 50% year over year with resilient inbound demand. "
+    )
+    body_lines = "\n\n".join(
+        [f"James Liang\n{body_para}" for _ in range(10)]
+        + [f"Jane Sun\n{body_para}" for _ in range(8)]
+    )
+    footer_lines = "\n".join(
+        [
+            "## Q3 FY2026 documents",
+            "[View all](https://www.roic.ai/quote/TCOM/documents)",
+            "ROIC AI",
+            "© 2026 ROIC AI, Inc.",
+        ]
+    )
+    roic_page = f"{nav_lines}\n\n{body_lines}\n\n{footer_lines}\n"
+    requested_urls: list[str] = []
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        requested_urls.append(url)
+        if "roic.ai/quote/TCOM/transcripts/2026-year/3-quarter" in url:
+            return roic_page
+        return ""
+
+    monkeypatch.setattr(transcript_mod, "http_get", fake_get)
+    env = prov.fetch("transcript", "usTCOM", period="2026Q3")
+    assert env.data["kind"] == "file"
+    assert env.data["period"] == "2026Q3"
+    saved = Path(env.data["path"])
+    assert saved.name == "2026Q3_transcript.md"
+    txt = saved.read_text(encoding="utf-8")
+    assert "来源: roic.ai (" in txt
+    assert "URL: https://roic.ai/quote/TCOM/transcripts/2026-year/3-quarter" in txt
+    assert "拉取日:" in txt
+    assert "层级:" in txt
+    assert "Title: Trip.com Group Ltd. (TCOM) Q3 FY2026 Earnings Call Transcript" in txt
+    assert "Published Time: 2026-12-02" in txt
+    assert "[ROIC AI]" not in txt
+    assert "## Q3 FY2026 documents" not in txt
+    assert "© 2026 ROIC AI, Inc." not in txt
+    assert "International gross bookings grew roughly 50%" in txt
+
+    # Verify _prepare_transcript does NOT hot-cache "not_available"
+    import importlib.util
+    from datetime import date as _date
+
+    mp_path = Path(__file__).resolve().parents[1] / "scripts" / "builders" / "material_preparer.py"
+    spec = importlib.util.spec_from_file_location("_test_material_preparer", mp_path)
+    assert spec and spec.loader
+    mp_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mp_mod)
+
+    cdir = store.company_dir("hk09961")
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "materials_index.json").write_text(
+        json.dumps(
+            {
+                "transcripts": {
+                    "status": "not_available",
+                    "target_period": "2026Q3",
+                    "latest_path": None,
+                    "provider": "transcript",
+                    "index": [],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    called_syms: list[str] = []
+
+    class _FakeEng:
+        def get(self, domain: str, symbol: str, **kwargs: Any) -> Any:
+            called_syms.append(f"{domain}:{symbol}")
+            return prov.fetch(domain, symbol, **kwargs) if symbol == "usTCOM" else type(
+                "_Env", (), {"data": {"kind": "none"}, "provider": "transcript"}
+            )()
+
+    out = mp_mod._prepare_transcript(
+        eng=_FakeEng(),
+        ir=store,
+        canon="hk09961",
+        resolved_name="携程集团",
+        latest_filing={"period": "2026Q3"},
+        mkt="hk",
+        ref_date=_date(2026, 12, 23),
+        refresh=False,
+    )
+    assert "transcript:hk09961" in called_syms
+    assert "transcript:usTCOM" in called_syms
+    assert not out.get("hot_cache_hit")
+    assert out["status"] in ("downloaded", "cached")
+    assert out["dual_listed_fallback"] == "usTCOM"
+
+

@@ -1264,13 +1264,16 @@ def test_hot_cache_ttl_skips_redundant_notices_and_transcript_probes(tmp_path: P
         json.dumps({"symbol": "hk09961", "count": 12, "provider": "westock", "notices": []}, ensure_ascii=False),
         encoding="utf-8",
     )
+    tr_file = cdir / "transcripts" / "2026Q3_transcript.md"
+    tr_file.parent.mkdir(parents=True, exist_ok=True)
+    tr_file.write_text("# hk09961 2026Q3 transcript\n", encoding="utf-8")
     (cdir / "materials_index.json").write_text(
         json.dumps(
             {
                 "transcripts": {
-                    "status": "not_available",
+                    "status": "downloaded",
                     "target_period": "2026Q3",
-                    "latest_path": None,
+                    "latest_path": str(tr_file),
                     "provider": "transcript",
                     "index": [],
                 }
@@ -1313,7 +1316,7 @@ def test_hot_cache_ttl_skips_redundant_notices_and_transcript_probes(tmp_path: P
         ref_date=date(2026, 12, 22),
         refresh=False,
     )
-    assert tr_out["status"] == "not_available"
+    assert tr_out["status"] == "downloaded"
     assert tr_out["hot_cache_hit"] is True
     assert calls == []
 

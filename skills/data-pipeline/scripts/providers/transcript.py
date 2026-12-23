@@ -57,7 +57,8 @@ _TRANSCRIPT_START_RE = re.compile(
     r"prepared\s+remarks"
     r"|(?:call|corporate|company)\s+participants"
     r"|presentation\b"
-    r"|operator\s*[:：]"
+    r"|operator\s*[:：]?\s*$"
+    r"|Q[1-4]\s+FY20\d{2}\s*[·\-]\s*Earnings\s+Call\s+Transcript\b"
     r"|good\s+(?:morning|afternoon|evening)"
     r"|questions?\s*(?:&|and)\s*answers?"
     r"|Q\s*&\s*A\b"
@@ -67,11 +68,11 @@ _TRANSCRIPT_START_RE = re.compile(
     re.IGNORECASE,
 )
 _NAV_NOISE_RE = re.compile(
-    r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|finance\.yahoo\.com|skip\s+to\s+(?:navigation|main)|^\s*\*\s*\[[^\]]+\]\(https?://)",
+    r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|finance\.yahoo\.com|roic\.ai|open\s+transcript\s+list|skip\s+to\s+(?:navigation|main)|^\s*\*\s*\[[^\]]+\]\(https?://)",
     re.IGNORECASE,
 )
 _FOOTER_NOISE_RE = re.compile(
-    r"^\s*(?:[#*>\-\s]*)(?:related\s+quotes|recommended\s+stories|terms\s+and\s+privacy\s+policy|copyright\s*©|advertisement)\b",
+    r"^\s*(?:[#*>\-\s]*)(?:related\s+quotes|recommended\s+stories|terms\s+and\s+privacy\s+policy|copyright\s*©|advertisement|Q[1-4]\s+FY20\d{2}\s+documents\b|Unlock\s+non-US\s+companies\b|ROIC\s+AI\s*$)",
     re.IGNORECASE,
 )
 
@@ -86,11 +87,14 @@ def clean_web_transcript(content: str, source: str = "") -> str:
 
     lines = content.splitlines()
     title_line: Optional[str] = None
-    for ln in lines[:12]:
+    pub_line: Optional[str] = None
+    for ln in lines[:16]:
         s = ln.strip()
-        if s.lower().startswith("title:"):
+        low = s.lower()
+        if title_line is None and low.startswith("title:"):
             title_line = s
-            break
+        elif pub_line is None and low.startswith("published time:"):
+            pub_line = s
 
     start_idx: Optional[int] = None
     for idx, ln in enumerate(lines):
@@ -111,8 +115,13 @@ def clean_web_transcript(content: str, source: str = "") -> str:
             break
 
     cleaned = "\n".join(lines).strip()
+    meta_prefix: list[str] = []
     if title_line and title_line not in cleaned[:500]:
-        cleaned = f"{title_line}\n\n{cleaned}"
+        meta_prefix.append(title_line)
+    if pub_line and pub_line not in cleaned[:500]:
+        meta_prefix.append(pub_line)
+    if meta_prefix:
+        cleaned = "\n".join(meta_prefix) + "\n\n" + cleaned
     return cleaned if len(cleaned) >= 150 else content
 
 
@@ -366,6 +375,50 @@ class TranscriptProvider:
             return None
         return text if text and len(text) > 500 else None
 
+    def _fetch_roic(
+        self,
+        canon: str,
+        req_period: Optional[str] = None,
+    ) -> Optional[dict[str, str]]:
+        """Fetch full earnings call transcript from roic.ai via Jina Reader."""
+        mkt = market_code(canon)
+        bare = bare_code(canon)
+        if mkt == "hk":
+            ticker = f"{str(int(bare)).zfill(4)}.HK"
+        else:
+            ticker = bare.upper()
+
+        candidates: list[str] = []
+        if req_period:
+            mq = re.match(r"^(20\d{2})Q([1-4])$", req_period.upper())
+            if mq:
+                yr, q = mq.group(1), mq.group(2)
+                candidates.append(f"https://roic.ai/quote/{ticker}/transcripts/{yr}-year/{q}-quarter")
+                candidates.append(f"https://roic.ai/quote/{ticker}/transcripts/{yr}-q{q}-year")
+        candidates.append(f"https://roic.ai/quote/{ticker}/transcripts")
+
+        speech_marker_re = re.compile(
+            r"\b(?:Operator|Prepared\s+Remarks|Questions?\s+(?:&|and)\s+Answers?|Good\s+(?:morning|afternoon|evening)|Q&A)\b",
+            re.IGNORECASE,
+        )
+        for url in dict.fromkeys(candidates):
+            body = self._jina(url, timeout=60.0)
+            if not body or _bad_page(body):
+                continue
+            cleaned = clean_web_transcript(body, f"roic.ai ({url})")
+            if len(cleaned) < 1500:
+                continue
+            if "Already premium? Sign in" in cleaned[:800] and not speech_marker_re.search(cleaned):
+                continue
+            if not speech_marker_re.search(cleaned) and len(cleaned) < 5000:
+                continue
+            if req_period and url.rstrip("/").endswith("/transcripts"):
+                detected = _extract_period(cleaned, url)
+                if detected and detected != req_period:
+                    continue
+            return {"content": body, "source": f"roic.ai ({url})"}
+        return None
+
     def _fetch_stockanalysis(
         self,
         canon: str,
@@ -373,21 +426,51 @@ class TranscriptProvider:
     ) -> Optional[dict[str, str]]:
         mkt = market_code(canon)
         bare = bare_code(canon)
-        if mkt == "hk":
-            code4 = str(int(bare)).zfill(4)
-            base = f"https://stockanalysis.com/quote/hkg/{code4}/transcripts/"
-        else:
-            base = f"https://stockanalysis.com/quote/{bare}/transcripts/"
+        idx: Optional[str] = None
+        links: list[str] = []
 
-        idx = self._jina(base, timeout=60.0)
-        if not idx or _bad_page(idx):
-            return None
+        if mkt == "us":
+            direct_base = f"https://stockanalysis.com/stocks/{bare.lower()}/transcripts/"
+            try:
+                raw_html = http_get(
+                    direct_base,
+                    headers=_JINA_HEADERS,
+                    timeout=30.0,
+                    **self._proxy_kwargs(),
+                )
+            except Exception:
+                raw_html = ""
+            if raw_html and not _bad_page(raw_html):
+                rel_matches = re.findall(
+                    rf"/stocks/{re.escape(bare.lower())}/transcripts/\d+-[a-z0-9-]+/",
+                    raw_html,
+                    re.I,
+                )
+                links = [f"https://stockanalysis.com{m}" for m in dict.fromkeys(rel_matches)]
+            if not links:
+                idx = self._jina(direct_base, timeout=60.0)
+                if idx and not _bad_page(idx):
+                    links = re.findall(
+                        r"\((https://stockanalysis\.com/stocks/[^)\s]+/transcripts/[^)\s]+)\)",
+                        idx,
+                    )
+                    links = [lnk for lnk in dict.fromkeys(links) if not lnk.rstrip("/").endswith("/transcripts")]
 
-        links = re.findall(
-            r"\((https://stockanalysis\.com/quote/[^)\s]+/transcripts/[^)\s]+)\)",
-            idx,
-        )
-        links = [lnk for lnk in dict.fromkeys(links) if not lnk.rstrip("/").endswith("/transcripts")]
+        if not links:
+            if mkt == "hk":
+                code4 = str(int(bare)).zfill(4)
+                base = f"https://stockanalysis.com/quote/hkg/{code4}/transcripts/"
+            else:
+                base = f"https://stockanalysis.com/quote/{bare}/transcripts/"
+            idx = self._jina(base, timeout=60.0)
+            if not idx or _bad_page(idx):
+                return None
+            links = re.findall(
+                r"\((https://stockanalysis\.com/quote/[^)\s]+/transcripts/[^)\s]+)\)",
+                idx,
+            )
+            links = [lnk for lnk in dict.fromkeys(links) if not lnk.rstrip("/").endswith("/transcripts")]
+
         if not links:
             return None
 
@@ -672,8 +755,11 @@ class TranscriptProvider:
             result = self._fetch_yahoo(canon, name=name, url=transcript_url)
 
         if result is None and mkt in ("hk", "us"):
-            tried.append("stockanalysis.com")
-            result = self._fetch_stockanalysis(canon, req_period=req_period)
+            tried.append("roic.ai")
+            result = self._fetch_roic(canon, req_period=req_period)
+            if result is None:
+                tried.append("stockanalysis.com")
+                result = self._fetch_stockanalysis(canon, req_period=req_period)
             if result is None:
                 tried.append("搜索直连(DDG)")
                 result = self._fetch_search(canon, name=name, req_period=req_period)
