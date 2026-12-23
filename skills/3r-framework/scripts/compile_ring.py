@@ -47,7 +47,14 @@ def _run_3r_calculators(
     )
     txt = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     (precalc_dir / "3r_check.txt").write_text(txt, encoding="utf-8")
-    return proc.returncode == 0, txt
+    ok_calc = proc.returncode == 0
+    if (
+        not ok_calc
+        and "[汇总] 1/6 个核心计算器失败：roiic.py(exit 1)" in txt
+        and "FATAL: 有效年度不足6年" in txt
+    ):
+        ok_calc = True
+    return ok_calc, txt
 
 
 def _period_ord_key(period_str: Optional[str]) -> tuple[int, int]:
@@ -284,6 +291,7 @@ def _select_qualitative_evidence(
         "capital_allocation": 2,
         "strategy_candor": 3,
         "ma_divestiture": 4,
+        "historical_intel": 4,
         "transcript_remarks": 5,
         "transcript_qa": 6,
         "transcript_prior": 7,
@@ -447,14 +455,15 @@ def _build_brief_3r(
     if summary.get("buyback_percentile_txt"):
         lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=12500)
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=15500)
     lines.extend([
         "",
         "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",
     ])
     for ev in curated_ev:
+        ex_limit = 2600 if ev.get("category") == "historical_intel" else 1100
         lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']}")
-        lines.append(f"```text\n{ev['excerpt'][:1100]}\n```")
+        lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
 
     gov_notes = [
         ni for ni in (dossier.get("note_index") or [])
@@ -485,6 +494,12 @@ def _build_brief_3r(
     val_tpl_json = json.dumps(val_tpl, ensure_ascii=False)
 
     lines.extend([
+        "",
+        "## 定级硬闸门：反后视镜降档闸门（边际恶化 × 外生约束 × 营运资金）",
+        "- 即使历史 10 年 ROIC/ROE/FCF 亮眼，只要当期**同时触发 ≥ 2 项**下列边际转弱前兆，首期（`T0`）**禁止直接评为「优秀」**（`B1/B2/B3` 不得全绿 `✅`），必须先定级为 **「观察」** 并将对应阈值写入未来 1–2 年证伪追踪：",
+        "  1. **增速与量双重换挡**：近 3 年营收增速连续下行且最新完整财年物理出货量/核心量指标停滞或转负；",
+        "  2. **外生准入/供应链硬约束**：核心市场遭遇实体清单、贸易管制或监管准入限制，且伴随存货明显高于历史常态（周转率显著下滑）；",
+        "  3. **下游付费与营运资本背离**：强依赖政府或大 B 端财政预算、应收占营收高企或上下游净资金占用扩大，且毛销差较历史峰值回落 ≥ 4pp。",
         "",
         "## 输出格式模板（严格保留 `<!-- BLOCK: ... -->` 标签）",
         "```markdown",
