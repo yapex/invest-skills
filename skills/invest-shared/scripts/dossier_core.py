@@ -657,7 +657,7 @@ def extract_transcript_excerpts(
     kept_lines, stripped_cnt = clean_transcript_with_line_map(raw_text)
     tier = "L1.5"
     for _, ln in kept_lines[:8]:
-        if re.match(r"^\s*层级\s*[:：]\s*L1\b", ln):
+        if re.match(r"^\s*层级\s*[:：]\s*L1(?!\.\d)\b", ln):
             tier = "L1"
             break
         if re.match(r"^\s*层级\s*[:：]\s*L3\b", ln):
@@ -1179,6 +1179,8 @@ def _classify_companion(path: Path, rel_str: str) -> str:
     rl = rel_str.lower()
     if any(k in nl for k in ("moat", "battle", "战史")):
         return "prior_moat_anchor"
+    if "historical_intel" in nl or "历史情报" in nl:
+        return "historical_intel"
     if any(k in nl for k in ("track", "ledger", "跟踪", "台账")):
         return "companion_tracking"
     if any(k in nl for k in ("return", "dividend", "buyback", "shareholder", "回报", "分红", "回购")):
@@ -1204,11 +1206,12 @@ def extract_companion_materials(
     cat_order = {
         "prior_moat_anchor": 0,
         "companion_db": 1,
-        "companion_returns": 2,
-        "companion_tracking": 3,
-        "companion_disclosure": 4,
-        "companion_quotes": 5,
-        "companion_note": 6,
+        "historical_intel": 2,
+        "companion_returns": 3,
+        "companion_tracking": 4,
+        "companion_disclosure": 5,
+        "companion_quotes": 6,
+        "companion_note": 7,
     }
     tagged: list[tuple[int, str, Path]] = []
     for p in companion_paths:
@@ -1290,12 +1293,13 @@ def extract_companion_materials(
         excerpt_lines: list[str] = []
         f_chars = 0
         end_ln = 1
+        file_cap = 4500 if cat == "historical_intel" else per_file_cap
         for lineno, ln in enumerate(lines, 1):
             clipped = _clip_line(ln, 280)
             if not clipped:
                 continue
             row = f"L{lineno}: {clipped}"
-            if f_chars + len(row) + 1 > per_file_cap and excerpt_lines:
+            if f_chars + len(row) + 1 > file_cap and excerpt_lines:
                 break
             excerpt_lines.append(row)
             f_chars += len(row) + 1
@@ -1310,7 +1314,7 @@ def extract_companion_materials(
         entries.append({
             "id": f"E{ref_num}",
             "ref_num": ref_num,
-            "level": "L1.5",
+            "level": "L3-历史情报" if cat == "historical_intel" else "L1.5",
             "file": p.name,
             "line_start": 1,
             "line_end": end_ln,
@@ -2009,7 +2013,7 @@ def build_shared_dossier(
     )
     next_ref = len(evidence_l1) + len(evidence_tr) + 1
     evidence_comp, prior_tracking_items = extract_companion_materials(
-        companions, budget_chars=8000, start_ref_num=next_ref, materials_dir=materials_dir
+        companions, budget_chars=12000, start_ref_num=next_ref, materials_dir=materials_dir
     )
     evidence_registry = evidence_l1 + evidence_tr + evidence_comp
 

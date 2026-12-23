@@ -253,6 +253,7 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
             ("us-gaap", "ShortTermInvestments"),
             ("us-gaap", "MarketableSecuritiesCurrent"),
             ("us-gaap", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"),
+            ("us-gaap", "AvailableForSaleSecuritiesCurrent"),
             ("ifrs-full", "CurrentFinancialAssets"),
         ),
     ),
@@ -298,6 +299,20 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
         ),
     ),
     (
+        "CommercialPaper",
+        "currency",
+        (("us-gaap", "CommercialPaper"),),
+    ),
+    (
+        "LongTermMarketableSecurities",
+        "currency",
+        (
+            ("us-gaap", "MarketableSecuritiesNoncurrent"),
+            ("us-gaap", "AvailableForSaleSecuritiesDebtSecuritiesNoncurrent"),
+            ("us-gaap", "AvailableForSaleSecuritiesNoncurrent"),
+        ),
+    ),
+    (
         "Goodwill",
         "currency",
         (
@@ -332,6 +347,21 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
         ),
     ),
     (
+        "LongTermBankLoans",
+        "currency",
+        (("us-gaap", "LongTermLoansFromBank"),),
+    ),
+    (
+        "SeniorLongTermNotes",
+        "currency",
+        (("us-gaap", "SeniorLongTermNotes"),),
+    ),
+    (
+        "SeniorNotesCurrent",
+        "currency",
+        (("us-gaap", "SeniorNotesCurrent"),),
+    ),
+    (
         "DeferredRevenueCurrent",
         "currency",
         (
@@ -339,6 +369,8 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
             ("us-gaap", "DeferredRevenueCurrent"),
             ("ifrs-full", "ContractLiabilitiesCurrent"),
             ("ifrs-full", "DeferredIncomeCurrent"),
+            ("us-gaap", "ContractWithCustomerLiability"),
+            ("us-gaap", "DeferredRevenue"),
         ),
     ),
     (
@@ -362,8 +394,29 @@ BALANCE_SPECS: tuple[FieldSpec, ...] = (
         "currency",
         (
             ("us-gaap", "PrepaidExpense"),
+            ("us-gaap", "PrepaidExpenseCurrent"),
+            ("us-gaap", "OtherPrepaidExpenseCurrent"),
             ("us-gaap", "PrepaidExpenseAndOtherAssetsCurrent"),
             ("ifrs-full", "PrepaidExpenses"),
+        ),
+    ),
+    (
+        "OtherReceivables",
+        "currency",
+        (
+            ("us-gaap", "OtherReceivablesNetCurrent"),
+            ("us-gaap", "NontradeReceivablesCurrent"),
+            ("us-gaap", "OtherReceivables"),
+            ("ifrs-full", "OtherCurrentReceivables"),
+        ),
+    ),
+    (
+        "ConstruInProcess",
+        "currency",
+        (
+            ("us-gaap", "ConstructionInProgressGross"),
+            ("us-gaap", "ConstructionInProgress"),
+            ("ifrs-full", "ConstructionInProgress"),
         ),
     ),
     (
@@ -394,6 +447,7 @@ CASHFLOW_SPECS: tuple[FieldSpec, ...] = (
             ("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment"),
             ("us-gaap", "CapitalExpendituresIncurredButNotYetPaid"),
             ("us-gaap", "PaymentsToAcquireProductiveAssets"),
+            ("us-gaap", "PaymentsToAcquireOtherPropertyPlantAndEquipment"),
             ("ifrs-full", "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
         ),
     ),
@@ -421,6 +475,7 @@ CASHFLOW_SPECS: tuple[FieldSpec, ...] = (
         "currency",
         (
             ("us-gaap", "NetCashProvidedByUsedInInvestingActivities"),
+            ("us-gaap", "NetCashProvidedByUsedInInvestingActivitiesContinuingOperations"),
             ("ifrs-full", "CashFlowsFromUsedInInvestingActivities"),
         ),
     ),
@@ -429,6 +484,7 @@ CASHFLOW_SPECS: tuple[FieldSpec, ...] = (
         "currency",
         (
             ("us-gaap", "NetCashProvidedByUsedInFinancingActivities"),
+            ("us-gaap", "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations"),
             ("ifrs-full", "CashFlowsFromUsedInFinancingActivities"),
         ),
     ),
@@ -497,10 +553,14 @@ def _parse_iso_date(val: Any) -> Optional[date]:
 def _select_unit_items(
     units: dict[str, Any],
     unit_kind: str,
+    *,
+    preferred_currency: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Select the best unit bucket from a XBRL concept's units map."""
     if not isinstance(units, dict) or not units:
         return [], None
+
+    pref = (preferred_currency or "").strip().upper() or None
 
     if unit_kind == "shares":
         for key in ("shares", "pure"):
@@ -512,7 +572,10 @@ def _select_unit_items(
         return [], None
 
     if unit_kind == "per_share":
-        for key in ("USD/shares", "CNY/shares", "HKD/shares", "EUR/shares"):
+        ps_order = ("USD/shares", "CNY/shares", "HKD/shares", "EUR/shares")
+        if pref:
+            ps_order = (f"{pref}/shares",) + tuple(k for k in ps_order if k != f"{pref}/shares")
+        for key in ps_order:
             if isinstance(units.get(key), list):
                 return units[key], key.split("/")[0]
         for key, items in units.items():
@@ -521,7 +584,10 @@ def _select_unit_items(
         return [], None
 
     # currency
-    for key in ("USD", "CNY", "HKD", "EUR", "GBP", "JPY"):
+    ccy_order = ("USD", "CNY", "HKD", "EUR", "GBP", "JPY")
+    if pref:
+        ccy_order = (pref,) + tuple(k for k in ccy_order if k != pref)
+    for key in ccy_order:
         if isinstance(units.get(key), list):
             return units[key], key
     for key, items in units.items():
@@ -584,12 +650,47 @@ def _has_statement_fields(row: dict[str, Any]) -> bool:
     )
 
 
+def filter_companyfacts_as_of(facts: dict[str, Any], as_of: str) -> dict[str, Any]:
+    """Return a copy of SEC XBRL `facts` keeping only records with `filed <= as_of` and `end <= as_of`."""
+    cutoff = str(as_of or "").strip()[:10]
+    if not cutoff:
+        return facts
+    out: dict[str, Any] = {}
+    for tax, concepts in (facts or {}).items():
+        if not isinstance(concepts, dict):
+            continue
+        new_concepts: dict[str, Any] = {}
+        for tag, cobj in concepts.items():
+            if not isinstance(cobj, dict):
+                continue
+            units = cobj.get("units")
+            if not isinstance(units, dict):
+                continue
+            new_units: dict[str, Any] = {}
+            for uname, items in units.items():
+                kept = [
+                    it
+                    for it in (items or [])
+                    if isinstance(it, dict)
+                    and str(it.get("filed") or "9999-99-99")[:10] <= cutoff
+                    and str(it.get("end") or "9999-99-99")[:10] <= cutoff
+                ]
+                if kept:
+                    new_units[uname] = kept
+            if new_units:
+                new_concepts[tag] = {**cobj, "units": new_units}
+        if new_concepts:
+            out[tax] = new_concepts
+    return out
+
+
 def _extract_table(
     facts: dict[str, Any],
     specs: tuple[FieldSpec, ...],
     symbol: str,
     *,
     is_instant: bool,
+    preferred_currency: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Extract period rows for one financial statement from SEC companyfacts."""
     # key = (end_iso, period_type) -> row dict
@@ -607,7 +708,11 @@ def _extract_table(
             concept = (facts.get(taxonomy) or {}).get(tag)
             if not isinstance(concept, dict):
                 continue
-            items, ccy = _select_unit_items(concept.get("units") or {}, unit_kind)
+            items, ccy = _select_unit_items(
+                concept.get("units") or {},
+                unit_kind,
+                preferred_currency=preferred_currency,
+            )
             if ccy and detected_ccy is None:
                 detected_ccy = ccy
 
@@ -636,6 +741,14 @@ def _extract_table(
         if days > longest.get(key, 0):
             longest[key] = days
 
+    # Track winning XBRL tag per (row_key, field_name) for disjoint ShortTermDebt + CommercialPaper check.
+    winning_tags: dict[tuple[str, str, str], str] = {}
+    spec_tag_map: dict[tuple[str, int], str] = {
+        (fn, idx): tag
+        for fn, _uk, tcs in specs
+        for idx, (_tx, tag) in enumerate(tcs)
+    }
+
     for field_name, prio_idx, item, period_type, days, val in candidates:
         if days is not None and days < longest.get((str(item["end"])[:10], period_type), 0):
             continue
@@ -663,6 +776,7 @@ def _extract_table(
                 continue
 
         best_meta[cell_key] = (prio_idx, filed_iso, amend_rank)
+        winning_tags[cell_key] = spec_tag_map.get((field_name, prio_idx), "")
         row = rows_by_key.get(row_key)
         if row is None:
             row = {
@@ -708,10 +822,25 @@ def _extract_table(
             if not (k[1] == "Q" and k[0] in fy_dates)
         }
         # Derive TotalDebt when LongTermDebt or ShortTermDebt is present;
-        # derive TotalFixedAsset from PPE_Gross - PPE_AccumDep when net tag is omitted.
-        for row in rows_by_key.values():
+        # add CommercialPaper when ShortTermDebt came strictly from LongTermDebtCurrent (disjoint in US-GAAP).
+        # Derive TotalFixedAsset from PPE_Gross - PPE_AccumDep when net tag is omitted.
+        for rk, row in rows_by_key.items():
             lt = row.get("LongTermDebt")
+            if lt is None and (
+                row.get("LongTermBankLoans") is not None or row.get("SeniorLongTermNotes") is not None
+            ):
+                lt = float(row.get("LongTermBankLoans") or 0.0) + float(row.get("SeniorLongTermNotes") or 0.0)
+                row["LongTermDebt"] = lt
             st = row.get("ShortTermDebt")
+            cp = row.get("CommercialPaper")
+            st_tag = winning_tags.get((rk[0], rk[1], "ShortTermDebt"), "")
+            if cp is not None and st_tag == "LongTermDebtCurrent":
+                st = float(st or 0.0) + float(cp)
+                row["ShortTermDebt"] = st
+                row["_st_debt_includes_cp"] = True
+            if row.get("SeniorNotesCurrent") is not None and st_tag != "DebtCurrent":
+                st = float(st or 0.0) + float(row["SeniorNotesCurrent"])
+                row["ShortTermDebt"] = st
             if lt is not None or st is not None:
                 row["TotalDebt"] = float(lt or 0.0) + float(st or 0.0)
             if (
@@ -870,18 +999,26 @@ class SecXbrlProvider:
                 f"sec_xbrl does not support domain={domain!r}, symbol={canon!r}"
             )
 
-        cik10 = self.resolve_cik(canon)
-        raw_text = http_get(
-            SEC_COMPANYFACTS_URL.format(cik=cik10),
-            headers=self._sec_headers(),
-            timeout=TIMEOUT,
-            use_proxy=bool(self.config.proxy),
-            proxy=self.config.proxy,
-        )
+        companyfacts_file = params.get("companyfacts_file")
+        as_of_filter = str(params.get("as_of") or "").strip()[:10]
+        if companyfacts_file:
+            raw_text = Path(companyfacts_file).read_text(encoding="utf-8")
+            cik10 = str(json.loads(raw_text).get("cik") or "").zfill(10)
+        else:
+            cik10 = self.resolve_cik(canon)
+            raw_text = http_get(
+                SEC_COMPANYFACTS_URL.format(cik=cik10),
+                headers=self._sec_headers(),
+                timeout=TIMEOUT,
+                use_proxy=bool(self.config.proxy),
+                proxy=self.config.proxy,
+            )
         payload = json.loads(raw_text)
         facts = payload.get("facts")
         if not isinstance(facts, dict):
             raise RuntimeError(f"sec_xbrl: missing 'facts' in companyfacts for {canon} (CIK {cik10})")
+        if as_of_filter:
+            facts = filter_companyfacts_as_of(facts, as_of_filter)
 
         years = int(params.get("years") or 12)
         stmt = tuple(params.get("statements") or ("income", "balance", "cashflow"))

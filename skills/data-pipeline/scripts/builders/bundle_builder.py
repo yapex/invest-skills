@@ -169,6 +169,12 @@ _DERIVED_IDENTITIES: tuple[tuple[str, tuple[str, str], str, bool], ...] = (
         True,
     ),
     (
+        "gross_profit",
+        ("total_revenue", "operating_cost"),
+        "total_revenue - operating_cost",
+        False,
+    ),
+    (
         "total_liabilities",
         ("total_assets", "total_equity"),
         "total_assets - total_equity",
@@ -248,6 +254,47 @@ def _derive_identity_fields(fields: dict[str, dict[str, Any]]) -> list[str]:
             made = True
         if made:
             derived.append(f"{target} = {formula}")
+
+    # Safe revenue recovery when a statement splits revenue into sub-lines (no single total label)
+    # but reports both operating_cost and gross_profit (e.g. Meituan 2020 annual PDF).
+    cost_vals = ((fields.get("operating_cost") or {}).get("values")) or {}
+    gp_vals = ((fields.get("gross_profit") or {}).get("values")) or {}
+    if cost_vals and gp_vals:
+        unit = (fields.get("gross_profit") or {}).get("unit") or (fields.get("operating_cost") or {}).get("unit")
+        for target in ("total_revenue", "operating_revenue"):
+            existing = ((fields.get(target) or {}).get("values")) or {}
+            made = False
+            for period, gcell in gp_vals.items():
+                if existing.get(period, {}).get("value") is not None:
+                    continue
+                ccell = cost_vals.get(period) or {}
+                gp_v, c_v = gcell.get("value"), ccell.get("value")
+                if not isinstance(gp_v, (int, float)) or not isinstance(c_v, (int, float)):
+                    continue
+                if isinstance(gp_v, bool) or isinstance(c_v, bool):
+                    continue
+                if gcell.get("period_end") != ccell.get("period_end"):
+                    continue
+                abs_cost = abs(float(c_v))
+                rev_v = round(abs_cost + float(gp_v), 4)
+                if abs_cost <= 0 or rev_v <= 0:
+                    continue
+                entry = fields.setdefault(
+                    target,
+                    {"unit": unit, "cumulative": True, "values": {}},
+                )
+                src = dict(gcell.get("source") or {})
+                src["derived"] = "operating_cost + gross_profit"
+                entry["values"][period] = {
+                    "value": rev_v,
+                    "period_end": gcell.get("period_end"),
+                    "source": src,
+                }
+                existing = entry["values"]
+                made = True
+            if made:
+                derived.append(f"{target} = operating_cost + gross_profit")
+
     return derived
 
 
@@ -852,7 +899,7 @@ def _extract_xbrl_supplemental(
     for pname, env in fin_pairs:
         if pname != "sec_xbrl" or not isinstance(env.data, dict):
             continue
-        for tbl in ("income", "cashflow"):
+        for tbl in ("income", "balance", "cashflow"):
             for row in env.data.get(tbl) or []:
                 if not isinstance(row, dict):
                     continue
@@ -875,6 +922,16 @@ def _extract_xbrl_supplemental(
                 if cutoff is not None and pk is not None and pk > cutoff:
                     continue
                 rec = out.setdefault(pkey, {"unit": f"{report_ccy}_mn"})
+                if tbl == "balance":
+                    for src_k, dst_k in (
+                        ("CommercialPaper", "commercial_paper"),
+                        ("ShortTermInvestments", "short_term_investments"),
+                        ("LongTermMarketableSecurities", "long_term_marketable_securities"),
+                    ):
+                        bv = row.get(src_k)
+                        if isinstance(bv, (int, float)) and not isinstance(bv, bool):
+                            rec.setdefault(dst_k, round(float(bv) / 1e6, 4))
+                    continue
                 sga_comp = row.get("_sga_components") or row.get("_sga_derived")
                 if isinstance(sga_comp, dict):
                     if sga_comp.get("sell_and_marketing") is not None:

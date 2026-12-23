@@ -805,5 +805,34 @@ def test_risk_scan_mobile_readability_compresses_repeated_gaps_and_keeps_11_lint
     assert "  - 深度穿透层（FY" in rep and "按0计" in rep
 
 
+def test_q1_skip_denial_excludes_weijian_but_blocks_real_skip() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rs_report_assertions_q1_test", SCRIPTS_DIR / "report_assertions.py"
+    )
+    assert spec and spec.loader
+    ra = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ra
+    spec.loader.exec_module(ra)
+
+    benign_cases = [
+        "本报告期未见审计非标或强调事项段，审计意见正常 [1]。",
+        "经核查现有资料，未见质押披露，标注缺公告待补证 [1]。",
+        "未排除疑点：一是报告期公告全表缺公告。",
+    ]
+    for txt in benign_cases:
+        assert ra.Q1_SKIP_DENIAL_RE.search(txt) is None, f"false positive on: {txt}"
+
+    blocked_cases = [
+        "本期未核查审计意见，跳过。",
+        "暂未扫描报告期公告，直接通过。",
+        "未做检查报告期公告全表。",
+    ]
+    for txt in blocked_cases:
+        assert ra.Q1_SKIP_DENIAL_RE.search(txt) is not None, f"missed real skip on: {txt}"
+
+
+
 
 

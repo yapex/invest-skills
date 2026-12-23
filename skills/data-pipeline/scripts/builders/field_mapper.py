@@ -207,7 +207,7 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
         "TotalCurrentLiabilities",
     ),
     "non_current_liabilities": ("TotalNonCurrentLiabilities",),
-    "non_current_liabilities_due_1y": ("NonCurrentLiabilityDue1y",),
+    "non_current_liabilities_due_1y": ("NonCurrentLiabilityDue1y", "NonCurrentLiabilityIn1Year"),
     "cash_and_equivalents": (
         "CashEquivalents",
         "Cash",
@@ -226,7 +226,7 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
     ),
     "notes_receivable": ("NotesReceivable",),
     "prepayment": ("AdvancePayment", "Prepayment", "PrepaidExpenseCurrent"),
-    "other_receivables": ("OtherReceivablesED", "OtherReceivables"),
+    "other_receivables": ("OtherReceivablesED", "OtherReceivableED", "OtherReceivables"),
     "other_current_assets": ("OtherCurrentAssets",),
     "contract_assets": ("ContractAssets",),
     "adv_receipts": ("AdvanceReceipts",),
@@ -244,8 +244,8 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
         "InvestmentInAssociates",
         "InvestmentInJointVentures",
     ),
-    "short_term_debt": ("ShortTermDebt", "ShortTermBorrowings"),
-    "long_term_debt": ("LongTermDebt", "LongTermLoan"),
+    "short_term_debt": ("ShortTermDebt", "ShortTermBorrowings", "ShortTermLoan"),
+    "long_term_debt": ("LongTermDebt", "LongTermLoan", "LongtermLoan"),
     "bond_payable": ("BondPayable",),
     "interest_bearing_debt": ("InterestBearDebt", "InterestBearingDebt"),
     "share_capital": ("ShareCapital", "PaidInCapital"),
@@ -289,6 +289,8 @@ _EXTRA_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
 # blocking fields parent_net_profit / total_revenue / income_tax.
 _MARKET_SOURCE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
     ("hk", "total_revenue"): ("OperatingIncome",),
+    ("hk", "sell_expense"): ("SellExpense",),
+    ("hk", "admin_expense"): ("AdminExpense",),
     ("hk", "total_profit"): ("EarningBeforeTax",),
     ("hk", "income_tax"): ("Tax",),
     ("hk", "accounts_payable"): ("TotalAccountsPayable",),
