@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""静态环境检查：import 白名单 + Python 3.11+ 用法扫描（纯标准库）。
+"""[已弃用 / 可选历史工具] 静态环境检查：import 白名单 + Python 3.11+ 用法扫描（纯标准库）。
+
+注（2026-12-25）：原 Gemini 云端沙箱约束（禁 3.11+ 特性、限 5 库白名单）已正式放开，
+本脚本不再作为 CI / Docker / pytest 硬门禁，仅保留供需要手工审计可移植性的场景按需调用。
 
 用法:
     python3 scripts/check_env.py [--include-local] [<仓库根>]

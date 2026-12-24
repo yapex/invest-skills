@@ -61,14 +61,14 @@ invest-skills/
         └── tests/             151 单测（uv run --project skills/data-pipeline pytest）
 ```
 
-## 运行环境与依赖白名单
+## 运行环境与依赖约定
 
-> **目标运行环境说明（2026-12-07 调整）**：本仓库面向具备 Python 3.10+ 脚本执行能力的通用 Agent 环境（本机 / 服务器 / 容器）。因实测确认 Gemini 云端沙箱无法执行脚本，已不再以 Gemini + Google Drive 云端沙箱为运行目标；原轻量依赖白名单与零本机路径硬编码约束继续保留为跨环境可移植性护栏。
+> **运行环境说明（2026-12-25 更新）**：本仓库面向具备 Python 3.10+ 脚本执行能力的通用 Agent 环境（本机 / 服务器 / 容器）。原 Gemini 云端沙箱限制（禁 Python 3.11+ 特性、强制 5 库白名单与 `check_env.py` 静态拦截）已放开；零本机路径硬编码与 `bundle.json` 契约解耦继续保留。
 
-- **Python 3.10+**（禁 3.11+ 特性：`tomllib`、`datetime.UTC`、`StrEnum` 等）。
-- 业务脚本只允许 **标准库 + 轻量白名单 5 库**：`pandas` / `numpy` / `scipy` / `matplotlib` / `openpyxl`；**禁 `pyyaml`（`import yaml`）**及其他第三方包。当前实际用到：`pandas` / `numpy`（`risk-scan/calculators/`）、`matplotlib`（`3r-framework/templates/charts/`，可选）；`invest-shared` 与 `earnings-teardown` 纯标准库。
+- **Python 3.10+**（CI 核心套件以 Python 3.12 运行，不再禁用 `tomllib` / `datetime.UTC` / `StrEnum` 等 3.11+ 特性）。
+- 核心业务脚本目前实际用到：**标准库**，以及可选的 `pandas` / `numpy`（`risk-scan/calculators/`）、`matplotlib`（`3r-framework/templates/charts/`）；`invest-shared` 与 `earnings-teardown` 当前保持纯标准库实现，不再强制 `check_env.py` 白名单硬门禁。
 - 数据交换统一 **JSON**：数据包、需求单（Markdown 里的 ```json 块）、随包材料（公告标题全表、回购流水等）都是 JSON；没有 YAML、没有 CSV。
-- 仓库根不带 `pyproject.toml` / `uv.lock`；4 个核心 skill（`invest-shared` / `earnings-teardown` / `risk-scan` / `3r-framework`）保持轻量依赖，统一通过 `uv run --isolated --no-project --python 3.10 [--with …]` 校验 Python 3.10 最低版本与依赖白名单——**三个参数缺一不可**，漏 `--no-project` 会读项目依赖、漏 `--python 3.10` 测不出 3.11+ 语法问题（详见 `AGENTS.md` §四）；**环境没有 uv 时，等价于用对应版本的 `python3` 直跑**（依赖自行装齐，见上条白名单）。
+- 仓库根不带 `pyproject.toml` / `uv.lock`；核心 skill（`invest-shared` / `earnings-teardown` / `risk-scan` / `3r-framework` / `invest-rehearsal`）通过 `uv run --isolated --no-project --python 3.12 --with ...` 跑测试（环境没有 uv 时，等价于用 `python3` 直跑）。
 - 联网数据生产者 `skills/data-pipeline/` 自带独立 `pyproject.toml` / `uv.lock`（`httpx` / `pymupdf` / `html2text` / `zhconv`），统一通过 `uv run --project skills/data-pipeline ...` 运行。
 
 ## 安装指南（给 AI Agent 阅读与执行）
@@ -200,7 +200,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 ## 快速上手 / 验收命令
 
 ```bash
-# 0) Docker 一键全量验收（含 check_env / check_paths / 示例包 / 1033 单测；验完可用 docker rmi invest-skills:local 清理镜像）
+# 0) Docker 一键全量验收（含 check_paths / 示例包 / 核心 5 skill 与 data-pipeline 单测；验完可用 docker rmi invest-skills:local 清理镜像）
 ./invest-docker test
 
 # 1) 校验示例包：拿各自的需求单校验各自的示例包，三个都应 "0 ERROR, 0 WARN, 0 缺口"（exit 0）
@@ -223,10 +223,10 @@ for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
   uv run --isolated --no-project --python 3.10 python skills/$s/scripts/check_paths.py --all-docs | tail -1
 done
 
-# 4) 4 个核心 skill 轻量隔离测试：Python 3.10 隔离环境，只装白名单依赖（232 + 301 + 164 + 185 = 882）
-uv run --isolated --no-project --python 3.10 \
+# 4) 核心 5 skill 隔离测试（Python 3.12）
+uv run --isolated --no-project --python 3.12 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
-  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
+  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
 
 # 5) data-pipeline 本机测试、环境体检与延迟基准（独立 uv 项目，151 passed；全仓合计 1033 passed）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
