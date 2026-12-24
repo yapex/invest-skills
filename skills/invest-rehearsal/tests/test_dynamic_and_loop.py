@@ -175,7 +175,9 @@ def test_run_case_dynamic_passes_peers_from_capsule_meta(tmp_path: Path, monkeyp
         ground_truth={"true_class": "positive", "true_moat_trajectory": "widening"},
         peer_symbols=["usMSFT", "usGOOGL"],
     )
-    res = rr.run_case_dynamic(case, work_root=work_root, run_tag="drytest", dry_run=True)
+    res = rr.run_case_dynamic(
+        case, work_root=work_root, run_tag="drytest", dry_run=True, transport="cli"
+    )
     assert res["final_action"] == "DRY_RUN_OK"
     assert len(seen_cmds) == 1
     cmd = seen_cmds[0]
