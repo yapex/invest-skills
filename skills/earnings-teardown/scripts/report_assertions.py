@@ -628,6 +628,54 @@ def _cell_has_operating_num(cell, is_col_after_first=False):
     return is_col_after_first and bool(FIN_TABLE_NUM_RE.match(stripped)) and not bool(YEAR_ONLY_RE.match(stripped))
 
 
+CORE_PNL_ROW_RE = re.compile(
+    r"^(?:营业收入|营业总收入|营收|净收入|毛利(?:（毛利率）)?|核心利润|营业利润|经营利润|归母净利润)"
+)
+REV_ROW_RE = re.compile(r"^(?:营业收入|营业总收入|营收|净收入)")
+
+
+def _find_blank_pnl_tables(body_lines):
+    """检测核心财务指标表或表 A 中营收/利润行全为「—」/空的静默渲染失败。"""
+    blank = []
+    tables = []
+    cur = []
+    for raw in body_lines:
+        stripped = raw.strip()
+        if stripped.startswith("|"):
+            cur.append(stripped)
+        elif cur:
+            tables.append(cur)
+            cur = []
+    if cur:
+        tables.append(cur)
+
+    for tbl in tables:
+        data_rows = []
+        i = 0
+        while i < len(tbl):
+            nxt = tbl[i + 1] if i + 1 < len(tbl) else ""
+            if SEP_ROW_RE.match(nxt):
+                i += 2
+                continue
+            if SEP_ROW_RE.match(tbl[i]):
+                i += 1
+                continue
+            cells = [c.strip() for c in tbl[i].strip("|").split("|")]
+            data_rows.append(cells)
+            i += 1
+        pnl_rows = [cells for cells in data_rows if cells and CORE_PNL_ROW_RE.match(cells[0])]
+        if len(pnl_rows) < 2:
+            continue
+        any_digit = any(re.search(r"\d", cell) for cells in pnl_rows for cell in cells[1:])
+        rev_rows = [cells for cells in pnl_rows if REV_ROW_RE.match(cells[0])]
+        rev_blank = bool(rev_rows) and all(
+            not re.search(r"\d", cell) for cells in rev_rows for cell in cells[1:]
+        )
+        if not any_digit or rev_blank:
+            blank.append(pnl_rows[0][0])
+    return blank
+
+
 def check_q1(lines, add, md_path=None):
     """Q1：三层滚动定量实质门（v3.0.0）。
 
@@ -731,6 +779,8 @@ def check_q1(lines, add, md_path=None):
         missing.append("同比/前两年年报对照定量实证（同比/YoY/前两年年报/累计 + 数值）")
     if len(hit_groups) < 2:
         missing.append(f"核心质量维度定量不足（仅命中 {len(hit_groups)} 组，须 ≥2 组：毛利率/核心利润/经营现金流/自由现金流）")
+    if _find_blank_pnl_tables(body_lines):
+        missing.append("核心财务指标表关键营收/利润行全为空或占位符「—」（严禁空表通过质检，请先核查 bundle.json 与预计算输出）")
 
     dims_str = "/".join(sorted(hit_groups))
     if missing:
