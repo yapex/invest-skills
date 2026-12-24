@@ -63,7 +63,7 @@ jobs:
             python skills/3r-framework/scripts/gold_content.py \
             skills/3r-framework/examples/sample-bundle.json
 
-      - name: Run sandbox 4-skill tests (whitelist deps only)
+      - name: Run sandbox 5-skill tests (whitelist deps only)
         run: |
           uv run --isolated --no-project --python 3.10 \
             --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
@@ -72,6 +72,7 @@ jobs:
             skills/earnings-teardown \
             skills/risk-scan \
             skills/3r-framework \
+            skills/invest-rehearsal \
             -q
 
   data-pipeline:

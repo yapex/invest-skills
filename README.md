@@ -1,6 +1,6 @@
 # invest-skills
 
-投资分析 **agent skill** 仓库。五个 skill，一套数据契约（4 个轻量可移植的分析/基础 skill + 1 个联网数据生产者）：
+投资分析 **agent skill** 仓库。六个 skill，一套数据契约（4 个轻量可移植的分析/基础 skill + 1 个联网数据生产者 + 1 个时空胶囊刻意练习工作台）：
 
 | skill | 做什么 | 运行环境 | 需求单（必需 / 可选字段） | `market_series` 行情序列 |
 |---|---|---|---|---|
@@ -9,6 +9,7 @@
 | [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷（v2.0.2）**：统一自洽规则体系（Layer 0 硬伤+公告全量扫描 / M1–M5 五模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），8 段 `run_bundle.py` 自动体检、`adapters/` 按需插件、结论前置 6 节骨架与 Q1–Q2/S2 实质门 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
 | [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R v3.0 穿透与估值**：M0 + B1–B6（含 `pricing_power.py` B3 提价权检验）+ P1–P2 + V1（DCF + Reverse DCF）十年序列判卷，输出买入区间 + 卖出三线 + H1–H5 证伪表；行业/场景插件在 `adapters/`（含按需触发的 G3 `scripts/g3_valuation.py`）+ **可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 22 / 33 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
 | [`skills/data-pipeline`](skills/data-pipeline/SKILL.md) | **联网数据生产者（V2 Filings-First）**：L1 财报核心（CNINFO/HKEX 全三大表解析 + SEC XBRL L1 + 港股原币归位防 HKD 污染 + L1/L2 对账告警）→ L1.5 电话会索引 → L2 行情与兜底，支持 `--symbols` 并发构建与延迟基准，按契约产出 `bundle.json` + `manifest.json`，零 `acorn` 依赖 | **联网环境**（自带 `pyproject.toml` 由 `uv` 独立管理） | —（上游生产者） | 生产 `close`（不复权增量拼接）与 `pe_ttm` |
+| [`skills/invest-rehearsal`](skills/invest-rehearsal/SKILL.md) | **刻意练习与自迭代工作台（v1.0.0）**：US/HK/CN 12 案例时空胶囊（Train 7 / Holdout 5）+ 动态 1–3 年观察 + 零未来泄密审计 + 非对称护城河评分 + 停步对齐 `autoresearch` 闭环 | 通用（Python 3.10+ 纯标准库；可对接 `ai-desk` HTTP/CLI 与 `data-pipeline`） | —（编排与评测工作台） | 按案例时间锁复跑 |
 
 以上数字均实测：标准字段表 [`standard-fields.json`](skills/invest-shared/standard-fields.json) **82 个**（利润表 29 / 资产负债表 38 / 现金流量表 9 / 行情与股本 6，全是原始科目，比率不进表）；需求单数字取自各 skill `data-requirements.md` 的 ```json 块，其中 `risk-scan` 含 2 个 A 股专属必需项（`markets: ["cn"]`），`3r-framework` 含 4 个市场过滤必需项（A 股专属 `total_revenue`/`deduct_profit`，CN/HK `sell_expense`，US `sga_expense`；5 项提价权组均为 `severity: "degraded"`）。
 

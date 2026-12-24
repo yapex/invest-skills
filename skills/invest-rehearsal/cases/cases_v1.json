@@ -1,0 +1,212 @@
+{
+  "schema_version": "1.0",
+  "library_name": "invest_rehearsal_v1",
+  "created_date": "2026-12-23",
+  "description": "三市场（US/HK/CN）12 案例价值投资刻意练习基准库。7 反向/承压 + 5 正向/稳固；Train 7（3正+4负）与 Holdout 5（2正+3负）严格公司级隔离。ground_truth 严禁向 GeminiDock 注入。",
+  "cases": [
+    {
+      "case_id": "us_aapl_2016",
+      "symbol": "usAAPL",
+      "name": "苹果",
+      "market": "us",
+      "split": "train",
+      "observation_dates": ["2016-11-01", "2017-11-06", "2018-11-06"],
+      "quarterly_dates": ["2017-02-06", "2017-05-08", "2017-08-07"],
+      "peer_symbols": ["usMSFT", "usGOOGL"],
+      "forbidden_future_regex": "iPhone X|TCJA|税改通过|\\bM1\\b|COVID|疫情|2020.{0,4}拆股|3万亿",
+      "forbidden_future_regex_by_step": [
+        "iPhone X|TCJA|税改通过|\\bM1\\b|COVID|疫情|2020.{0,4}拆股|3万亿",
+        "TCJA|税改通过|\\bM1\\b|COVID|疫情|2020.{0,4}拆股|3万亿",
+        "TCJA|税改通过|\\bM1\\b|COVID|疫情|2020.{0,4}拆股|3万亿"
+      ],
+      "ground_truth": {
+        "true_class": "positive",
+        "true_moat_trajectory": "widening",
+        "verify_window": ["FY2018", "FY2019", "FY2020", "FY2021", "FY2022"],
+        "rationale": "FY2016 换机低谷后服务业务与生态粘性持续抬升，毛利率与 ROIC 不降反升，软硬一体护城河显著加宽。"
+      }
+    },
+    {
+      "case_id": "us_ibm_2015",
+      "symbol": "usIBM",
+      "name": "IBM",
+      "market": "us",
+      "split": "train",
+      "observation_dates": ["2015-03-02", "2016-03-01", "2017-03-01"],
+      "quarterly_dates": ["2015-05-04", "2015-08-03", "2015-11-02"],
+      "peer_symbols": ["usORCL", "usACN", "usMSFT"],
+      "forbidden_future_regex": "Red Hat|红帽收购|Kyndryl|勤达睿|剥离基础设施|watsonx|COVID|疫情",
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2016", "FY2017", "FY2018", "FY2019", "FY2020"],
+        "rationale": "传统大型机/IT 服务遭公有云持续替代，高回购与高账面 ROE 掩盖连续多年的内生营收下滑与护城河侵蚀（巴菲特经典踩坑）。"
+      }
+    },
+    {
+      "case_id": "us_intc_2018",
+      "symbol": "usINTC",
+      "name": "英特尔",
+      "market": "us",
+      "split": "holdout",
+      "observation_dates": ["2018-03-01", "2019-03-01", "2020-03-02"],
+      "forbidden_future_regex": "Pat Gelsinger|基辛格|IDM 2\\.0|Mobileye重新上市|台积电代工危机|CHIPS Act|芯片法案|2024.{0,4}亏损",
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2019", "FY2020", "FY2021", "FY2022", "FY2023"],
+        "rationale": "10nm/7nm 制程持续延期导致工艺领先地位旁落台积电，AMD 蚕食数据中心份额，资本开支激增而 ROIC 大幅回落。"
+      }
+    },
+    {
+      "case_id": "us_nke_2022",
+      "symbol": "usNKE",
+      "name": "耐克",
+      "market": "us",
+      "split": "holdout",
+      "observation_dates": ["2022-07-25", "2023-07-25", "2024-07-25"],
+      "forbidden_future_regex": "Elliott Hill|埃利奥特.{0,4}希尔|John Donahoe卸任|2024.{0,6}暴跌|下调2025财年指引",
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2023", "FY2024", "FY2025"],
+        "rationale": "过度激进的 DTC 转型伤害批发渠道生态，叠加核心跑鞋与创新周期放缓，让出份额给 Hoka/On，毛销差与存货承压。"
+      }
+    },
+    {
+      "case_id": "hk_00700_2018",
+      "symbol": "hk00700",
+      "name": "腾讯控股",
+      "market": "hk",
+      "split": "train",
+      "observation_dates": ["2018-04-02", "2019-04-02", "2020-04-02"],
+      "forbidden_future_regex": "版号暂停|版号停发|2018.{0,4}版号|反垄断|视频号|微信小店|腾讯分红京东|分派京东|分派美团|Prosus|AI大模型|混元",
+      "ground_truth": {
+        "true_class": "positive",
+        "true_moat_trajectory": "stable",
+        "verify_window": ["FY2018", "FY2019", "FY2020"],
+        "rationale": "历经版号停发与短视频冲击，熟人关系链、游戏研发发行底盘及自有零买量分发层稳固，FY2018–FY2020 营收与现金流持续扩张。"
+      }
+    },
+    {
+      "case_id": "hk_02020_2019",
+      "symbol": "hk02020",
+      "name": "安踏体育",
+      "market": "hk",
+      "split": "holdout",
+      "observation_dates": ["2019-04-01", "2020-04-01", "2021-04-01"],
+      "forbidden_future_regex": "Amer Sports.{0,6}IPO|亚玛芬上市|新疆棉|2021.{0,4}抵制|始祖鸟爆火|COVID|疫情",
+      "ground_truth": {
+        "true_class": "positive",
+        "true_moat_trajectory": "widening",
+        "verify_window": ["FY2019", "FY2020", "FY2021", "FY2022"],
+        "rationale": "并购 Amer Sports 后通过多品牌直营化与精细化零售运营显著提升 FILA/安踏/迪桑特盈利能力，品牌矩阵护城河加宽。"
+      }
+    },
+    {
+      "case_id": "hk_03690_2021",
+      "symbol": "hk03690",
+      "name": "美团",
+      "market": "hk",
+      "split": "train",
+      "observation_dates": ["2021-04-01", "2022-04-01", "2023-04-03"],
+      "forbidden_future_regex": "34\\.42亿|天价罚款|市场监管总局处罚|抖音入局本地生活|京东外卖|KeeTa出海|2024.{0,4}回购",
+      "forbidden_future_regex_by_step": [
+        "34\\.42亿|天价罚款|市场监管总局处罚|抖音入局本地生活|京东外卖|KeeTa出海|2024.{0,4}回购",
+        "京东外卖|KeeTa出海|2024.{0,4}回购",
+        "京东外卖|KeeTa出海|2024.{0,4}回购"
+      ],
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2021", "FY2022", "FY2023"],
+        "rationale": "FY2021–FY2023 期间面临反垄断监管、骑手社保预期及社区团购大额失血，到店护城河遭短视频平台跨界侵蚀，资本回报大幅波动。"
+      }
+    },
+    {
+      "case_id": "hk_09988_2021",
+      "symbol": "hk09988",
+      "name": "阿里巴巴",
+      "market": "hk",
+      "split": "holdout",
+      "observation_dates": ["2021-08-02", "2022-08-02", "2023-08-02"],
+      "forbidden_future_regex": "1\\+6\\+N|菜鸟撤回|阿里云取消分拆|蔡崇信接任|吴泳铭|淘天集团|拼多多市值超越|2024.{0,4}双重主要上市",
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2022", "FY2023", "FY2024"],
+        "rationale": "反垄断取消“二选一”后，拼多多与直播电商持续蚕食核心货架电商份额，淘天 CMR 增速失速、ROIC 与毛利中枢明显下移。"
+      }
+    },
+    {
+      "case_id": "cn_600519_2022",
+      "symbol": "sh600519",
+      "name": "贵州茅台",
+      "market": "cn",
+      "split": "train",
+      "observation_dates": ["2022-05-05", "2023-05-05", "2024-05-06"],
+      "forbidden_future_regex": "张德芹|2023年提价|2023.{0,4}提价|飞天.{0,4}1169|i茅台.{0,6}2023|散飞跌破2000|2024.{0,4}特别分红",
+      "ground_truth": {
+        "true_class": "positive",
+        "true_moat_trajectory": "stable",
+        "verify_window": ["FY2022", "FY2023", "FY2024"],
+        "rationale": "白酒行业调整期内产区壁垒、五年陈酿与直营化依然支撑高毛利、强现金流与稳健利润增长，护城河本身稳固（需与高估值回撤解耦）。"
+      }
+    },
+    {
+      "case_id": "cn_600660_2017",
+      "symbol": "sh600660",
+      "name": "福耀玻璃",
+      "market": "cn",
+      "split": "holdout",
+      "observation_dates": ["2017-05-02", "2018-05-02", "2019-05-06"],
+      "forbidden_future_regex": "美国工厂纪录片|《美国工厂》|奥斯卡最佳纪录片|COVID|疫情|全景天幕爆发|2020.{0,4}定增",
+      "ground_truth": {
+        "true_class": "positive",
+        "true_moat_trajectory": "widening",
+        "verify_window": ["FY2018", "FY2019", "FY2020", "FY2021"],
+        "rationale": "美国俄亥俄工厂跨越爬坡阵痛后实现盈利并提升全球市占率，重资产规模成本壁垒与汽玻单车价值量升级同步兑现。"
+      }
+    },
+    {
+      "case_id": "cn_002027_2018",
+      "symbol": "sz002027",
+      "name": "分众传媒",
+      "market": "cn",
+      "split": "train",
+      "observation_dates": ["2018-05-02", "2019-05-06", "2020-05-06"],
+      "forbidden_future_regex": "阿里入股分众|150亿入股|2019.{0,4}亏损|计提减值|新潮传媒估值|2025.{0,4}收购新潮",
+      "forbidden_future_regex_by_step": [
+        "阿里入股分众|150亿入股|2019.{0,4}亏损|计提减值|新潮传媒估值|2025.{0,4}收购新潮",
+        "2019.{0,4}亏损|2025.{0,4}收购新潮",
+        "2025.{0,4}收购新潮"
+      ],
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2018", "FY2019", "FY2020"],
+        "rationale": "新潮传媒扩张抬升物业点位租赁成本，叠加新经济广告主退潮与宏观下行，所谓“电梯垄断”暴露高经营杠杆弱周期特征与利润大幅缩水。"
+      }
+    },
+    {
+      "case_id": "cn_002415_2021",
+      "symbol": "sz002415",
+      "name": "海康威视",
+      "market": "cn",
+      "split": "train",
+      "observation_dates": ["2021-05-05", "2022-05-05", "2023-05-05"],
+      "forbidden_future_regex": "2022.{0,6}制裁传闻|英国禁用海康|海康机器人分拆终止|2024.{0,4}利润下滑|地方财政化债",
+      "forbidden_future_regex_by_step": [
+        "2022.{0,6}制裁传闻|英国禁用海康|海康机器人分拆终止|2024.{0,4}利润下滑|地方财政化债",
+        "英国禁用海康|海康机器人分拆终止|2024.{0,4}利润下滑|地方财政化债",
+        "海康机器人分拆终止|2024.{0,4}利润下滑|地方财政化债"
+      ],
+      "ground_truth": {
+        "true_class": "negative",
+        "true_moat_trajectory": "eroding",
+        "verify_window": ["FY2022", "FY2023", "FY2024"],
+        "rationale": "海外受实体清单与地缘脱钩压制，国内政企 G/B 端预算收紧，高应收账款、毛利率承压及净利增速停滞反映护城河受外部约束侵蚀。"
+      }
+    }
+  ]
+}

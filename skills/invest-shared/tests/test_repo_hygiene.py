@@ -133,7 +133,7 @@ class RepoScriptHygieneTest(unittest.TestCase):
                 rel = p.relative_to(REPO_ROOT)
                 pattern = (
                     DATA_PIPELINE_BANNED_PATH_RE
-                    if rel.parts[:2] == ("skills", "data-pipeline")
+                    if rel.parts[:2] in (("skills", "data-pipeline"), ("skills", "invest-rehearsal"))
                     else BANNED_PATH_RE
                 )
                 for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
@@ -150,6 +150,7 @@ class RepoScriptHygieneTest(unittest.TestCase):
             "risk-scan",
             "3r-framework",
             "data-pipeline",
+            "invest-rehearsal",
         )
         for rel in skill_dirs:
             skill_md = REPO_ROOT / "skills" / rel / "SKILL.md"
