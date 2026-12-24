@@ -15,28 +15,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  sandbox-gates:
-    name: Sandbox Gates & 4-Skill Tests (Python 3.10)
+  core-tests:
+    name: Core Gates & 5-Skill Tests (Python 3.12)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up uv and Python 3.10
+      - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.10"
-
-      - name: Static environment check (stdlib + whitelist + no Python 3.11+ syntax)
-        run: |
-          uv run --isolated --no-project --python 3.10 \
-            python skills/invest-shared/scripts/check_env.py
+          python-version: "3.12"
 
       - name: Check doc path pointers (--all-docs)
         run: |
           for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
             echo "=== check_paths: $s ==="
-            uv run --isolated --no-project --python 3.10 \
+            uv run --isolated --no-project --python 3.12 \
               python "skills/$s/scripts/check_paths.py" --all-docs
           done
 
@@ -44,7 +39,7 @@ jobs:
         run: |
           for s in earnings-teardown risk-scan 3r-framework; do
             echo "=== validate_bundle: $s ==="
-            uv run --isolated --no-project --python 3.10 \
+            uv run --isolated --no-project --python 3.12 \
               python skills/invest-shared/scripts/validate_bundle.py \
               "skills/$s/examples/sample-bundle.json" \
               --requirements "skills/$s/data-requirements.md"
@@ -52,20 +47,20 @@ jobs:
 
       - name: Smoke test sample bundle calculators
         run: |
-          uv run --isolated --no-project --python 3.10 \
+          uv run --isolated --no-project --python 3.12 \
             python skills/earnings-teardown/scripts/calc_verify.py \
             skills/earnings-teardown/examples/sample-bundle.json --period 2026Q3
-          uv run --isolated --no-project --python 3.10 \
+          uv run --isolated --no-project --python 3.12 \
             --with pandas --with numpy --with scipy \
             python skills/risk-scan/calculators/run_bundle.py \
             skills/risk-scan/examples/sample-bundle.json
-          uv run --isolated --no-project --python 3.10 \
+          uv run --isolated --no-project --python 3.12 \
             python skills/3r-framework/scripts/gold_content.py \
             skills/3r-framework/examples/sample-bundle.json
 
-      - name: Run sandbox 5-skill tests (whitelist deps only)
+      - name: Run core 5-skill tests
         run: |
-          uv run --isolated --no-project --python 3.10 \
+          uv run --isolated --no-project --python 3.12 \
             --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
             python -m pytest \
             skills/invest-shared \

@@ -499,10 +499,7 @@ MS_REQ_MD = """# 需求单（测试用，含 market_series）
 
 class PathsTest(unittest.TestCase):
     def test_no_tomllib_yaml_and_parse_matches_tomllib(self):
-        """paths.py 不得 import tomllib（3.11+）/ yaml；纯 3.10 标准库解析 platform.toml 的结果须与 tomllib 一致。"""
-        src = (SKILL / "paths.py").read_text(encoding="utf-8")
-        self.assertNotIn("tomllib", src)
-        self.assertNotIn("import yaml", src)
+        """paths._parse_toml 解析 platform.toml 与边界用例须与预期真值一致（2026-12-25 已放开 3.11+/tomllib 限制）。"""
         text = (SKILL / "platform.toml").read_text(encoding="utf-8")
         self.assertEqual(paths._parse_toml(text), PLATFORM_TOML_GROUND_TRUTH)
         self.assertEqual(paths._platform_config("hermes"), PLATFORM_TOML_GROUND_TRUTH["platform"]["hermes"])

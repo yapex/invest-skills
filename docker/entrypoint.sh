@@ -40,7 +40,7 @@ Data Pipeline (V2 Filings-First):
   fetch|snapshot|filings|transcript|verify-quote|research-diff [opts]
   pipeline <subcommand> [opts]          Direct passthrough to data_pipeline.py
 
-Validation & Calculators (Python 3.10 + Whitelist Libs):
+Validation & Calculators (Core Business Skills):
   validate <teardown|risk-scan|3r> <bundle.json> [opts]
   teardown-calc <bundle.json> [opts]    Run earnings-teardown calc_verify.py
   risk-calc <bundle.json> [opts]        Run risk-scan calculators/run_bundle.py
@@ -53,7 +53,7 @@ Report Acceptance:
   accept --md <report.md> --out <ACCEPT.md> [opts]
 
 Verification & Escape Hatch:
-  test                                  Run check_env, check_paths, sample checks & all pytest suites
+  test                                  Run check_paths, sample checks & all pytest suites
   core <python-args...>                 Run Python inside isolated core venv
   shell | bash | sh                     Open shell inside container
 EOF
@@ -128,7 +128,6 @@ case "$cmd" in
     ;;
   test)
     set -e
-    "$CORE_PYTHON" /app/skills/invest-shared/scripts/check_env.py
     for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
       echo "=== check_paths: $s ==="
       "$CORE_PYTHON" "/app/skills/$s/scripts/check_paths.py" --all-docs | tail -1
@@ -145,6 +144,7 @@ case "$cmd" in
       /app/skills/earnings-teardown \
       /app/skills/risk-scan \
       /app/skills/3r-framework \
+      /app/skills/invest-rehearsal \
       -q
     (
       cd /app/skills/data-pipeline

@@ -1,7 +1,7 @@
 # AGENTS.md — 项目知识
 
 > 给在这里干活与安装/运行本仓的 Agent 读。仓库全貌与人工上手见 `README.md`，这里放**安装执行顺序、轻量依赖护栏与会做错事的硬规则**。
-> 最后更新：2026-12-16
+> 最后更新：2026-12-25
 
 ## 一、这是什么
 
@@ -32,68 +32,43 @@ skills/
   3. 契约预检：`python3 skills/<skill>/scripts/validate_market.py <bundle.json>`（`exit 0` 才开工）；
   4. 跑固化计算器（`calc_verify.py` / `run_bundle.py` / `run_3r_check.py` 等）→ 成文 → `lint_report.py --mode local`（或拆解 `accept_report.py`）验收。
 
-## 三、运行环境定位与轻量依赖护栏
+## 三、运行环境定位与工程护栏
 
-> **2026-12-07 目标调整**：实测确认 Gemini 云端沙箱无法执行脚本，项目不再以 Gemini + Google Drive 为运行目标，统一聚焦具备 Python 3.10+ 脚本执行能力的通用 Agent 环境（本机 / 服务器 / 容器）。
+> **2026-12-25 目标更新**：继 2026-12-07 停止以 Gemini + Google Drive 云端沙箱为目标后，现正式**放开原为 Gemini 云端保留的约束**——不再硬性禁止 Python 3.11+ 特性（`tomllib`/`datetime.UTC`/`StrEnum` 等），不再强制 `check_env.py` 依赖白名单静态拦截与 CI Python 3.10 锁定（CI 核心测试改跑 Python 3.12）。
 
-此前为跨环境保留的底层约束继续作为工程护栏：
+继续保留的工程护栏：
 
 | 维度 | 护栏约束 | 工程收益 |
 |---|---|---|
-| Python | 3.10+，**禁 3.11+ 特性**（`tomllib`、`datetime.UTC`、`StrEnum`、`str \| None` 注解需谨慎） | 兼容较宽泛的 Python 运行环境，不因新语法直接报错 |
-| 依赖白名单 | 4 个核心 skill 只用标准库 + 轻量白名单 5 库（`pandas`/`numpy`/`scipy`/`matplotlib`/`openpyxl`）；**禁 `pyyaml` 及其他第三方** | 分析与校验零重型依赖，装好 Python 即可跑；联网第三方包隔离在 `skills/data-pipeline/pyproject.toml` |
+| Python | 3.10+（核心 CI 使用 3.12；不再禁用 3.11+ 特性） | 兼顾现代语法与通用 Agent 运行环境 |
+| 依赖组织 | 核心 skill 当前以标准库 + 轻量库实现（不再强制 5 库白名单与 `check_env.py` 硬门禁）；联网第三方包继续隔离在 `skills/data-pipeline/pyproject.toml` | 避免把爬虫/PDF 重依赖带入纯分析层 |
 | 零本机硬编码 | 业务脚本与文档不写死 `/Users/...`、`~/...` 或特定宿主目录 | 本机、Worktree、服务器、容器一致通过环境变量或参数传路径 |
 | 原文定位双档 | 支持 `source.tier: line`（行号）与 `source.anchor: "section"`（段落定位） | 兼容 PDF 直读、SEC XBRL/HTML 等无稳定行号原件 |
 | 契约解耦 | 业务 skill 通过 `bundle.json` 与数据源完全解耦 | 换生产者或离线测试不改业务计算与校验代码 |
 
-> **历史云端命名与测试留存说明**：仓库内现有的 `cloud-manifest.txt`、`examples/cloud-report-sample.md`、`lint_report.py` 缺省 `--mode cloud` 及对应隔离测试暂保留（充当「无本机编排的最小可移植子集」与 919 测试基线；如需彻底移除另开一轮代码重构）。
+> **历史云端命名与测试留存说明**：仓库内现有的 `cloud-manifest.txt`、`examples/cloud-report-sample.md`、`lint_report.py` 缺省 `--mode cloud` 及对应质量/隔离测试暂保留（防止破坏外部调用方与报告实质门回归基线）。
 
-## 四、怎么验轻量依赖与 3.10 兼容（静态 + 动态，缺一不可）
+## 四、可选历史工具：`check_env.py` 与隔离运行参考
 
-### 静态：扫 import
-
-```bash
-python3 skills/invest-shared/scripts/check_env.py            # 全仓
-```
-
-判据：只允许标准库 + 5 库；`try` 体内 import 且 handler 捕获 `ImportError` → 记 OPTIONAL（只报 INFO）；`try` 体内但没有捕获 `ImportError` → 判「假降级」违规。`skills/<name>/` 下带 `pyproject.toml` 的联网 skill（如 `skills/data-pipeline/`）默认跳过（可加 `--include-local` 强制扫描）；其余 4 个核心 skill 100% 严格扫描不变。
-
-静态抓「声明了什么」，抓不到「运行时才 import 的分支」。
-
-### 动态：在 3.10 纯标准库环境里真跑
+`skills/invest-shared/scripts/check_env.py` 自 2026-12-25 起降级为**可选历史工具**，不再纳入 `.github/workflows/ci.yml`、`docker/entrypoint.sh` 或业务 `pytest` 硬门禁；需要手工审计可移植性时仍可按需运行：
 
 ```bash
-# 只有标准库 —— 任何第三方 import 立刻 ImportError
-uv run --isolated --no-project --python 3.10 <script> --help
-
-# 标准库 + 白名单库
-uv run --isolated --no-project --python 3.10 \
-  --with pandas --with numpy <script> --help
+python3 skills/invest-shared/scripts/check_env.py            # 按需手工审计（非阻断）
 ```
 
-**三个参数缺一不可**：
+如需在无 `pyproject.toml` 环境中独立运行核心测试（与 CI 一致）：
 
-| 参数 | 作用 | 漏了会怎样 |
-|---|---|---|
-| `--no-project` | 不读当前 `pyproject.toml` | 项目依赖被悄悄装上，测不出真实依赖 |
-| `--python 3.10` | 锁解释器版本 | 用本机高版本跑，3.11+ 语法问题测不出 |
-| `--isolated` | 不吃 uv 用户级配置 | 继承全局配置，环境不干净 |
+```bash
+# 核心 5 skill（Python 3.12）
+uv run --isolated --no-project --python 3.12 \
+  --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
+  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
+```
 
-### 已知坑：裸 `uv run --isolated` 不算隔离
+### 已知坑：裸 `uv run --isolated` 不算完全隔离
 
 - 它只忽略项目 venv，仍会解析依赖并安装，也不锁 Python 版本。
-- **环境变量的优先级高于 uv 现造的临时 venv**：`PYTHONPATH` 等会穿透，实测仍能 `ImportError` 或反过来误加载。
-- 需要真正干净时用 `python -E`（忽略 `PYTHON*` 环境变量）或仓库里的 `runclean` 包装。`--isolated` 与 `-E` 是两层隔离，不是二选一。
-
-### 动态能盖住什么、盖不住什么
-
-| 约束 | uv 模拟 | 备注 |
-|---|---|---|
-| 标准库 + 5 库白名单 | ✅ | `--no-project` 下 import 第三方即报错 |
-| Python 3.10 语法 | ✅ | 跨版本特性直接报错 |
-| 无网络 | ⚠️ 部分 | uv 不拦 socket，需代码审查 |
-| 绝对路径不存在 | ⚠️ 部分 | 本地仍能读到 `/Users/...`，靠静态扫 + 代码审查 |
-| 内存 / 超时 | ❌ | 只有真跑才知道 |
+- **环境变量的优先级高于 uv 现造的临时 venv**：`PYTHONPATH` 等会穿透；需要真正干净时用 `python -E`（忽略 `PYTHON*` 环境变量）。
 
 ## 五、数据契约硬规则
 
@@ -118,14 +93,12 @@ uv run --isolated --no-project --python 3.10 \
 ## 七、验收基线
 
 ```bash
-# 静态环境检查（4 个核心 skill 0 违规）
-python3 skills/invest-shared/scripts/check_env.py
 # 示例包：三个业务 skill 各自 0 ERROR / 0 WARN / 0 缺口
 # 路径指针：check_paths.py --all-docs 四个 skill（含 data-pipeline）均 MISS=0
-# 4 个核心 skill 测试（Python 3.10，只装白名单依赖）
-uv run --isolated --no-project --python 3.10 \
+# 核心 5 skill 测试（Python 3.12）
+uv run --isolated --no-project --python 3.12 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
-  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework -q
+  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
 # data-pipeline 本机测试（独立 uv 项目）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```
@@ -170,6 +143,7 @@ uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 | 预编译快路径 7 项功能退化全量修复（港股 L1 解析 + 三环编译/水合保真） | 已完成并验证（2026-12-16，`invest-shared v1.5.0` + `3r-framework v3.2.0` + `risk-scan v2.2.0` + `earnings-teardown v4.2.0` + `data-pipeline v0.4.0`）：① `invest-shared` 新增 `term_deposits`/`non_ifrs_net_profit`（87 字段）、`bundle_io.extract_fx_rate`、`TTM` 释义与 `W1` 连字符/`非`/行内代码防误报、`dossier_core` 港股双空格 PDF/目录行拦截/`佔收入總額百分比`/`股份回購及註銷`/非空行窗口/轮询预算/`(?<![A-Za-z0-9])` 期次筛选/`inventory`+`AR` 实质性门控/同伴文档与 L1 附注抽取及 `select_evidence_by_priority` 跨分类轮询防饥饿（`Audit Opinion` 组内第 0）；② `3r-framework` `run_3r_check` 自动透传 FX/股本联动 `gold_content` 与 `roiic`、`compile_ring` 取消 `0.92`/`0.45`/`18.0` 硬编码并增补同业摘要与 `buyback_percentile`、分层轮询保底 `capital_allocation`/`strategy_candor`/`ma_divestiture`/`transcripts`、`hydrate_ring` 渲染同业表与 `--charts-dir` 可选出图；③ `risk-scan` 新增 `## L1 财报附注补充穿透`（审计意见置顶、广义流动比率、L1 利息保障、商誉及新增+预付防误判、应计/现金 CapEx 与扣预付 FCF）、轮询 `10 KB` 证据预算及缺附注必先 `need_evidence` 门禁；④ `earnings-teardown` 五季表/表 C 新增定期存款与广义净现金、核心利润缺项回退营业利润、单季同比/环比、轮询 `14.5 KB` 证据（保 `2026Q2_transcript_ir.md`/`Note 16`/`2026H1.json`）、L1 附注与经营补充数据、前次跟踪项防伪造及 STE 禁词扩充；⑤ `data-pipeline` 持久化 `meta.fx_rate`/`fx_date` 并将 `filings_fallback` 升至 `PARSER_VERSION 2.7` 解析港股定期存款/预付/利息/应计 CapEx/Non-IFRS 净利（同步更新三环 `hk/requirements.md`）；全仓 **1090 passed**（核心 4 skill **933 passed** + `data-pipeline` **157 passed**） |
 | 移动端友好短段排版与零删减全链升级 | 已完成并验证（2026-12-16，`invest-shared v1.5.1` + `3r-framework v3.2.1` + `earnings-teardown v4.2.1` + `risk-scan v2.2.1`）：① `invest-shared` `analysis-principles v1.2.1` §六 #17 立规「移动端友好短段排版（零删减）」，`hydrate_core.py` 新增纯标准库 `format_mobile_readability()`（深度 0 断句、大括号/引文/加粗/表格/代码块/排雷结论标记/尾注安全保护与 3R `Q1` 提价权首块锁定）及 `compile_citations()` 保留列表缩进修复；② `3r-framework v3.2.1` 将原单行超长 `**资本配置汇总**` 拆为分层子条、`report_assertions.check_q2` 增 `in_auto_cap_summary` 状态机防退化、`compile_ring` 升级子标题蓝图；③ `earnings-teardown v4.2.1` 增补 `上期跟踪项复核` 空行与模板呼吸感；④ `risk-scan v2.2.1` 新增 `_compress_period_messages()` 折叠跨期重复缺口并列表化告警，严格保持 11 项 lint 输出不变（另外部 `gemini-dock` `wrap_fast_brief` 同步排版提醒）；全仓 **1103 passed**（核心 4 skill **945 passed** + `data-pipeline` **158 passed**，另外部 `gemini-dock` **13 tests OK**） |
 | `3r-framework v3.2.2` 引入 B2「等额资金绝望测试」 | 已完成并验证（2026-12-16）：① `SKILL.md` 与 `references/report-narrative.md` 确立 `B1` 客户侧「抹掉测试」（防衰退物种与伪需求）× `B2` 进攻者侧「等额资金绝望测试」（给你同样多的钱复刻相同/类似服务，最绝望的「钱买不到」结构性卡点在哪，防烧钱/先发假护城河）双门分工；② `references/competitive-history-research.md` 新增 `§0 等额资金绝望测试` 并与 `§1–§3` 受攻战史及侵略者经济账交叉印证（更新 `§6`）；③ `scripts/compile_ring.py` 预编译指南与 `B1`/`B2` 输出模板及外部 `gemini-dock` `wrap_fast_brief` 同步落地（新增单测验证，`check_env.py` 84 文件 0 违规、`check_paths.py` OK=137 MISS=0、`3r-framework` **203 passed**、外部 `gemini-dock` **13 tests OK**） |
+| 放开原 Gemini 云端沙箱限制 | 已完成（2026-12-25）：移除 `.github/workflows/ci.yml` 与 `docker/entrypoint.sh` 中的 `check_env.py` 硬门禁，核心 CI 升级为 Python 3.12（`core-tests`），放开 `test_bundle.py` 对 `tomllib`/`yaml` 的静态禁用并移除 `earnings-teardown` 中调用 `check_env.py` 的旧门禁测试；`check_env.py` 降级为可选历史工具；保留零本机绝对路径、`bundle.json` 契约解耦与报告质量实质门（以及现有 `cloud-manifest.txt`/`--mode cloud` 兼容测试） |
 
 ## 十、常见坑
 

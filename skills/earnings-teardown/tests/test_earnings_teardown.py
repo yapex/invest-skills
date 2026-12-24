@@ -1098,18 +1098,6 @@ def test_sibling_skills_docs_allow_agent_html_without_fixed_converter():
         assert "审美" in text, f"{path.relative_to(ROOT)} 缺少 Agent 自主审美呈现说明"
 
 
-def test_check_env_passes_after_tools_removal():
-    """移除 tools/ 后全仓静态环境白名单检查保持 0 违规。"""
-    check_env = ROOT / "skills" / "invest-shared" / "scripts" / "check_env.py"
-    proc = subprocess.run(
-        [sys.executable, str(check_env), str(ROOT)],
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, f"check_env 失败：{proc.stdout}\n{proc.stderr}"
-    assert "0 violations" in proc.stdout
-
-
 def test_et_honors_invest_shared_home_and_missing_exits_2(tmp_path):
     """earnings-teardown 的 validate_market / calc_verify 支持 INVEST_SHARED_HOME，缺失报错 exit 2。"""
     bad_dir = tmp_path / "missing_shared"
