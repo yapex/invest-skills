@@ -144,6 +144,7 @@ case "$cmd" in
       /app/skills/earnings-teardown \
       /app/skills/risk-scan \
       /app/skills/3r-framework \
+      /app/skills/invest-rehearsal \
       -q
     (
       cd /app/skills/data-pipeline
