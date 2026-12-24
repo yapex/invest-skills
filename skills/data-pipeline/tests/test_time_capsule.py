@@ -1622,6 +1622,111 @@ def test_three_market_missing_field_fixes_and_l15_tier(tmp_path: Path) -> None:
     assert tr_meta["tier"] == "L1.5"
 
 
+def test_ir_entry_allowed_as_of_non_calendar_us_annual_and_10q() -> None:
+    import build_time_capsule as btc
+
+    known_q1 = {"FY2016": "2016-10-26", "FY2017Q1": "2017-02-01"}
+    # Non-12/31 US annual report must be blocked before filing date even within same calendar year
+    assert not btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2017_an.txt"),
+        as_of="2017-02-06",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures=known_q1,
+    )
+    assert not btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2017_an.txt"),
+        as_of="2017-08-07",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures={"FY2016": "2016-10-26", "FY2017Q1": "2017-02-01", "FY2017Q2": "2017-05-03", "FY2017Q3": "2017-08-02"},
+    )
+    assert btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2017_an.txt"),
+        as_of="2017-11-06",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures={"FY2017": "2017-11-03"},
+    )
+    # Also blocked without known_disclosures via non-12/31 fallback (09-24 + 45d = 11-08)
+    assert not btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2017_an.txt"),
+        as_of="2017-10-15",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures={},
+    )
+    # 10-Q ISO date is period_end, NOT filing date -> enforce filing lag
+    assert not btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2016-12-31_10q.txt"),
+        as_of="2016-11-01",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures={},
+    )
+    assert not btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2016-12-31_10q.txt"),
+        as_of="2017-01-15",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures={},
+    )
+    assert btc._ir_entry_allowed_as_of(
+        Path("AAPL_苹果_2016-12-31_10q.txt"),
+        as_of="2017-02-06",
+        market="us",
+        fiscal_year_end="09-24",
+        allowed_yrs=set(),
+        known_disclosures=known_q1,
+    )
+
+
+def test_copy_filtered_ir_materials_governance_proxy_audit_exclusion_and_ex13(tmp_path: Path) -> None:
+    import build_time_capsule as btc
+
+    src_root = tmp_path / "src_ir"
+    comp = src_root / "usIBM"
+    comp.mkdir(parents=True)
+    (comp / "2014-03-01_governance_proxy.md").write_text("# old proxy\n", encoding="utf-8")
+    (comp / "2015-03-02_governance_proxy.md").write_text("# current proxy\n", encoding="utf-8")
+    (comp / "2016-03-01_governance_proxy.md").write_text("# future proxy\n", encoding="utf-8")
+    (comp / "2015-03-02_spoiler_audit.md").write_text("# internal audit never enter box\n", encoding="utf-8")
+    (comp / "IBM_IBM_2014_2015-02-24_annual_ex13.txt").write_text("Annual Report to Stockholders\n", encoding="utf-8")
+
+    out_ok = tmp_path / "cap_ok"
+    copied_ok = btc._copy_filtered_ir_materials(
+        ir_root=src_root,
+        dir_name="usIBM",
+        as_of="2015-03-02",
+        out_dir=out_ok,
+        market="us",
+    )
+    assert "2015-03-02_governance_proxy.md" in copied_ok
+    assert "2014-03-01_governance_proxy.md" not in copied_ok
+    assert "2016-03-01_governance_proxy.md" not in copied_ok
+    assert "2015-03-02_spoiler_audit.md" not in copied_ok
+    assert "IBM_IBM_2014_2015-02-24_annual_ex13.txt" in copied_ok
+
+    out_early = tmp_path / "cap_early"
+    copied_early = btc._copy_filtered_ir_materials(
+        ir_root=src_root,
+        dir_name="usIBM",
+        as_of="2015-02-20",
+        out_dir=out_early,
+        market="us",
+    )
+    assert "IBM_IBM_2014_2015-02-24_annual_ex13.txt" not in copied_early
+    assert "2014-03-01_governance_proxy.md" in copied_early
+    assert "2015-03-02_governance_proxy.md" not in copied_early
+    assert "2015-03-02_spoiler_audit.md" not in copied_early
+
+
 
 
 

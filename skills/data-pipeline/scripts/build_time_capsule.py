@@ -66,7 +66,7 @@ from storage.ir_materials import IrMaterialsStore, _extract_pdf_to_txt  # noqa: 
 
 _YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 _ISO_DATE_RE = re.compile(r"(20\d{2}-\d{2}-\d{2})")
-_NOISY_IR_KEYWORDS = ("annotated", "标注版", "重跑", "stale_shell")
+_NOISY_IR_KEYWORDS = ("annotated", "标注版", "重跑", "stale_shell", "spoiler_audit")
 _NOISY_IR_PREFIXES = ("poc_", "check_", "_")
 _TRANSCRIPT_PERIOD_RE = re.compile(r"(20\d{2})\s*[-_]?\s*(Q[1-4]|H[12]|FY)", re.IGNORECASE)
 _TRANSCRIPT_Q_FIRST_RE = re.compile(r"\b(Q[1-4]|H[12])\s*[-_]\s*(20\d{2})\b", re.IGNORECASE)
@@ -506,10 +506,29 @@ def _ir_entry_allowed_as_of(
     known_disclosures: dict[str, str],
 ) -> bool:
     name = rel.name
+    low_name = name.lower()
     cutoff_year = int(as_of[:4])
     dates = _ISO_DATE_RE.findall(name)
     if dates:
-        return not any(d > as_of for d in dates)
+        if any(d > as_of for d in dates):
+            return False
+        if "_10q." in low_name or "_10q_" in low_name:
+            max_iso = max(dates)
+            try:
+                pe_dt = date.fromisoformat(max_iso)
+                if as_of >= (pe_dt + timedelta(days=32)).isoformat():
+                    return True
+                for pk, dv in known_disclosures.items():
+                    if re.match(r"^FY20\d{2}(?:Q[1-3]|H1)$", pk) and max_iso < dv <= as_of:
+                        try:
+                            if (date.fromisoformat(dv) - pe_dt).days <= 60:
+                                return True
+                        except ValueError:
+                            continue
+                return False
+            except ValueError:
+                return False
+        return True
 
     is_transcript = any(part.lower() == "transcripts" for part in rel.parts[:-1])
     if is_transcript:
@@ -542,23 +561,29 @@ def _ir_entry_allowed_as_of(
     if fy > cutoff_year:
         return False
 
-    if fiscal_year_end == "12-31" or market in ("cn", "hk"):
-        kind = _detect_ir_filing_kind(name)
-        if kind == "FY":
-            fy_end = f"{fy}-03-31" if (market == "hk" and fiscal_year_end == "03-31") else f"{fy}-12-31"
-            disc = known_disclosures.get(f"FY{fy}") or _conservative_disclosure_date(
-                fy_end, market, "年报"
-            )
-            return disc <= as_of or fy in allowed_yrs
-        if kind == "Q1":
-            disc = known_disclosures.get(f"FY{fy}Q1") or f"{fy}-04-30"
-            return disc <= as_of
-        if kind == "H1":
-            disc = known_disclosures.get(f"FY{fy}H1") or f"{fy}-08-31"
-            return disc <= as_of
-        if kind == "Q3":
-            disc = known_disclosures.get(f"FY{fy}Q3") or f"{fy}-10-31"
-            return disc <= as_of
+    kind = _detect_ir_filing_kind(name)
+    if kind == "FY":
+        if fy in allowed_yrs:
+            return True
+        if f"FY{fy}" in known_disclosures:
+            return known_disclosures[f"FY{fy}"] <= as_of
+        if fiscal_year_end == "12-31":
+            disc = _conservative_disclosure_date(f"{fy}-12-31", market, "年报")
+        else:
+            try:
+                mm, dd = (int(p) for p in fiscal_year_end.split("-", 1))
+                disc = (date(fy, mm, min(dd, 28)) + timedelta(days=38 if market == "us" else 122)).isoformat()
+            except ValueError:
+                disc = _conservative_disclosure_date(f"{fy}-12-31", market, "年报")
+        return disc <= as_of
+    if kind in ("Q1", "H1", "Q3"):
+        k_disc = known_disclosures.get(f"FY{fy}{kind}")
+        if k_disc:
+            return k_disc <= as_of
+        if fiscal_year_end != "12-31" and market == "us":
+            return False
+        default_disc = {"Q1": f"{fy}-04-30", "H1": f"{fy}-08-31", "Q3": f"{fy}-10-31"}[kind]
+        return default_disc <= as_of
     return True
 
 
@@ -582,6 +607,7 @@ def _copy_filtered_ir_materials(
     copied: list[str] = []
     copied_pdfs: list[Path] = []
     intel_candidates: list[tuple[str, Path, Path]] = []
+    gov_proxy_candidates: list[tuple[str, Path, Path]] = []
     for entry in sorted(src_dir.rglob("*")):
         if not entry.is_file():
             continue
@@ -589,6 +615,7 @@ def _copy_filtered_ir_materials(
         if _is_noisy_ir_relpath(rel):
             continue
         is_intel = len(rel.parts) == 1 and entry.name.endswith("_historical_intel.md")
+        is_gov_proxy = len(rel.parts) == 1 and entry.name.endswith("_governance_proxy.md")
         is_ann_index = (
             entry.suffix.lower() == ".json"
             and entry.name.endswith("_announcements_index.json")
@@ -602,6 +629,12 @@ def _copy_filtered_ir_materials(
             if not dates or any(d > as_of for d in dates):
                 continue
             intel_candidates.append((max(dates), entry, rel))
+            continue
+        if is_gov_proxy:
+            dates = _ISO_DATE_RE.findall(entry.name)
+            if not dates or any(d > as_of for d in dates):
+                continue
+            gov_proxy_candidates.append((max(dates), entry, rel))
             continue
         if is_ann_index:
             dates = _ISO_DATE_RE.findall(entry.name)
@@ -627,6 +660,15 @@ def _copy_filtered_ir_materials(
     if intel_candidates:
         intel_candidates.sort(key=lambda item: (item[0], item[2].as_posix()))
         _, latest_entry, latest_rel = intel_candidates[-1]
+        target = dst_dir / latest_rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(latest_entry, target)
+        copied.append(latest_rel.as_posix())
+
+    # Keep only the single newest governance_proxy <= as_of.
+    if gov_proxy_candidates:
+        gov_proxy_candidates.sort(key=lambda item: (item[0], item[2].as_posix()))
+        _, latest_entry, latest_rel = gov_proxy_candidates[-1]
         target = dst_dir / latest_rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(latest_entry, target)
@@ -769,6 +811,7 @@ def build_time_capsule(
         fiscal_year_end = infer_fiscal_year_end(tables.get("income") or []) or "12-31"
         if canon_sym == "usAAPL":
             fiscal_calendar = "52_53_week"
+            fiscal_year_end = "09-27"
         fields, disclosures, _period_ends = map_financials_envelope(
             fin_env,
             market="us",

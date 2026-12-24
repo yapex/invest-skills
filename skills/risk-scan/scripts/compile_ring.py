@@ -183,6 +183,7 @@ def _select_risk_evidence(
 ) -> list[dict[str, Any]]:
     priority = {
         "audit_governance": 0,
+        "governance_proxy": 0,
         "balance_notes": 1,
         "commitments": 2,
         "ma_divestiture": 3,
@@ -463,15 +464,16 @@ def _build_brief_risk(
         if len(routine_anns) > 40:
             lines.append(f"- （其余 {len(routine_anns) - 40} 条较早常规公告均已扫描且未命中 L0 关键词）")
 
-    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=10000)
+    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=13000)
     lines.extend([
         "",
         "## 审计、治理与重点风险一手原文摘录（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",
     ])
     if curated_ev:
         for ev in curated_ev:
+            ex_limit = 3200 if ev.get("category") == "governance_proxy" else 1100
             lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
-            lines.append(f"```text\n{ev['excerpt'][:1100]}\n```")
+            lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
     else:
         lines.append("- ⚠️ 暂未预抽到财报审计/治理附注原文；若材料目录存在原件，请输出 `need_evidence` 点名补抽，若确实缺件则对应项标「❓ 无法判断」。")
 

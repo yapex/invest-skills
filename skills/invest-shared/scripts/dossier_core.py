@@ -1179,6 +1179,8 @@ def _classify_companion(path: Path, rel_str: str) -> str:
     rl = rel_str.lower()
     if any(k in nl for k in ("moat", "battle", "战史")):
         return "prior_moat_anchor"
+    if "governance_proxy" in nl or "治理与公告" in nl:
+        return "governance_proxy"
     if "historical_intel" in nl or "历史情报" in nl:
         return "historical_intel"
     if any(k in nl for k in ("track", "ledger", "跟踪", "台账")):
@@ -1196,22 +1198,23 @@ def _classify_companion(path: Path, rel_str: str) -> str:
 
 def extract_companion_materials(
     companion_paths: Sequence[Path],
-    budget_chars: int = 8000,
+    budget_chars: int = 14000,
     start_ref_num: int = 1,
     materials_dir: Optional[Path] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Extract budgeted L1.5 excerpts from `.md`/`.json` companion files and parse `XX-001` tracking items."""
+    """Extract budgeted L1/L1.5/L3 excerpts from `.md`/`.json` companion files and parse `XX-001` tracking items."""
     if not companion_paths:
         return [], []
     cat_order = {
         "prior_moat_anchor": 0,
-        "companion_db": 1,
-        "historical_intel": 2,
-        "companion_returns": 3,
-        "companion_tracking": 4,
-        "companion_disclosure": 5,
-        "companion_quotes": 6,
-        "companion_note": 7,
+        "governance_proxy": 1,
+        "companion_db": 2,
+        "historical_intel": 3,
+        "companion_returns": 4,
+        "companion_tracking": 5,
+        "companion_disclosure": 6,
+        "companion_quotes": 7,
+        "companion_note": 8,
     }
     tagged: list[tuple[int, str, Path]] = []
     for p in companion_paths:
@@ -1293,7 +1296,7 @@ def extract_companion_materials(
         excerpt_lines: list[str] = []
         f_chars = 0
         end_ln = 1
-        file_cap = 4500 if cat == "historical_intel" else per_file_cap
+        file_cap = 5200 if cat == "governance_proxy" else (4800 if cat == "historical_intel" else per_file_cap)
         for lineno, ln in enumerate(lines, 1):
             clipped = _clip_line(ln, 280)
             if not clipped:
@@ -1314,7 +1317,7 @@ def extract_companion_materials(
         entries.append({
             "id": f"E{ref_num}",
             "ref_num": ref_num,
-            "level": "L3-历史情报" if cat == "historical_intel" else "L1.5",
+            "level": "L1-治理与公告" if cat == "governance_proxy" else ("L3-历史情报" if cat == "historical_intel" else "L1.5"),
             "file": p.name,
             "line_start": 1,
             "line_end": end_ln,

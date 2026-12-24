@@ -1218,6 +1218,23 @@ def test_format_mobile_readability_zero_loss_and_structure_guards() -> None:
     assert q1_res and q1_res[0][1] == "PASS", f"Q1 broke after split: {q1_res}"
 
 
+def test_extract_companion_materials_governance_proxy_coexists_with_intel(tmp_path: Path) -> None:
+    import dossier_core
+
+    gov = tmp_path / "2016-11-01_governance_proxy.md"
+    intel = tmp_path / "2016-11-01_historical_intel.md"
+    gov.write_text("# Apple Governance Proxy\n" + ("Board recommends FOR Proposal 1.\n" * 160), encoding="utf-8")
+    intel.write_text("# Apple Historical Intel\n" + ("- [2016-10-25] Competitor launch note.\n" * 120), encoding="utf-8")
+
+    assert dossier_core._classify_companion(gov, gov.name) == "governance_proxy"
+    entries, _ = dossier_core.extract_companion_materials([gov, intel], materials_dir=tmp_path)
+    by_cat = {e["category"]: e for e in entries}
+    assert "governance_proxy" in by_cat
+    assert "historical_intel" in by_cat
+    assert by_cat["governance_proxy"]["level"] == "L1-治理与公告"
+    assert by_cat["historical_intel"]["level"] == "L3-历史情报"
+
+
 
 
 

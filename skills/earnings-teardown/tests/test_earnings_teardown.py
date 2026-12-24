@@ -522,9 +522,20 @@ def test_transcript_util_norm_period_variants():
 
 def test_transcript_util_main_regex():
     util = load("_transcript_util")
-    for name in ("2026Q3_transcript.md", "2026h1_transcript.md", "2025FY_transcript.md"):
+    for name in (
+        "2026Q3_transcript.md",
+        "2026h1_transcript.md",
+        "2025FY_transcript.md",
+        "2017Q1_2017-01-31_transcript.md",
+        "FY2017Q1_2017-01-31_transcript_L1.md",
+    ):
         assert util.MAIN_TRANSCRIPT_RE.match(name), name
-    for name in ("2026Q3_transcript_src2.md", "2026H1_summary.md", "2026Q3_transcript.md.bak"):
+    for name in (
+        "2026Q3_transcript_src2.md",
+        "2026H1_summary.md",
+        "2026Q3_transcript.md.bak",
+        "2017Q1_2017-01-31_transcript_src2.md",
+    ):
         assert not util.MAIN_TRANSCRIPT_RE.match(name), name
 
 

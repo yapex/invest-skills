@@ -288,6 +288,7 @@ def _select_qualitative_evidence(
         "prior_moat_anchor": 0,
         "companion_returns": 0,
         "companion_db": 1,
+        "governance_proxy": 2,
         "capital_allocation": 2,
         "strategy_candor": 3,
         "ma_divestiture": 4,
@@ -455,13 +456,13 @@ def _build_brief_3r(
     if summary.get("buyback_percentile_txt"):
         lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=15500)
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=18500)
     lines.extend([
         "",
         "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",
     ])
     for ev in curated_ev:
-        ex_limit = 2600 if ev.get("category") == "historical_intel" else 1100
+        ex_limit = 3400 if ev.get("category") == "governance_proxy" else (2800 if ev.get("category") == "historical_intel" else 1100)
         lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']}")
         lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
 

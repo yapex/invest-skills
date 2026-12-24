@@ -17,9 +17,9 @@ PERIOD_RE = re.compile(
     r"(?<![A-Za-z0-9])[Ff][Yy]\s*(\d{4})(?:\s*(?:[Qq]\s*([1-4])|[Hh]\s*([12])))?(?![A-Za-z0-9])"
     r"|(?<![Ff][Yy])(?<!\d)(\d{4})\s*(?:[Qq]\s*([1-4])|[Hh]\s*([12])|([Ff][Yy]))(?!\d)"
 )
-# 主稿 = 文件名恰为 {YYYYQn|YYYYHn|YYYYFY|FYYYYY[Qn|Hn]}_transcript.md 或 ..._transcript_L1.md（官方一手转写）
+# 主稿 = 文件名恰为 {期间}[_YYYY-MM-DD]_transcript.md 或 ..._transcript_L1.md（官方一手转写）
 MAIN_TRANSCRIPT_RE = re.compile(
-    r"^(?:[Ff][Yy]\d{4}(?:[Qq][1-4]|[Hh][12])?|\d{4}(?:[Qq][1-4]|[Hh][12]|[Ff][Yy]))_transcript(?:_L1)?\.md$"
+    r"^(?:[Ff][Yy]\d{4}(?:[Qq][1-4]|[Hh][12])?|\d{4}(?:[Qq][1-4]|[Hh][12]|[Ff][Yy]))(?:_\d{4}-\d{2}-\d{2})?_transcript(?:_L1)?\.md$"
 )
 L1_SUFFIX = "_L1.md"
 # 必须是「层级: L3」这类带标签写法，正文「引文须标来源层级」不算；
