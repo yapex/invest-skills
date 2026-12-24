@@ -255,3 +255,114 @@ def test_run_case_dynamic_ai_desk_transport_consumes_audit_meta(tmp_path: Path, 
     assert res["steps"][0]["integrity"]["prior_clean"] is True
     assert res["steps"][0]["integrity"]["web_ok"] is True
     assert res["steps"][0]["integrity"]["lint_ok"] is True
+
+
+def test_resolve_peer_bundles_relocates_stale_and_relative_paths(tmp_path: Path) -> None:
+    import run_rehearsal as rr
+    from schema import CaseSpec
+
+    work_root = tmp_path / "work"
+    cap_dir = work_root / "capsules" / "us_ibm_2015" / "2015-03-02"
+    cap_dir.mkdir(parents=True)
+
+    p_orcl = work_root / "peers" / "usORCL" / "2015-03-02" / "bundle.json"
+    p_msft = work_root / "peers" / "usMSFT" / "2015-03-02" / "bundle.json"
+    p_orcl.parent.mkdir(parents=True)
+    p_msft.parent.mkdir(parents=True)
+    p_orcl.write_text("{}", encoding="utf-8")
+    p_msft.write_text("{}", encoding="utf-8")
+
+    case = CaseSpec(
+        case_id="us_ibm_2015",
+        symbol="usIBM",
+        name="IBM",
+        market="us",
+        split="train",
+        observation_dates=["2015-03-02"],
+        forbidden_future_regex="Red Hat",
+        ground_truth={"true_class": "negative", "true_moat_trajectory": "eroding"},
+        peer_symbols=["usORCL", "usMSFT"],
+    )
+
+    # Case A: stale host absolute paths relocate into work_root/peers/...
+    (cap_dir / "capsule_meta.json").write_text(
+        json.dumps({
+            "peer_bundles": [
+                "/nonexistent/.cache/invest-rehearsal/peers/usORCL/2015-03-02/bundle.json",
+                "/nonexistent/.cache/invest-rehearsal/peers/usMSFT/2015-03-02/bundle.json",
+            ]
+        }),
+        encoding="utf-8",
+    )
+    assert rr._resolve_peer_bundles(case, "2015-03-02", cap_dir, work_root) == [str(p_orcl), str(p_msft)]
+
+    # Case B: peer_bundles_rel resolves against work_root
+    (cap_dir / "capsule_meta.json").write_text(
+        json.dumps({"peer_bundles_rel": ["peers/usORCL/2015-03-02/bundle.json"]}),
+        encoding="utf-8",
+    )
+    assert rr._resolve_peer_bundles(case, "2015-03-02", cap_dir, work_root) == [str(p_orcl)]
+
+    # Case C: absent capsule_meta.json falls back to case.peer_symbols
+    (cap_dir / "capsule_meta.json").unlink()
+    assert rr._resolve_peer_bundles(case, "2015-03-02", cap_dir, work_root) == [str(p_orcl), str(p_msft)]
+
+
+def test_run_case_dynamic_ai_desk_dry_run(tmp_path: Path, monkeypatch) -> None:
+    import run_rehearsal as rr
+    from schema import CaseSpec
+
+    work_root = tmp_path / "work"
+    cap_dir = work_root / "capsules" / "us_ibm_2015" / "2015-03-02"
+    cap_dir.mkdir(parents=True)
+    (cap_dir / "bundle.json").write_text("{}", encoding="utf-8")
+    (cap_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (cap_dir / "ir_materials").mkdir()
+
+    p_orcl = work_root / "peers" / "usORCL" / "2015-03-02" / "bundle.json"
+    p_orcl.parent.mkdir(parents=True)
+    p_orcl.write_text("{}", encoding="utf-8")
+    (cap_dir / "capsule_meta.json").write_text(
+        json.dumps({"peer_bundles": ["/stale/.cache/invest-rehearsal/peers/usORCL/2015-03-02/bundle.json"]}),
+        encoding="utf-8",
+    )
+
+    posted_bodies: list[dict] = []
+
+    def fake_http(method: str, url: str, body: dict | None = None, timeout: float = 30.0) -> dict:
+        if method == "POST" and url.endswith("/api/research/runs"):
+            posted_bodies.append(dict(body or {}))
+            return {"run": {"id": "run-dry-1", "status": "running"}}
+        if method == "GET" and url.endswith("/api/research/runs/run-dry-1"):
+            return {"run": {"id": "run-dry-1", "status": "done", "archive_dir": posted_bodies[-1]["export_audit_dir"]}}
+        raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+    monkeypatch.setattr(rr, "_ai_desk_http", fake_http)
+    case = CaseSpec(
+        case_id="us_ibm_2015",
+        symbol="usIBM",
+        name="IBM",
+        market="us",
+        split="train",
+        observation_dates=["2015-03-02"],
+        forbidden_future_regex="Red Hat",
+        ground_truth={"true_class": "negative", "true_moat_trajectory": "eroding"},
+        peer_symbols=["usORCL"],
+    )
+    res = rr.run_case_dynamic(
+        case, work_root=work_root, run_tag="http_dry", dry_run=True, transport="ai-desk", poll_interval=0.01
+    )
+    assert res["final_action"] == "DRY_RUN_OK"
+    assert res["steps"][0]["dry_run"] is True
+    assert len(posted_bodies) == 1
+    assert posted_bodies[0]["dry_run"] is True
+    assert posted_bodies[0]["as_of"] == "2015-03-02"
+    assert posted_bodies[0]["no_prior_context"] is True
+    assert posted_bodies[0]["peers"] == [str(p_orcl)]
+
+
+def test_resolve_transport_uses_ai_desk_for_dry_run_without_cli(monkeypatch, tmp_path: Path) -> None:
+    import run_rehearsal as rr
+
+    monkeypatch.setattr(rr, "GEMINIDOCK_BIN", tmp_path / "missing_geminidock")
+    assert rr._resolve_transport("auto", dry_run=True) == "ai-desk"

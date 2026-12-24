@@ -638,6 +638,15 @@ def prepare_date_capsule(
             encoding="utf-8",
         )
 
+    peer_bundles_rel: list[str] = []
+    wr_resolved = work_root.resolve()
+    for pb in peer_bundles:
+        pb_p = Path(pb).resolve()
+        try:
+            peer_bundles_rel.append(pb_p.relative_to(wr_resolved).as_posix())
+        except ValueError:
+            pass
+
     cap_meta = {
         "case_id": case.case_id,
         "symbol": case.symbol,
@@ -646,6 +655,7 @@ def prepare_date_capsule(
         "manifest_path": str(out_dir / "manifest.json"),
         "ir_root": str(ir_out_dir),
         "peer_bundles": peer_bundles,
+        "peer_bundles_rel": peer_bundles_rel,
         "peer_logs": peer_logs,
         "audit_report_path": str(audit_path) if audit_path.is_file() else "",
         "post_pack_leak_scan": leak_scan,

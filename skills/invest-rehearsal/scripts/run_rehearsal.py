@@ -59,6 +59,63 @@ def _ai_desk_http(
         raise RuntimeError(f"AI Desk HTTP {exc.code} ({method} {url}): {err_txt[:300]}") from exc
 
 
+def _resolve_transport(transport: str, *, dry_run: bool) -> str:
+    if transport != "auto":
+        return transport
+    if dry_run and not Path("/.dockerenv").exists() and GEMINIDOCK_BIN.is_file():
+        return "cli"
+    return "ai-desk"
+
+
+def _resolve_peer_bundles(case: CaseSpec, as_of: str, cap_dir: Path, work_root: Path) -> list[str]:
+    resolved: list[str] = []
+    seen: set[str] = set()
+
+    def _add(cand: Path) -> None:
+        if cand.is_file():
+            s = str(cand)
+            if s not in seen:
+                seen.add(s)
+                resolved.append(s)
+
+    cap_meta_path = cap_dir / "capsule_meta.json"
+    cmeta: dict[str, Any] = {}
+    if cap_meta_path.is_file():
+        try:
+            loaded = json.loads(cap_meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cmeta = loaded
+        except Exception:
+            cmeta = {}
+
+    for rel in cmeta.get("peer_bundles_rel") or []:
+        rel_s = str(rel or "").strip().lstrip("/")
+        if rel_s:
+            _add(work_root / rel_s)
+
+    for pb in cmeta.get("peer_bundles") or []:
+        pb_s = str(pb or "").strip()
+        if not pb_s:
+            continue
+        pb_norm = pb_s.replace("\\", "/")
+        if "/peers/" in pb_norm:
+            suffix = pb_norm.split("/peers/", 1)[1].lstrip("/")
+            if suffix:
+                relocated = work_root / "peers" / suffix
+                if relocated.is_file():
+                    _add(relocated)
+                    continue
+        _add(Path(pb_s))
+
+    if not resolved and case.peer_symbols:
+        for psym in case.peer_symbols:
+            clean_sym = str(psym or "").strip()
+            if clean_sym:
+                _add(work_root / "peers" / clean_sym / as_of / "bundle.json")
+
+    return resolved
+
+
 def _run_via_ai_desk(
     *,
     case: CaseSpec,
@@ -75,6 +132,7 @@ def _run_via_ai_desk(
     peers: Optional[list[str]] = None,
     prior_md_path: Optional[Path] = None,
     ai_desk_url: Optional[str] = None,
+    dry_run: bool = False,
     poll_interval: float = 5.0,
     timeout_sec: float = 1080.0,
 ) -> dict[str, Any]:
@@ -100,6 +158,8 @@ def _run_via_ai_desk(
         payload["peers"] = list(peers)
     if prior_md_path is not None and prior_md_path.is_file():
         payload["rehearsal_prior"] = str(prior_md_path)
+    if dry_run:
+        payload["dry_run"] = True
 
     started = _ai_desk_http("POST", f"{base}/api/research/runs", body=payload, timeout=30.0)
     run_id = str((started.get("run") or {}).get("id") or "")
@@ -355,7 +415,7 @@ def _run_quarterly_step(
             pass
 
     gd_case_id = f"RH_{run_tag}_{case.case_id}_q{q_idx}_{q_date.replace('-', '')}"
-    eff_transport = ("cli" if dry_run else "ai-desk") if transport == "auto" else transport
+    eff_transport = _resolve_transport(transport, dry_run=dry_run)
     if eff_transport == "ai-desk":
         gd = _run_via_ai_desk(
             case=case,
@@ -370,9 +430,12 @@ def _run_quarterly_step(
             archive_root=case_out / f"archive_q{q_idx}",
             export_audit_dir=case_out / f"audit_q{q_idx}_{q_date}",
             prior_md_path=prior_md_path,
+            dry_run=dry_run,
             poll_interval=poll_interval,
         )
         gd_json_path.write_text(json.dumps(gd, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if dry_run:
+            return {"q_idx": q_idx, "as_of": q_date, "ok": bool(gd.get("ok")), "dry_run": True, "gd_json_path": str(gd_json_path)}
         if not gd.get("ok"):
             return {"q_idx": q_idx, "as_of": q_date, "ok": False, "error": gd.get("error", ""), "gd_json_path": str(gd_json_path)}
         rep_td = Path((gd.get("reports") or {}).get("teardown") or "")
@@ -490,18 +553,9 @@ def run_case_dynamic(
 
         if gd is None:
             gd_case_id = f"RH_{run_tag}_{case.case_id}_s{step_idx}"
-            peer_list: list[str] = []
-            cap_meta_path = cap_dir / "capsule_meta.json"
-            if cap_meta_path.is_file():
-                try:
-                    cmeta = json.loads(cap_meta_path.read_text(encoding="utf-8"))
-                    for pb in cmeta.get("peer_bundles") or []:
-                        if pb and Path(pb).is_file():
-                            peer_list.append(str(pb))
-                except Exception:
-                    pass
+            peer_list = _resolve_peer_bundles(case, as_of, cap_dir, work_root)
 
-            eff_transport = ("cli" if dry_run else "ai-desk") if transport == "auto" else transport
+            eff_transport = _resolve_transport(transport, dry_run=dry_run)
             if eff_transport == "ai-desk":
                 gd = _run_via_ai_desk(
                     case=case,
@@ -517,9 +571,15 @@ def run_case_dynamic(
                     export_audit_dir=case_out / f"audit_s{step_idx}",
                     peers=peer_list or None,
                     prior_md_path=prior_md_path,
+                    dry_run=dry_run,
                     poll_interval=poll_interval,
                 )
                 gd_json_path.write_text(json.dumps(gd, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                if dry_run:
+                    ok = bool(gd.get("ok"))
+                    history.append({"step_idx": step_idx, "as_of": as_of, "ok": ok, "dry_run": True, "gd_json_path": str(gd_json_path)})
+                    final_action = "DRY_RUN_OK" if ok else "DRY_RUN_FAIL"
+                    break
                 if not gd.get("ok"):
                     history.append({"step_idx": step_idx, "as_of": as_of, "ok": False, "error": gd.get("error", ""), "gd_json_path": str(gd_json_path)})
                     final_action = "RUN_FAILED"
