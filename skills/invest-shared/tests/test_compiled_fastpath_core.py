@@ -289,6 +289,22 @@ def test_audit_numeric_grounding_multi_horizon_and_segment_filter() -> None:
     assert bad_res["ok"] is False
     assert {m["metric"] for m in bad_res["mismatches"]} == {"revenue", "operating_margin", "core_margin"}
 
+    # Segment/product/region revenues (English & Chinese) must NOT trigger consolidated revenue mismatches
+    segment_prose = "\n".join([
+        "FY2017Q2 Services 营收 70.41 亿元，Mac 营收 58.44 亿元，iPhone 营收 332.49 亿元。",
+        "大中华区营收 107.26 亿元，美洲区营收 211.57 亿元，服务业务营收 70.41 亿元。",
+        "Trip.com 营收 65.2 亿元，住宿预订营收 73.1 亿元，交通票务营收 55.3 亿元。",
+        "本期 TTM 营收 8,029.5 亿元，FY2026Q3 营收 2,073.36 亿元。",
+    ])
+    seg_res = hydrate_core.audit_numeric_grounding(segment_prose, gt_pool)
+    assert seg_res["ok"] is True, f"segment false positives: {seg_res['mismatches']}"
+    assert seg_res["checked"] >= 2
+
+    # Consolidated period-prefixed revenue MUST still be caught if fabricated
+    bad_period = hydrate_core.audit_numeric_grounding("FY2026Q3 营收 9,111.0 亿元，TTM 营收 12,345.0 亿元。", gt_pool)
+    assert bad_period["ok"] is False
+    assert len(bad_period["mismatches"]) == 2
+
 
 def test_parse_judgment_strips_trailing_done_preserving_need_evidence_and_tables() -> None:
     import hydrate_core

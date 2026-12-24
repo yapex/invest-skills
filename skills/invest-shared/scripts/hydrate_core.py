@@ -90,8 +90,15 @@ _HYPOTHETICAL_CLAUSE_RE = re.compile(
 _SEGMENT_PREFIX_RE = re.compile(
     r"(?:分部|板块|子业务|业务线|产品线|品类|单品|产品|品牌|渠道|门店|单店|"
     r"子公司|母公司|联营|合营|云|酒|游戏|广告|搜索|金融|软件|硬件|零售|电商|芯片|汽车|医疗|物流|地产|"
-    r"海外|国际|中国区|北美|欧洲|相对|占|按|(?<!主营)(?<!主)业务|"
+    r"服务|大中华(?:区)?|美洲(?:区)?|亚太(?:区)?|日本(?:区)?|欧洲(?:区)?|北美(?:区)?|国内|本土|区域|"
+    r"住宿(?:预订)?|交通(?:票务)?|商旅|度假|外卖|到店|酒旅|会员|订阅|穿戴|配件|其他(?:产品|业务)?|"
+    r"海外|国际|中国区|相对|占|按|(?<!主营)(?<!主)业务|"
     r"非|非主营|非经常|除|不含|扣)$"
+)
+_ASCII_SEGMENT_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.&+-]{1,24}$")
+_CONSOLIDATED_PERIOD_TOKEN_RE = re.compile(
+    r"^(?:FY\d{2,4}(?:Q[1-4]|H[12])?|CY\d{2,4}(?:Q[1-4]|H[12])?|Q[1-4]|H[12]|TTM|LTM|YTD|GAAP|IFRS|Non-GAAP|Non-IFRS)$",
+    re.IGNORECASE,
 )
 _TRAILING_DONE_RE = re.compile(r"[ \t]*(?:`|\*\*|__)?DONE(?:`|\*\*|__)?[ \t]*")
 
@@ -106,10 +113,14 @@ def _strip_trailing_done(raw: str) -> str:
 def _has_excluded_prefix(clause: str, match_start: int) -> bool:
     seg = clause[max(0, match_start - 18):match_start]
     # Examine the token immediately preceding the metric after the last separator/space
-    tail = re.split(r"[，,、；;：:\s（(]+", seg.strip())[-1]
+    tail = re.split(r"[，,、；;：:\s（(]+", seg.strip())[-1].rstrip("）)")
     if not tail:
         return False
-    return bool(_SEGMENT_PREFIX_RE.search(tail))
+    if _SEGMENT_PREFIX_RE.search(tail):
+        return True
+    if _ASCII_SEGMENT_TOKEN_RE.match(tail) and not _CONSOLIDATED_PERIOD_TOKEN_RE.match(tail):
+        return True
+    return False
 
 
 def parse_judgment(source: str | Path) -> dict[str, Any]:

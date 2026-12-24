@@ -75,6 +75,27 @@ INCOME_SPECS: tuple[FieldSpec, ...] = (
         ),
     ),
     (
+        "_ServicesRevenue",
+        "currency",
+        (
+            ("us-gaap", "SalesRevenueServicesNet"),
+        ),
+    ),
+    (
+        "_GoodsRevenue",
+        "currency",
+        (
+            ("us-gaap", "SalesRevenueGoodsNet"),
+        ),
+    ),
+    (
+        "_CostOfServices",
+        "currency",
+        (
+            ("us-gaap", "CostOfServices"),
+        ),
+    ),
+    (
         "OperatingIncome",
         "currency",
         (
@@ -855,7 +876,32 @@ def _extract_table(
                 )
     else:
         # Derive SGA = SellExpense + AdminExpense when US issuers report S&M and G&A separately.
-        for row in rows_by_key.values():
+        # Guard against partial sub-segment CostOfServices / CostOfGoodsSold masquerading as consolidated CostOfRevenue.
+        for rk, row in rows_by_key.items():
+            svc_rev = row.pop("_ServicesRevenue", None)
+            goods_rev = row.pop("_GoodsRevenue", None)
+            svc_cost = row.pop("_CostOfServices", None)
+            cost_tag = winning_tags.get((rk[0], rk[1], "CostOfRevenue"), "")
+            rev_val = row.get("Revenue")
+            if (
+                row.get("GrossProfit") is None
+                and row.get("CostOfRevenue") is not None
+                and rev_val is not None
+                and float(rev_val) > 0
+            ):
+                rev_f = float(rev_val)
+                if cost_tag == "CostOfServices" and svc_rev is not None and 0 < float(svc_rev) < 0.85 * rev_f:
+                    row.pop("CostOfRevenue", None)
+                elif cost_tag == "CostOfGoodsSold" and goods_rev is not None and 0 < float(goods_rev) < 0.85 * rev_f:
+                    if (
+                        svc_cost is not None
+                        and svc_rev is not None
+                        and (float(goods_rev) + float(svc_rev)) >= 0.85 * rev_f
+                    ):
+                        row["CostOfRevenue"] = float(row["CostOfRevenue"]) + float(svc_cost)
+                    else:
+                        row.pop("CostOfRevenue", None)
+
             sm = row.get("SellExpense")
             ga = row.get("AdminExpense")
             if sm is not None or ga is not None:

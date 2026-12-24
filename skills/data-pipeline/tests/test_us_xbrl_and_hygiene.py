@@ -586,3 +586,36 @@ def test_us_xbrl_extracts_acquisitions_and_debt_issuance_into_supplemental(
     assert fy23.get("debt_repaid") == pytest.approx(350.0, rel=1e-4)
     assert fy23.get("net_debt_issued") == pytest.approx(-350.0, rel=1e-4)
     assert summary["passed"] is True, summary["errors"]
+
+
+def test_sec_xbrl_drops_partial_subsegment_cost_of_services_but_keeps_pure_service() -> None:
+    import providers.sec_xbrl as sec_xbrl_mod
+
+    # 1) Multi-segment software/hardware issuer (Oracle FY2014 pattern):
+    #    Revenues=38.275B, SalesRevenueServicesNet=3.704B (9.7% of rev), CostOfServices=2.954B, no GrossProfit.
+    #    CostOfServices MUST NOT be treated as consolidated CostOfRevenue (would fabricate 92.3% gross margin).
+    orcl_facts = {
+        "us-gaap": {
+            "Revenues": {"units": {"USD": [_fact("2013-06-01", "2014-05-31", 38275e6, form="10-K", fy=2014, fp="FY", filed="2014-06-26")]}},
+            "SalesRevenueServicesNet": {"units": {"USD": [_fact("2013-06-01", "2014-05-31", 3704e6, form="10-K", fy=2014, fp="FY", filed="2014-06-26")]}},
+            "CostOfServices": {"units": {"USD": [_fact("2013-06-01", "2014-05-31", 2954e6, form="10-K", fy=2014, fp="FY", filed="2014-06-26")]}},
+            "OperatingIncomeLoss": {"units": {"USD": [_fact("2013-06-01", "2014-05-31", 14759e6, form="10-K", fy=2014, fp="FY", filed="2014-06-26")]}},
+        }
+    }
+    orcl_rows, _ = sec_xbrl_mod._extract_table(orcl_facts, sec_xbrl_mod.INCOME_SPECS, "usORCL", is_instant=False)
+    assert len(orcl_rows) == 1
+    assert orcl_rows[0]["Revenue"] == pytest.approx(38275e6)
+    assert "CostOfRevenue" not in orcl_rows[0]
+
+    # 2) Pure-service issuer (SalesRevenueServicesNet >= 85% of Revenues): CostOfServices MUST be preserved
+    pure_svc_facts = {
+        "us-gaap": {
+            "Revenues": {"units": {"USD": [_fact("2013-09-01", "2014-08-31", 30000e6, form="10-K", fy=2014, fp="FY", filed="2014-10-24")]}},
+            "SalesRevenueServicesNet": {"units": {"USD": [_fact("2013-09-01", "2014-08-31", 29500e6, form="10-K", fy=2014, fp="FY", filed="2014-10-24")]}},
+            "CostOfServices": {"units": {"USD": [_fact("2013-09-01", "2014-08-31", 20400e6, form="10-K", fy=2014, fp="FY", filed="2014-10-24")]}},
+            "OperatingIncomeLoss": {"units": {"USD": [_fact("2013-09-01", "2014-08-31", 4300e6, form="10-K", fy=2014, fp="FY", filed="2014-10-24")]}},
+        }
+    }
+    svc_rows, _ = sec_xbrl_mod._extract_table(pure_svc_facts, sec_xbrl_mod.INCOME_SPECS, "usACN", is_instant=False)
+    assert len(svc_rows) == 1
+    assert svc_rows[0]["CostOfRevenue"] == pytest.approx(20400e6)
