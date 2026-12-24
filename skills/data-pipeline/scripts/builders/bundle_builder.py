@@ -18,7 +18,7 @@ from builders._shared import (
 from builders.companion import build_manifest
 from builders.field_mapper import infer_fiscal_year_end, infer_period_key, map_financials_envelope
 from builders.filing_fetcher import ensure_filings
-from builders.filings_fallback import build_fallback_patch
+from builders.filings_fallback import build_fallback_patch, derive_ytd_from_single_quarter
 from builders.market_series import build_close_series, build_pe_ttm_series
 from builders.transcript_indexer import index_transcripts
 from core.config import PipelineConfig, load_config
@@ -454,13 +454,14 @@ def _prune_after_period(
     if cutoff is None:
         return
     for entry in fields.values():
-        vals = entry.get("values")
-        if not isinstance(vals, dict):
-            continue
-        for p in list(vals.keys()):
-            pk = bio.parse_period(p)
-            if pk is not None and pk > cutoff:
-                del vals[p]
+        for block in ("values", "single_quarter"):
+            vals = entry.get(block)
+            if not isinstance(vals, dict):
+                continue
+            for p in list(vals.keys()):
+                pk = bio.parse_period(p)
+                if pk is not None and pk > cutoff:
+                    del vals[p]
     for dmap in (disclosures, period_ends):
         for p in list(dmap.keys()):
             pk = bio.parse_period(p)
@@ -877,6 +878,14 @@ def _apply_l1_filings_first(
                             )
 
             target_vals[pkey] = l1_cell
+
+        sq_vals = pfield.get("single_quarter") or {}
+        if isinstance(sq_vals, dict) and sq_vals:
+            target_sq = target_entry.setdefault("single_quarter", {})
+            for pkey, sq_cell in sq_vals.items():
+                if not isinstance(sq_cell, dict) or sq_cell.get("value") is None:
+                    continue
+                target_sq[pkey] = sq_cell
 
     return reconciliation_warnings
 
@@ -1420,7 +1429,8 @@ def build_bundle(
         present_periods = {
             p
             for fobj in fields.values()
-            for p, cell in (fobj.get("values") or {}).items()
+            for block in ("values", "single_quarter")
+            for p, cell in (fobj.get(block) or {}).items()
             if isinstance(cell, dict) and cell.get("value") is not None
         }
         disclosures = {p: d for p, d in disclosures.items() if p in present_periods}
@@ -1441,8 +1451,12 @@ def build_bundle(
         if fx_env is not None and fx_env.as_of and str(fx_env.as_of)[:10] > as_of:
             as_of = str(fx_env.as_of)[:10]
 
-    # 4b. Fill share capital scalar (CN), exact accounting identities, US operating profit fallback, and share count proxy.
+    # 4b. Fill share capital scalar (CN), YTD from standalone single_quarter, exact accounting identities,
+    # US operating profit fallback, and share count proxy.
     _inject_share_capital_scalar(fields, mkt, report_ccy)
+    ytd_notes = derive_ytd_from_single_quarter(fields)
+    if ytd_notes:
+        fallback_notes.extend(f"单季推导累计: {note}" for note in ytd_notes)
     derived_notes = _derive_identity_fields(fields)
     op_note = _derive_operating_profit(fields, mkt)
     if op_note:

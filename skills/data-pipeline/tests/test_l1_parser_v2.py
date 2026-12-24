@@ -1123,3 +1123,404 @@ def test_hk_pwc_bilingual_two_year_statements_nil_dash_and_share_capital_table(t
     assert debt_no_bs is None
 
 
+# ---------------------------------------------------------------------------
+# 7. HK US-GAAP dual-listed filings (chronological + trailing USD + 3M-only Q3 + English H1)
+# ---------------------------------------------------------------------------
+
+
+def test_hk_usgaap_q3_3m_only_h1_7col_and_annual_chronological_with_usd(tmp_path: Path) -> None:
+    """US-GAAP HKEX filings (e.g. 09961.HK): chronological cols with trailing USD, Traditional CN & EN,
+    (以百萬元列示) / 人民幣(百萬元) units, untitled tables, and 3M-only Q3 -> single_quarter + YTD derivation."""
+    from builders._shared import load_standard_fields, load_validate_bundle
+
+    an_2025 = "\n".join(
+        [
+            "## 攜程集團有限公司",
+            "## 綜合利潤及全面利潤表截至2023年、2024年及2025年12月31日止年度(除股份及每股數據外，以百萬元列示)",
+            "<table><tr><td rowspan=\"2\"></td><td>2023</td><td>2024</td><td>2025</td><td>2025</td></tr>",
+            "<tr><td>人民幣</td><td>人民幣</td><td>人民幣</td><td>美元(附註2)</td></tr>",
+            "<tr><td>收入:</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>住宿預訂</td><td>17,257</td><td>21,612</td><td>26,100</td><td>3,732</td></tr>",
+            "<tr><td>收入合計</td><td>44,562</td><td>53,377</td><td>62,510</td><td>8,939</td></tr>",
+            "<tr><td>减:銷售税及附加費</td><td>(52)</td><td>(83)</td><td>(101)</td><td>(14)</td></tr>",
+            "<tr><td>凈收入</td><td>44,510</td><td>53,294</td><td>62,409</td><td>8,925</td></tr>",
+            "<tr><td>營業成本</td><td>(8,121)</td><td>(9,990)</td><td>(12,122)</td><td>(1,733)</td></tr>",
+            "<tr><td>毛利潤</td><td>36,389</td><td>43,304</td><td>50,287</td><td>7,192</td></tr>",
+            "<tr><td>營業費用:</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>產品研發</td><td>(12,120)</td><td>(13,139)</td><td>(15,136)</td><td>(2,164)</td></tr>",
+            "<tr><td>銷售及營銷</td><td>(9,202)</td><td>(11,902)</td><td>(14,904)</td><td>(2,131)</td></tr>",
+            "<tr><td>一般及行政</td><td>(3,743)</td><td>(4,086)</td><td>(4,474)</td><td>(640)</td></tr>",
+            "<tr><td>營業費用合計</td><td>(25,065)</td><td>(29,127)</td><td>(34,514)</td><td>(4,935)</td></tr>",
+            "<tr><td>營業利潤</td><td>11,324</td><td>14,177</td><td>15,773</td><td>2,257</td></tr>",
+            "<tr><td>利息收入</td><td>2,090</td><td>2,341</td><td>2,603</td><td>372</td></tr>",
+            "<tr><td>利息支出</td><td>(2,067)</td><td>(1,735)</td><td>(849)</td><td>(121)</td></tr>",
+            "<tr><td>除所得稅支出及於聯營公司的利潤中的權益之前的利潤</td><td>10,680</td><td>17,003</td><td>38,848</td><td>5,557</td></tr>",
+            "<tr><td>所得税支出</td><td>(1,750)</td><td>(2,604)</td><td>(5,815)</td><td>(832)</td></tr>",
+            "<tr><td>於聯營公司的利潤中的權益</td><td>1,072</td><td>2,828</td><td>353</td><td>50</td></tr>",
+            "<tr><td>淨利潤</td><td>10,002</td><td>17,227</td><td>33,386</td><td>4,775</td></tr>",
+            "<tr><td>歸屬非控股權益及夾層分類的非控股權益的淨利潤</td><td>(84)</td><td>(160)</td><td>(67)</td><td>(9)</td></tr>",
+            "<tr><td>可贖回非控股權益的贖回價值增值</td><td></td><td></td><td>(25)</td><td>(4)</td></tr>",
+            "<tr><td>歸屬攜程集團有限公司凈利潤</td><td>9,918</td><td>17,067</td><td>33,294</td><td>4,762</td></tr>",
+            "<tr><td>全面利潤合計</td><td>9,370</td><td>18,196</td><td>32,156</td><td>4,599</td></tr>",
+            "<tr><td>歸屬攜程集團有限公司的全面利潤</td><td>9,286</td><td>18,036</td><td>32,064</td><td>4,586</td></tr>",
+            "<tr><td>每股普通股收益</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>一基本</td><td>15.19</td><td>26.10</td><td>50.62</td><td>7.24</td></tr>",
+            "<tr><td>一攤薄</td><td>14.78</td><td>24.78</td><td>47.67</td><td>6.82</td></tr>",
+            "<tr><td>發行在外的加權平均普通股</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>一基本</td><td>652,859,211</td><td>654,035,399</td><td>657,754,190</td><td>657,754,190</td></tr>",
+            "<tr><td>一攤薄</td><td>671,062,240</td><td>688,704,882</td><td>698,378,891</td><td>698,378,891</td></tr></table>",
+            "",
+            "## 綜合資產負債表於2024年及2025年12月31日(除股份及每股數據外，以百萬元列示)",
+            "<table><tr><td rowspan=\"2\"></td><td>2024</td><td>2025</td><td>2025</td></tr>",
+            "<tr><td>人民幣</td><td>人民幣</td><td>美元(附註2)</td></tr>",
+            "<tr><td>資產</td><td></td><td></td><td></td></tr>",
+            "<tr><td>流動資產:</td><td></td><td></td><td></td></tr>",
+            "<tr><td>現金及現金等價物</td><td>48,439</td><td>39,848</td><td>5,698</td></tr>",
+            "<tr><td>應收賬款凈額(於2024年及2025年12月31日信貸虧損撥備 分別為人民幣190百萬元及人民幣193百萬元）</td><td>12,459</td><td>15,241</td><td>2,179</td></tr>",
+            "<tr><td>流動資產總額</td><td>112,120</td><td>121,050</td><td>17,309</td></tr>",
+            "<tr><td>物業、設備及軟件</td><td>5,053</td><td>5,445</td><td>779</td></tr>",
+            "<tr><td>商譽</td><td>60,911</td><td>62,268</td><td>8,904</td></tr>",
+            "<tr><td>資產總額 242,581</td><td></td><td></td><td></td></tr></table>",
+            "<table><tr><td rowspan=\"2\"></td><td>2024</td><td>2025</td><td>2025</td></tr>",
+            "<tr><td>人民幣</td><td>人民幣</td><td>美元(附註2)</td></tr>",
+            "<tr><td>負債</td><td></td><td></td><td></td></tr>",
+            "<tr><td>流動負債:</td><td></td><td></td><td></td></tr>",
+            "<tr><td>短期負債及長期負債的即期部分</td><td>19,433</td><td>19,335</td><td>2,765</td></tr>",
+            "<tr><td>應付賬款</td><td>16,578</td><td>19,150</td><td>2,738</td></tr>",
+            "<tr><td>客戶預付款</td><td>18,029</td><td>18,185</td><td>2,600</td></tr>",
+            "<tr><td>流動負債總額</td><td>74,010</td><td>78,169</td><td>11,177</td></tr>",
+            "<tr><td>長期債務</td><td>20,134</td><td>11,430</td><td>1,634</td></tr>",
+            "<tr><td>負債總額</td><td>99,099</td><td>94,787</td><td>13,554</td></tr>",
+            "<tr><td>夾層股權</td><td>743</td><td>131</td><td>19</td></tr>",
+            "<tr><td>股東權益</td><td></td><td></td><td></td></tr>",
+            "<tr><td>攜程集團有限公司股東權益總額</td><td>141,807</td><td>170,818</td><td>24,427</td></tr>",
+            "<tr><td>非控股權益</td><td>932</td><td>1,651</td><td>236</td></tr>",
+            "<tr><td>股東權益總額</td><td>142,739</td><td>172,469</td><td>24,663</td></tr>",
+            "<tr><td>負債、夾層股權及股東權益總額</td><td>242,581</td><td>267,387</td><td>38,236</td></tr></table>",
+            "",
+            "## 綜合現金流量表",
+            "## 截至2023年、2024年及2025年12月31日止年度",
+            "## (以百萬元列示)",
+            "<table><tr><td rowspan=\"2\"></td><td>2023</td><td>2024</td><td>2025</td><td>2025</td></tr>",
+            "<tr><td>人民幣</td><td>人民幣</td><td>人民幣</td><td>美元(附註2)</td></tr>",
+            "<tr><td>經營活動所提供現金凈額</td><td>22,004</td><td>19,625</td><td>14,379</td><td>2,059</td></tr>",
+            "<tr><td>購買物業、設備及軟件</td><td>(606)</td><td>(591)</td><td>(797)</td><td>(114)</td></tr>",
+            "<tr><td>投資活動所提供/(所用)現金淨額</td><td>5,919</td><td>(6,052)</td><td>(4,181)</td><td>(598)</td></tr>",
+            "<tr><td>就回購普通股支付現金</td><td>(1,617)</td><td>(2,172)</td><td>(4,396)</td><td>(629)</td></tr>",
+            "<tr><td>股息分派</td><td>-</td><td>-</td><td>(1,423)</td><td>(204)</td></tr>",
+            "<tr><td>融資活動所用現金淨額</td><td>(2,547)</td><td>(6,710)</td><td>(14,663)</td><td>(2,098)</td></tr></table>",
+            "",
+            "## 綜合損益表的調整",
+            "營業利潤 99,999 99,999 99,999",
+            "淨利潤 99,999 99,999 99,999",
+        ]
+    )
+
+    h1_2026 = "\n".join(
+        [
+            "Trip.com Group Limited Unaudited Consolidated Balance Sheets (In millions, except share and per share data)",
+            "|  | December 31, 2025 RMB (million) | June 30, 2026 RMB (million) | June 30, 2026 USD (million) |",
+            "| --- | --- | --- | --- |",
+            "| ASSETS |  |  |  |",
+            "| Current assets: |  |  |  |",
+            "| Cash, cash equivalents and restricted cash | 46,451 | 56,016 | 8,256 |",
+            "| Accounts receivable, net | 15,241 | 17,053 | 2,513 |",
+            "| Total current assets | 121,050 | 122,513 | 18,056 |",
+            "| Property, equipment and software | 5,445 | 5,767 | 850 |",
+            "| Goodwill | 62,268 | 62,196 | 9,167 |",
+            "| Total assets | 267,387 | 259,089 | 38,185 |",
+            "| LIABILITIES |  |  |  |",
+            "| Current liabilities: |  |  |  |",
+            "| Short-term debt and current portion of long-term debt | 19,335 | 25,767 | 3,798 |",
+            "| Accounts payable | 19,150 | 19,958 | 2,941 |",
+            "| Advances from customers | 18,185 | 20,861 | 3,075 |",
+            "| Total current liabilities | 78,169 | 92,336 | 13,608 |",
+            "| Long-term debt | 11,430 | 630 | 93 |",
+            "| Total liabilities | 94,787 | 98,285 | 14,485 |",
+            "| Total Trip.com Group Limited shareholders' equity | 170,818 | 159,049 | 23,441 |",
+            "| Non-controlling interests | 1,651 | 1,615 | 238 |",
+            "| Total shareholders' equity | 172,469 | 160,664 | 23,679 |",
+            "",
+            "## Trip.com Group Limited",
+            "**Unaudited Consolidated Statements of Income/(Loss)**",
+            "(In millions, except share and per share data)",
+            "<table><tr><td>June 30,</td><td colspan=\"4\">Three Months Ended</td><td colspan=\"3\">Six Months Ended</td></tr>",
+            "<tr><td></td><td>2025</td><td>March 31, 2026</td><td>June 30, 2026</td><td>June 30, 2026</td><td>June 30,</td><td>June 30,</td><td>June 30,</td></tr>",
+            "<tr><td></td><td>RMB</td><td>RMB</td><td>RMB</td><td>USD</td><td>2025</td><td>2026</td><td>2026</td></tr>",
+            "<tr><td></td><td>(million)</td><td>(million)</td><td>(million)</td><td>(million)</td><td>RMB (million)</td><td>RMB (million)</td><td>USD</td></tr>",
+            "<tr><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td>(million)</td></tr>",
+            "<tr><td>Total net revenues</td><td>14,843</td><td>16,208</td><td>15,663</td><td>2,308</td><td>28,673</td><td>31,871</td><td>4,697</td></tr>",
+            "<tr><td>Cost of revenue</td><td>(2,818)</td><td>(3,330)</td><td>(3,160)</td><td>(466)</td><td>(5,523)</td><td>(6,490)</td><td>(956)</td></tr>",
+            "<tr><td>Product development *</td><td>(3,500)</td><td>(4,062)</td><td>(3,792)</td><td>(559)</td><td>(7,025)</td><td>(7,854)</td><td>(1,158)</td></tr>",
+            "<tr><td>Sales and marketing *</td><td>(3,326)</td><td>(3,747)</td><td>(3,841)</td><td>(566)</td><td>(6,325)</td><td>(7,588)</td><td>(1,118)</td></tr>",
+            "<tr><td>General and administrative *</td><td>(1,097)</td><td>(1,124)</td><td>(6,332)</td><td>(933)</td><td>(2,135)</td><td>(7,456)</td><td>(1,099)</td></tr>",
+            "<tr><td>Income/(loss) from operations</td><td>4,102</td><td>3,945</td><td>(1,462)</td><td>(216)</td><td>7,665</td><td>2,483</td><td>366</td></tr>",
+            "<tr><td>Interest expense</td><td>(265)</td><td>(115)</td><td>(117)</td><td>(17)</td><td>(551)</td><td>(232)</td><td>(34)</td></tr>",
+            "<tr><td>Income/(loss) before income tax expense and equity in income/(loss) of affiliates</td><td>5,560</td><td>4,569</td><td>(2,216)</td><td>(327)</td><td>10,614</td><td>2,353</td><td>347</td></tr>",
+            "<tr><td>Income tax expense</td><td>(998)</td><td>(893)</td><td>(799)</td><td>(118)</td><td>(1,636)</td><td>(1,692)</td><td>(249)</td></tr>",
+            "<tr><td>Net income/(loss)</td><td>4,880</td><td>2,525</td><td>(2,445)</td><td>(361)</td><td>9,194</td><td>80</td><td>12</td></tr>",
+            "<tr><td>Net income/(loss) attributable to Trip.com Group Limited</td><td>4,846</td><td>2,499</td><td>(2,458)</td><td>(363)</td><td>9,123</td><td>41</td><td>6</td></tr>",
+            "<tr><td>Earnings/(losses) per ordinary share</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>— Basic</td><td>7.34</td><td>3.85</td><td>(3.89)</td><td>(0.57)</td><td>13.82</td><td>0.06</td><td>0.01</td></tr>",
+            "<tr><td>— Diluted</td><td>6.97</td><td>3.67</td><td>(3.89)</td><td>(0.57)</td><td>13.05</td><td>0.06</td><td>0.01</td></tr></table>",
+            "",
+            "## Reconciliation of unaudited consolidated statements of income",
+            "Income from operations 99,999",
+        ]
+    )
+
+    q3_2026 = "\n".join(
+        [
+            "(除股份及每股數據外，以百萬元列示)",
+            "|  | 2025年 12月31日 人民幣 (百萬元) | 2026年 9月30日 人民幣 (百萬元) | 2026年 9月30日 美元 (百萬元) |",
+            "| --- | --- | --- | --- |",
+            "| 資產 |  |  |  |",
+            "| 流動資產: |  |  |  |",
+            "| 現金,現金等價物及受限制現金 | 46,451 | 53,366 | 7,960 |",
+            "| 應收賬款淨額 | 15,241 | 19,342 | 2,885 |",
+            "| 流動資產總額 | 121,050 | 127,096 | 18,957 |",
+            "| 物業、設備及軟件 | 5,445 | 5,800 | 865 |",
+            "| 商譽 | 62,268 | 62,571 | 9,333 |",
+            "| 資產總額 | 267,387 | 261,919 | 39,066 |",
+            "| 負債 |  |  |  |",
+            "| 流動負債: |  |  |  |",
+            "| 短期負債及長期負債的即期部分 | 19,335 | 30,566 | 4,559 |",
+            "| 應付賬款 | 19,150 | 21,371 | 3,188 |",
+            "| 客戶預付款 | 18,185 | 23,794 | 3,549 |",
+            "| 流動負債總額 | 78,169 | 96,871 | 14,449 |",
+            "| 長期債務 | 11,430 | 67 | 10 |",
+            "| 負債總額 | 94,787 | 101,764 | 15,179 |",
+            "| 夾層股權 | 131 | 184 | 27 |",
+            "| 股東權益 |  |  |  |",
+            "| 攜程集團有限公司股東權益總額 | 170,818 | 158,289 | 23,609 |",
+            "| 非控股權益 | 1,651 | 1,682 | 251 |",
+            "| 股東權益總額 | 172,469 | 159,971 | 23,860 |",
+            "| 負債、夾層股權及股東權益總額 | 267,387 | 261,919 | 39,066 |",
+            "",
+            "攜程集團有限公司",
+            "未經審核綜合利潤/(虧損)表",
+            "(除股份及每股數據外，以百萬元列示)",
+            "|  | 截至2025年9月30日止3個月人民幣(百萬元) | 截至2026年6月30日止3個月人民幣(百萬元) | 截至2026年9月30日止3個月人民幣(百萬元) | 截至2026年9月30日止3個月美元(百萬元) |",
+            "| --- | --- | --- | --- | --- |",
+            "| 淨營業收入: |  |  |  |  |",
+            "| 住宿預訂 | 8,047 | 6,576 | 8,539 | 1,274 |",
+            "| 淨營業收入合計 | 18,338 | 15,663 | 19,253 | 2,872 |",
+            "| 營業成本 | (3,359) | (3,160)</td> | (3,646) | (544) |".replace("</td>", ""),
+            "| 產品研發* | (4,083) | (3,792) | (4,234) | (632) |",
+            "| 銷售及營銷* | (4,181) | (3,841) | (4,633) | (691) |",
+            "| 一般及行政* | (1,141) | (6,332) | (1,240) | (185) |",
+            "| 營業利潤/(虧損) | 5,574 | (1,462) | 5,500 | 820 |",
+            "| 利息收入 | 675 | 562 | 452 | 67 |",
+            "| 利息支出 | (183) | (117) | (93) | (14) |",
+            "| 除所得稅支出及於聯營公司利潤/(虧損)中的權益之前的利潤/(虧損) | 23,098 | (2,216) | 6,011 | 896 |",
+            "| 所得税支出 | (3,344) | (799) | (979) | (146) |",
+            "| 淨利潤/(虧損) | 19,919 | (2,445) | 4,862 | 725 |",
+            "| 歸屬非控股權益及夾層分類的非控股權益的淨利潤 | (21) | (2) | (37) | (6) |",
+            "| 歸屬攜程集團有限公司淨利潤/(虧損) | 19,890 | (2,458) | 4,824 | 719 |",
+            "<table><tr><td>每股普通股收益/(虧損)</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>-基本</td><td>30.36</td><td>(3.89)</td><td>7.80</td><td>1.16</td></tr>",
+            "<tr><td>-攤薄</td><td>28.61</td><td>(3.89)</td><td>7.54</td><td>1.12</td></tr>",
+            "<tr><td>發行在外的加權平均普通股</td><td></td><td></td><td></td><td></td></tr>",
+            "<tr><td>-基本</td><td>655,036,191</td><td>632,330,255</td><td>618,375,290</td><td>618,375,290</td></tr>",
+            "<tr><td>-攤薄</td><td>695,035,857</td><td>632,330,255</td><td>639,927,928</td><td>639,927,928</td></tr></table>",
+            "",
+            "未經審核採用公認會計準則與非公認會計準則計算的業績的對賬(除百分比，股份及每股數據外，以百萬元列示)",
+            "| 歸屬攜程集團有限公司淨利潤 (非公認會計準則) | 19,156 | 4,798 | 5,667 | 845 |",
+        ]
+    )
+
+    q3_2025 = "\n".join(
+        [
+            "(除股份及每股數據外，以百萬元列示)",
+            "|  | 2024年 12月31日 人民幣 (百萬元) | 2025年 9月30日 人民幣 (百萬元) | 2025年 9月30日 美元 (百萬元) |",
+            "| --- | --- | --- | --- |",
+            "| 資產 |  |  |  |",
+            "| 流動資產: |  |  |  |",
+            "| 現金,現金等價物及受限制現金 | 51,093 | 59,221 | 8,319 |",
+            "| 流動資產總額 | 112,120 | 125,413 | 17,617 |",
+            "| 資產總額 | 242,581 | 270,578 | 38,008 |",
+            "| 負債 |  |  |  |",
+            "| 流動負債: |  |  |  |",
+            "| 短期負債及長期負債的即期部分 | 19,433 | 20,339 | 2,857 |",
+            "| 流動負債總額 | 74,010 | 84,479 | 11,867 |",
+            "| 負債總額 | 99,099 | 100,599 | 14,131 |",
+            "| 股東權益總額 | 142,739 | 169,847 | 23,858 |",
+            "",
+            "(除股份及每股數據外，以百萬元列示)",
+            "|  | 截至2024年9月30日止3個月人民幣(百萬元) | 截至2025年6月30日止3個月人民幣(百萬元) | 截至2025年9月30日止3個月人民幣(百萬元) | 截至2025年9月30日止3個月美元(百萬元) |",
+            "| --- | --- | --- | --- | --- |",
+            "| 收入: |  |  |  |  |",
+            "| 收入合計 | 15,900 | 14,864 | 18,367 | 2,580 |",
+            "| 減:銷售稅及附加費 | (27) | (21) | (29) | (4) |",
+            "| 淨收入 | 15,873 | 14,843 | 18,338 | 2,576 |",
+            "| 營業成本 | (2,800) | (2,818) | (3,359) | (472) |",
+            "| 營業利潤 | 5,006 | 4,102 | 5,574 | 783 |",
+            "| 歸屬攜程集團有限公司淨利潤 | 6,765 | 4,846 | 19,890 | 2,793 |",
+        ]
+    )
+
+    ir = IrMaterialsStore(tmp_path / "ir")
+    cdir = ir.company_dir("hk09961")
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "09961_trip_2025_an.md").write_text(an_2025, encoding="utf-8")
+    (cdir / "09961_trip_2026_H1公告.md").write_text(h1_2026, encoding="utf-8")
+    (cdir / "09961_trip_2026_Q3公告.md").write_text(q3_2026, encoding="utf-8")
+    (cdir / "09961_trip_2025_Q3公告.md").write_text(q3_2025, encoding="utf-8")
+
+    patch = build_fallback_patch(
+        "hk09961",
+        ["FY2025", "FY2026H1", "FY2026Q3", "FY2025Q3"],
+        ir,
+        "CNY",
+        cache_dir=tmp_path / "cache",
+    )
+    assert patch["_detected_currency"] == "CNY"
+    fields = patch["fields"]
+
+    # FY2025 (chronological 4-col IS/CF + 3-col BS + missing 2025 cell on 資產總額 + allowance paren)
+    expected_fy2025 = {
+        "total_revenue": 62_409.0,
+        "operating_cost": 12_122.0,
+        "gross_profit": 50_287.0,
+        "rd_expense": 15_136.0,
+        "sell_expense": 14_904.0,
+        "admin_expense": 4_474.0,
+        "operating_profit": 15_773.0,
+        "interest_expense": 849.0,
+        "income_tax": 5_815.0,
+        "net_profit": 33_386.0,
+        "parent_net_profit": 33_294.0,
+        "minority_interest_income": -67.0,
+        "basic_eps": 50.62,
+        "total_assets": 267_387.0,
+        "current_assets": 121_050.0,
+        "accounts_receivable": 15_241.0,
+        "fixed_assets": 5_445.0,
+        "total_liabilities": 94_787.0,
+        "interest_bearing_debt": 30_765.0,
+        "short_term_debt": 19_335.0,
+        "long_term_debt": 11_430.0,
+        "parent_equity": 170_818.0,
+        "total_equity": 172_469.0,
+        "operating_cash_flow": 14_379.0,
+        "capital_expenditure": 797.0,
+        "financing_cash_flow": -14_663.0,
+        "buyback_paid": 4_396.0,
+    }
+    for fname, want in expected_fy2025.items():
+        assert fname in fields and "FY2025" in fields[fname]["values"], f"Missing FY2025 {fname}"
+        got = fields[fname]["values"]["FY2025"]["value"]
+        assert got == pytest.approx(want, rel=1e-4), f"FY2025 {fname}: got {got} != {want}"
+
+    # FY2026H1 (English 7-col IS + 3-col BS)
+    expected_h1 = {
+        "total_revenue": 31_871.0,
+        "operating_cost": 6_490.0,
+        "operating_profit": 2_483.0,
+        "parent_net_profit": 41.0,
+        "total_assets": 259_089.0,
+        "total_liabilities": 98_285.0,
+        "parent_equity": 159_049.0,
+        "total_equity": 160_664.0,
+    }
+    for fname, want in expected_h1.items():
+        assert fname in fields and "FY2026H1" in fields[fname]["values"], f"Missing FY2026H1 {fname}"
+        got = fields[fname]["values"]["FY2026H1"]["value"]
+        assert got == pytest.approx(want, rel=1e-4), f"FY2026H1 {fname}: got {got} != {want}"
+
+    # FY2026Q3 standalone single_quarter + derived 9M cumulative values
+    for fname, want_sq, want_9m in (
+        ("total_revenue", 19_253.0, 51_124.0),
+        ("operating_cost", 3_646.0, 10_136.0),
+        ("operating_profit", 5_500.0, 7_983.0),
+        ("parent_net_profit", 4_824.0, 4_865.0),
+    ):
+        assert "single_quarter" in fields.get(fname, {}), f"Missing single_quarter for {fname}"
+        got_sq = fields[fname]["single_quarter"]["FY2026Q3"]["value"]
+        assert got_sq == pytest.approx(want_sq, rel=1e-4), f"FY2026Q3 sq {fname}: {got_sq} != {want_sq}"
+        got_9m = fields[fname]["values"]["FY2026Q3"]["value"]
+        assert got_9m == pytest.approx(want_9m, rel=1e-4), f"FY2026Q3 9M {fname}: {got_9m} != {want_9m}"
+    assert fields["basic_eps"]["single_quarter"]["FY2026Q3"]["value"] == pytest.approx(7.80, abs=1e-4)
+    assert fields["diluted_eps"]["single_quarter"]["FY2026Q3"]["value"] == pytest.approx(7.54, abs=1e-4)
+
+    # FY2026Q3 balance sheet (exact CNY_mn scale, latest 2026-09-30 col, never 流動資產總額!)
+    expected_q3_bs = {
+        "total_assets": 261_919.0,
+        "current_assets": 127_096.0,
+        "cash_and_equivalents": 53_366.0,
+        "accounts_receivable": 19_342.0,
+        "accounts_payable": 21_371.0,
+        "contract_liab": 23_794.0,
+        "fixed_assets": 5_800.0,
+        "goodwill": 62_571.0,
+        "long_term_debt": 67.0,
+        "interest_bearing_debt": 30_633.0,
+        "short_term_debt": 30_566.0,
+        "total_liabilities": 101_764.0,
+        "parent_equity": 158_289.0,
+        "total_equity": 159_971.0,
+    }
+    for fname, want in expected_q3_bs.items():
+        assert fname in fields and "FY2026Q3" in fields[fname]["values"], f"Missing FY2026Q3 BS {fname}"
+        got = fields[fname]["values"]["FY2026Q3"]["value"]
+        assert got == pytest.approx(want, rel=1e-4), f"FY2026Q3 BS {fname}: got {got} != {want}"
+
+    # FY2025Q3 untitled BS + untitled 3M-only IS
+    assert fields["total_revenue"]["single_quarter"]["FY2025Q3"]["value"] == pytest.approx(18_338.0, rel=1e-4)
+    assert fields["parent_net_profit"]["single_quarter"]["FY2025Q3"]["value"] == pytest.approx(19_890.0, rel=1e-4)
+    assert fields["total_assets"]["values"]["FY2025Q3"]["value"] == pytest.approx(270_578.0, rel=1e-4)
+
+    # Validate single_quarter consistency via validate_bundle.py
+    vb = load_validate_bundle()
+    std_fields = load_standard_fields()
+    sq_errors: list[str] = []
+    for fname, fobj in fields.items():
+        if "single_quarter" in fobj and fname in std_fields:
+            vb._check_single_quarter(sq_errors, fname, fobj, std_fields[fname])
+    assert sq_errors == [], f"single_quarter validation errors: {sq_errors}"
+
+
+def test_hk_usgaap_two_digit_op_and_untitled_h1_after_prose() -> None:
+    """Lock 2 real-world edge cases:
+    1) 2-digit comparative amount (88) must not be dropped as a footnote index in trailing-USD 4-col tables.
+    2) Untitled 7-col Traditional CN H1 table preceded by page-1 prose must skip the prose and pick col 5."""
+    en_20f = "\n".join(
+        [
+            "CONSOLIDATED STATEMENTS OF INCOME AND COMPREHENSIVE INCOME",
+            "FOR THE YEARS ENDED DECEMBER 31, 2022, 2023 AND 2024",
+            "(In millions, except for share and per share data)",
+            "2022 2023 2024 2024",
+            "RMB RMB RMB US$ (Note 2)",
+            "Net revenues 20,039 44,510 53,294 7,302",
+            "Cost of revenues (4,513) (8,121) (9,990) (1,368)",
+            "Income from operations 88 11,324 14,177 1,943",
+            "Net income attributable to Trip.com Group Limited 1,403 9,918 17,067 2,338",
+        ]
+    )
+    op_hit, op_err = extract_hk_field_from_text(en_20f, "operating_profit", "hk09961/TCOM_2024_an.md")
+    assert op_err is None and op_hit is not None
+    assert op_hit.value_mn == pytest.approx(14_177.0, rel=1e-4)
+
+    cn_h1_untitled = "\n".join(
+        [
+            "攜程集團有限公司謹此公佈其2025年第二季度及上半年業績公告。本公告乃作為截至2025年6月30日止六個月的中期報告。",
+            "凈收入同比增長，營業成本受控制。",
+            "(除股份及每股數據外，以百萬元列示)",
+            "截至以下日期止三個月 截至以下日期止六個月",
+            "2024年 6月30日 人民幣 (百萬元) 2025年 3月31日 人民幣 (百萬元) 2025年 6月30日 人民幣 (百萬元) 2025年 6月30日 美元 (百萬元) 2024年 6月30日 人民幣 (百萬元) 2025年 6月30日 人民幣 (百萬元) 2025年 6月30日 美元 (百萬元)",
+            "淨收入 12,772 13,830 14,843 2,072 24,677 28,673 4,003",
+            "營業成本 (2,312) (2,705) (2,818) (393) (4,550) (5,523) (771)",
+            "營業利潤 3,555 3,563 4,102 573 6,870 7,665 1,070",
+            "歸屬攜程集團有限公司淨利潤 3,833 4,277 4,846 676 8,145 9,123 1,273",
+        ]
+    )
+    rev_hit, rev_err = extract_hk_field_from_text(cn_h1_untitled, "total_revenue", "hk09961/2025_H1.md")
+    assert rev_err is None and rev_hit is not None
+    assert rev_hit.value_mn == pytest.approx(28_673.0, rel=1e-4)
+    np_hit, np_err = extract_hk_field_from_text(cn_h1_untitled, "parent_net_profit", "hk09961/2025_H1.md")
+    assert np_err is None and np_hit is not None
+    assert np_hit.value_mn == pytest.approx(9_123.0, rel=1e-4)
+
+
+
+
