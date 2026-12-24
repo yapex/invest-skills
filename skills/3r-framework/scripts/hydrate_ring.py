@@ -38,6 +38,8 @@ def _fmt_ps(val: Optional[float], ps_unit: str) -> str:
 def _run_declarative_valuation(
     val_params: dict[str, Any],
     summary: dict[str, Any],
+    *,
+    tier_label: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     ccy = (summary.get("currency") or "CNY").strip().upper()
     qccy = (summary.get("quote_currency") or ccy).strip().upper()
@@ -66,10 +68,28 @@ def _run_declarative_valuation(
     rf = float(val_params.get("rf", 0.02))
     r = float(val_params["r"]) if val_params.get("r") is not None else dcf_scenario.risk_tier_rate(risk_tier, rf)
     years = int(val_params.get("years", 5))
-    certainty = str(val_params.get("certainty") or "normal")
-    std_disc = float(val_params.get("std_discount") or dcf_scenario.STD_DISCOUNT.get(certainty, 0.30))
-    deep_disc = float(val_params.get("deep_discount") or 0.35)
-    payout = float(val_params.get("payout", 0.0))
+    raw_cert = str(val_params.get("certainty") or "").strip().lower()
+    if raw_cert in ("high", "normal"):
+        certainty = raw_cert
+    else:
+        certainty = "high" if str(tier_label or "").strip().startswith("优秀") else "normal"
+    std_disc = (
+        float(val_params["std_discount"])
+        if val_params.get("std_discount") is not None
+        else dcf_scenario.STD_DISCOUNT[certainty]
+    )
+    deep_disc = (
+        float(val_params["deep_discount"])
+        if val_params.get("deep_discount") is not None
+        else dcf_scenario.DEEP_DISCOUNT[certainty]
+    )
+    payout = min(0.95, max(0.0, float(val_params.get("payout", 0.0))))
+    excess_net_cash = max(0.0, float(val_params.get("excess_net_cash") or 0.0))
+    cash_haircut = (
+        float(val_params["cash_haircut"])
+        if val_params.get("cash_haircut") is not None
+        else dcf_scenario.DEFAULT_CASH_HAIRCUT
+    )
     g3 = float(val_params["g3"]) if val_params.get("g3") is not None else None
     g3_blindspot = bool(val_params.get("g3_blindspot", False))
 
@@ -111,25 +131,40 @@ def _run_declarative_valuation(
         payout=payout,
         rf=rf,
         ps_unit=ps_unit,
+        excess_net_cash=excess_net_cash,
+        cash_haircut=cash_haircut,
+        certainty=certainty,
     )
 
     per = res.get("per")
     zone = res.get("zone")
     irr_info = res.get("irr")
+    nc = res.get("net_cash") or {}
+    excess_conserv = float(nc.get("excess_conserv") or 0.0)
+    op_base = float(nc.get("op_base") or base)
 
     implied_g_str = "n/a"
-    if price_in_ccy is not None and shares and base > 0:
+    if price_in_ccy is not None and shares and op_base > 0:
         mkt_val = float(price_in_ccy) * float(shares)
-        g2_rev = igr.g_two_stage(mkt_val, base, r, g2, 10)
+        ev_for_g = max(0.0, mkt_val - excess_conserv) if excess_conserv > 0 else mkt_val
+        g2_rev = igr.g_two_stage(ev_for_g, op_base, r, g2, 10) if ev_for_g > 0 else None
         if g2_rev is not None:
             implied_g_str = f"{g2_rev:+.1%}"
 
     if zone:
         buy_zone = f"{zone['lo']:.2f}–{zone['hi']:.2f} {ps_unit}"
+        heavy_buy_line = f"{zone['lo']:.2f} {ps_unit}"
+        starter_buy_line = f"{zone['hi']:.2f} {ps_unit}"
     elif per:
-        buy_zone = f"{per[0] * 0.85:.2f}–{per[1] * (1 - std_disc):.2f} {ps_unit}"
+        lo_fb = per[0] * 0.85
+        hi_fb = per[1] * (1 - std_disc)
+        buy_zone = f"{lo_fb:.2f}–{hi_fb:.2f} {ps_unit}"
+        heavy_buy_line = f"{lo_fb:.2f} {ps_unit}"
+        starter_buy_line = f"{hi_fb:.2f} {ps_unit}"
     else:
         buy_zone = "未提供股本，仅测算总市值"
+        heavy_buy_line = "—"
+        starter_buy_line = "—"
 
     buy_zone_quote = ""
     if qccy != ccy and fx > 0 and zone:
@@ -153,6 +188,8 @@ def _run_declarative_valuation(
 
     dcf_ctx = {
         "buy_zone": buy_zone,
+        "heavy_buy_line": heavy_buy_line,
+        "starter_buy_line": starter_buy_line,
         "buy_zone_quote": buy_zone_quote,
         "pess_ps": pess_ps,
         "neutral_ps": neutral_ps,
@@ -169,12 +206,21 @@ def _run_declarative_valuation(
         "pess_total": f"{res['vals'][0]:.2f}",
         "neutral_total": f"{res['vals'][1]:.2f}",
         "opt_total": f"{res['vals'][2]:.2f}",
+        "excess_net_cash": f"{excess_net_cash:.2f}",
+        "excess_conserv": f"{excess_conserv:.2f}",
+        "excess_ps": _fmt_ps(nc.get("excess_ps"), ps_unit) if excess_conserv > 0 else "0",
+        "op_base": f"{op_base:.2f}",
         "fx": fx,
         "ccy": ccy,
         "qccy": qccy,
     }
     raw_info = {
         "base": base,
+        "op_base": op_base,
+        "excess_net_cash": excess_net_cash,
+        "excess_conserv": excess_conserv,
+        "excess_ps": nc.get("excess_ps"),
+        "cash_haircut": cash_haircut,
         "g1s": g1s,
         "g2": g2,
         "r": r,
@@ -374,13 +420,15 @@ def _render_price_section(
         "",
         "| 项目 | 数值 | 口径说明 |",
         "|---|---|---|",
-        f"| 理想买入区间 | {dcf_ctx['buy_zone']} | {buy_note} |",
+        f"| 理想买入区间（双档） | {dcf_ctx['buy_zone']} | {buy_note} |",
+        f"| 合理建仓线（底仓上沿） | {dcf_ctx['starter_buy_line']} | 中性合理值 × (1 − 标准折扣 {dcf_ctx['std_disc']}) |",
+        f"| 重仓击球区（加仓下沿） | ≤ {dcf_ctx['heavy_buy_line']} | min(悲观 × 0.85, 中性 × (1 − 深折扣 {dcf_ctx['deep_disc']})) |",
         f"| 悲观情景每股值 | {dcf_ctx['pess_ps']} | 显性期增速取保守档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
         f"| 中性情景每股值 | {dcf_ctx['neutral_ps']} | 常态化基数 {dcf_ctx['base']} {summary['amount_unit']}，显性 5 年，r = {dcf_ctx['r_pct']} |",
         f"| 乐观情景每股值 | {dcf_ctx['opt_ps']} | 显性期增速取乐观档，永续增速 {dcf_ctx['g2_pct']}，r = {dcf_ctx['r_pct']} |",
         "| **卖出三线** ① 红线卖出（SELL 触发线） | 触发即执行 | 触发 H1–H5 任一证伪条款 |",
         "| **卖出三线** ② 逻辑坏卖出 | 触发即执行 | 核心壁垒或提价机制破产 |",
-        f"| **卖出三线** ③ 极端高估卖出（双轨） | {dcf_ctx['sell_extreme']} | 3 年中性预期内部收益率（IRR）警戒线与泡沫上限取低轨 |",
+        f"| **卖出三线** ③ 极端高估卖出（双轨） | {dcf_ctx['sell_extreme']} | 3 年中性预期内部收益率（IRR）换仓线（含总股东回报与持有保护下限）与泡沫上限取低轨 |",
         "",
         price_narrative or f"当前参考股价对应反向现金流折现（DCF）隐含十年增速 {dcf_ctx['implied_g_10y']}，中性预期 IRR 为 {dcf_ctx['irr_3y']}。",
     ]
@@ -418,14 +466,25 @@ def _render_appendix(
     else:
         g1_csv = ",".join(f"{x:.3f}" for x in g1s)
         fx_flag = f" --fx {raw_info['fx']:.4f}" if raw_info.get("qccy") != raw_info.get("ccy") else ""
+        nc_val = float(raw_info.get("excess_net_cash") or 0.0)
+        nc_flag = f" --excess-net-cash {nc_val:.2f}" if nc_val > 0 else ""
+        nc_note = ""
+        if nc_val > 0:
+            nc_cons = float(raw_info.get("excess_conserv") or 0.0)
+            nc_op = float(raw_info.get("op_base") or base)
+            nc_note = (
+                f"；超额净现金独立加回（R1）：税前 {nc_val:.2f} {amt_unit} × {raw_info.get('cash_haircut', dcf_scenario.DEFAULT_CASH_HAIRCUT):.0%}"
+                f" = {nc_cons:.2f} {amt_unit}（利息去重后经营基数 {nc_op:.2f} {amt_unit}）"
+            )
+        ni_for_rev = float(raw_info.get("op_base") or base) if nc_val > 0 else base
         lines.extend([
             "- **核查计算脚本留痕**：",
             "```bash",
             f"python3 scripts/run_3r_check.py <工作目录>/bundle.json",
-            f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --payout {raw_info['payout']:.3f}{fx_flag}",
-            f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {base:.2f} --r {r:.3f}",
+            f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --certainty {raw_info['certainty']} --payout {raw_info['payout']:.3f}{fx_flag}{nc_flag}",
+            f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {ni_for_rev:.2f} --r {r:.3f}",
             "```",
-            f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}。",
+            f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}{nc_note}。",
         ])
 
     lines.extend([
@@ -693,7 +752,11 @@ def hydrate_ring(
     meta_blk = blocks.get("meta") if isinstance(blocks.get("meta"), dict) else {}
     val_params = blocks.get("valuation_params") if isinstance(blocks.get("valuation_params"), dict) else {}
     try:
-        dcf_ctx, raw_info = _run_declarative_valuation(val_params, summary)
+        dcf_ctx, raw_info = _run_declarative_valuation(
+            val_params,
+            summary,
+            tier_label=str(meta_blk.get("tier_label") or ""),
+        )
     except ValueError as exc:
         return {
             "ok": False,
@@ -819,9 +882,12 @@ def hydrate_ring(
         "report_path": str(out_path),
         "dcf": {
             "buy_zone": dcf_ctx["buy_zone"],
+            "starter_buy_line": dcf_ctx["starter_buy_line"],
+            "heavy_buy_line": dcf_ctx["heavy_buy_line"],
             "pess_ps": dcf_ctx["pess_ps"],
             "neutral_ps": dcf_ctx["neutral_ps"],
             "opt_ps": dcf_ctx["opt_ps"],
+            "sell_extreme": dcf_ctx["sell_extreme"],
             "implied_g_10y": dcf_ctx["implied_g_10y"],
         },
         "charts": charts_res,

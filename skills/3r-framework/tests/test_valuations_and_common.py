@@ -153,48 +153,49 @@ def test_year_end_close_from_market_series_with_fallback():
 # ─────────────────────────── dcf_scenario 升级 ───────────────────────────
 
 def test_risk_tier_rate_table():
-    assert dcf_scenario.risk_tier_rate("utility", 0.02) == pytest.approx(0.085)
-    assert dcf_scenario.risk_tier_rate("core", 0.02) == pytest.approx(0.10)
-    assert dcf_scenario.risk_tier_rate("volatile", 0.02) == pytest.approx(0.115)
+    # R3: utility=max(rf+4.0pp, 7.5%), core=max(rf+5.0pp, 8.5%), volatile=max(rf+6.0pp, 10.5%)
+    assert dcf_scenario.risk_tier_rate("utility", 0.02) == pytest.approx(0.075)
+    assert dcf_scenario.risk_tier_rate("core", 0.02) == pytest.approx(0.085)
+    assert dcf_scenario.risk_tier_rate("volatile", 0.02) == pytest.approx(0.105)
     # rf 抬升时按 rf+溢价，不封顶
-    assert dcf_scenario.risk_tier_rate("utility", 0.05) == pytest.approx(0.10)
-    assert dcf_scenario.risk_tier_rate("core", 0.05) == pytest.approx(0.105)
-    assert dcf_scenario.risk_tier_rate("volatile", 0.05) == pytest.approx(0.115)
+    assert dcf_scenario.risk_tier_rate("utility", 0.05) == pytest.approx(0.090)
+    assert dcf_scenario.risk_tier_rate("core", 0.05) == pytest.approx(0.100)
+    assert dcf_scenario.risk_tier_rate("volatile", 0.05) == pytest.approx(0.110)
 
 
 def test_cli_decoupled_buy_zone_and_sensitivity():
     out = out_of(SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008", "--certainty", "high")
-    # 下沿=min(悲观×0.85, 中性×0.65)=807；上沿=中性×(1−20%)=993
-    assert "[807, 993]" in out, out
-    assert "悲观无折价" in out and "1,096" in out, out
-    # r ±1pp 矩阵：9%/10%/11% 三行均出现
+    # R2+R3: core 默认 r=8.5%（rf=2%）；certainty=high 20%/30%；下沿=min(悲观×0.85, 中性×0.70)=1,113；上沿=中性×0.80=1,272
+    assert "[1,113, 1,272]" in out, out
+    assert "悲观无折价" in out and "1,399" in out, out
+    # r ±1pp 矩阵：7.5%/8.5%/9.5% 三行均出现
     assert "r ±1pp" in out or "r±1pp" in out
-    for row in ("9.0%", "10.0%", "11.0%"):
+    for row in ("7.5%", "8.5%", "9.5%"):
         assert row in out, out
 
 
 def test_cli_risk_tier_automatic_and_override():
     base = out_of(SCRIPTS / "dcf_scenario.py", "820", "--risk-tier", "utility")
-    assert "8.5%" in base, base
+    assert "7.5%" in base, base
     core = out_of(SCRIPTS / "dcf_scenario.py", "820", "--risk-tier", "core")
-    assert "10.0%" in core, core
+    assert "8.5%" in core, core
     vol = out_of(SCRIPTS / "dcf_scenario.py", "820", "--risk-tier", "volatile")
-    assert "11.5%" in vol, vol
+    assert "10.5%" in vol, vol
     override = out_of(SCRIPTS / "dcf_scenario.py", "820", "--risk-tier", "volatile", "--r", "0.08")
     assert "8.0%" in override, override
 
 
 def test_cli_g3_normal_caps_band():
     out = out_of(SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008", "--certainty", "high",
-                 "--g3", "900")
-    assert "[807, 900]" in out, out
+                 "--g3", "1200")
+    assert "[1,113, 1,200]" in out, out
     assert "谁低以谁为准" in out, out
 
 
 def test_cli_g3_blindspot_only_mentions_base():
     out = out_of(SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008", "--certainty", "high",
                  "--g3", "990", "--g3-blindspot")
-    assert "[807, 993]" in out, out          # 区间维持 DCF，不被 G3 压低
+    assert "[1,113, 1,272]" in out, out          # 区间维持 DCF，不被 G3 压低
     assert "G3 极端防守底座" in out and "轻资产提价盲区" in out, out
 
 
@@ -203,9 +204,9 @@ def test_cli_price_payout_irr_and_dual_sell_lines():
                  "--price", "1392", "--payout", "0.75", "--g3", "990", "--g3-blindspot")
     m = re.search(r"3 年中性预期 IRR[^+\-\d]*([+-]?\d+\.\d)%", out)
     assert m, out
-    assert 8.0 <= float(m.group(1)) <= 9.5, out
+    assert 16.5 <= float(m.group(1)) <= 17.5, out
     assert "换仓警示线" in out and "临界股价" in out, out
-    assert "极端泡沫硬卖线" in out and "2,411" in out, out
+    assert "极端泡沫硬卖线" in out and "3,088" in out, out
     assert "距现价" in out, out
 
 
@@ -220,7 +221,7 @@ def test_cli_markdown_block():
 def test_cli_bundle_fills_shares_and_price():
     """--bundle：未显式传 --shares / --price 时从包里取（12.5 亿股、close 28.16），不让模型手抄。"""
     out = out_of(SCRIPTS / "dcf_scenario.py", "82", "--bundle", SAMPLE_BUNDLE, "--certainty", "high", "--payout", "0.5")
-    assert "[81, 99]" in out, out                      # 中性每股 124：上沿 99，下沿 min(93, 81)
+    assert "[111, 127]" in out, out                     # R3 r=8.5% 中性每股 159：上沿 127，下沿 min(119, 111)
     assert "现价 28 元" in out and "3 年中性预期 IRR" in out, out
 
 
@@ -935,4 +936,163 @@ def test_dcf_scenario_usd_currency_labels_and_decimal_g2(tmp_path):
     assert "永续 g=2.5%" in txt
     assert "亿 USD" in txt and "USD" in txt
     assert "亿元" not in txt and " 元" not in txt
+
+
+def test_dcf_scenario_r1_excess_net_cash_addback_and_interest_dedup():
+    """R1 超额净现金独立加回：利息去重、保守 85% 折、负值不扣、向后兼容及 CLI 留痕。"""
+    base = 456.87
+    shares = 53.3231
+    price = 111.49
+    rf = 0.0183
+    g1s = [0.041, 0.071, 0.101]
+    g2 = 0.03
+    r = 0.10
+    years = 5
+    payout = 119.65 / base
+    excess_gross = 1228.66
+
+    adj = dcf_scenario.compute_excess_net_cash_adjustment(excess_gross, rf=rf, base=base)
+    exp_yield = min(max(rf * 0.80, 0.01), 0.045)
+    exp_int = excess_gross * exp_yield * 0.75
+    exp_op_base = max(base * 0.50, base - exp_int)
+    exp_conserv = excess_gross * 0.85
+
+    assert adj["excess_gross"] == pytest.approx(excess_gross, abs=1e-4)
+    assert adj["excess_conserv"] == pytest.approx(exp_conserv, abs=1e-4)
+    assert adj["cash_yield_pretax"] == pytest.approx(exp_yield, abs=1e-6)
+    assert adj["interest_deduction"] == pytest.approx(exp_int, abs=1e-4)
+    assert adj["op_base"] == pytest.approx(exp_op_base, abs=1e-4)
+
+    res_nc = dcf_scenario.analyze(
+        base=base, g1s=g1s, g2=g2, r=r, years=years, shares=shares,
+        deep=0.35, std=0.30, price=price, payout=payout, rf=rf,
+        ps_unit="USD", excess_net_cash=excess_gross,
+    )
+    exp_vals = [dcf_scenario.dcf(exp_op_base, g, g2, r, years) + exp_conserv for g in g1s]
+    for got, exp in zip(res_nc["vals"], exp_vals):
+        assert got == pytest.approx(exp, abs=1e-4)
+    assert res_nc["per"][1] == pytest.approx(exp_vals[1] / shares, abs=1e-4)
+    assert res_nc["zone"]["hi"] == pytest.approx(exp_vals[1] * 0.70 / shares, abs=1e-4)
+    assert res_nc["zone"]["lo"] == pytest.approx(min(exp_vals[0] * 0.85, exp_vals[1] * 0.65) / shares, abs=1e-4)
+
+    exp_v3 = dcf_scenario.dcf(exp_op_base * (1 + g1s[1]) ** 3, g1s[1], g2, r, years) + exp_conserv
+    exp_div3 = sum(exp_op_base * (1 + g1s[1]) ** t * payout for t in (1, 2, 3))
+    exp_bubble = min(exp_v3 * 1.5, exp_op_base * 50.0 + exp_conserv) / shares
+    assert res_nc["irr"]["v3"] == pytest.approx(exp_v3, abs=1e-4)
+    assert res_nc["irr"]["div3"] == pytest.approx(exp_div3, abs=1e-4)
+    assert res_nc["irr"]["bubble"] == pytest.approx(exp_bubble, abs=1e-4)
+    assert res_nc["net_cash"]["excess_ps"] == pytest.approx(exp_conserv / shares, abs=1e-4)
+
+    for (rr, row) in res_nc["sens"]:
+        exp_row = [(dcf_scenario.dcf(exp_op_base, g, g2, rr, years) + exp_conserv) / shares for g in g1s]
+        for got_x, exp_x in zip(row, exp_row):
+            assert got_x == pytest.approx(exp_x, abs=1e-4)
+
+    # 负值或 0 不扣、与默认完全一致
+    res_zero = dcf_scenario.analyze(
+        base=base, g1s=g1s, g2=g2, r=r, years=years, shares=shares,
+        deep=0.35, std=0.30, price=price, payout=payout, rf=rf, ps_unit="USD",
+    )
+    res_neg = dcf_scenario.analyze(
+        base=base, g1s=g1s, g2=g2, r=r, years=years, shares=shares,
+        deep=0.35, std=0.30, price=price, payout=payout, rf=rf, ps_unit="USD",
+        excess_net_cash=-100.0,
+    )
+    assert res_neg["vals"] == res_zero["vals"]
+    assert res_neg["zone"] == res_zero["zone"]
+    assert res_neg["irr"] == res_zero["irr"]
+
+    # CLI 文本与 Markdown 均含净现金独立加回与利息去重留痕
+    txt_out = out_of(
+        SCRIPTS / "dcf_scenario.py", str(base), "--shares", str(shares),
+        "--g1", "0.041,0.071,0.101", "--g2", "0.03", "--rf", str(rf),
+        "--price", str(price), "--payout", f"{payout:.4f}",
+        "--currency", "USD", "--excess-net-cash", str(excess_gross),
+    )
+    assert "超额净现金独立加回" in txt_out
+    assert "利息去重" in txt_out
+    assert "1,044" in txt_out or "1044" in txt_out
+
+    md_out = out_of(
+        SCRIPTS / "dcf_scenario.py", str(base), "--shares", str(shares),
+        "--g1", "0.041,0.071,0.101", "--g2", "0.03", "--rf", str(rf),
+        "--price", str(price), "--payout", f"{payout:.4f}",
+        "--currency", "USD", "--excess-net-cash", str(excess_gross), "--markdown",
+    )
+    assert "超额净现金独立加回" in md_out
+    assert "利息去重" in md_out
+
+
+def test_dcf_scenario_r2_two_tier_certainty_discounts():
+    """R2 双档买入线与 certainty 联动：high=20%/30%、normal=30%/35%，显式 --deep-discount 优先。"""
+    assert dcf_scenario.DEEP_DISCOUNT == {"high": 0.30, "normal": 0.35}
+    out_high = out_of(SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008", "--certainty", "high")
+    assert "[1,113, 1,272]" in out_high
+    assert "合理建仓线" in out_high and "重仓击球线" in out_high
+
+    out_override = out_of(
+        SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008",
+        "--certainty", "high", "--deep-discount", "0.35",
+    )
+    assert "[1,033, 1,272]" in out_override
+
+    out_norm = out_of(SCRIPTS / "dcf_scenario.py", "820", "--shares", "12.5008", "--certainty", "normal")
+    assert "[1,033, 1,113]" in out_norm
+
+    res = dcf_scenario.analyze(
+        base=820.0, g1s=[0.06, 0.09, 0.12], g2=0.03, r=0.10, years=5,
+        shares=12.5008, deep=0.30, std=0.20,
+    )
+    assert res["zone"]["starter_buy_line"] == res["zone"]["hi"]
+    assert res["zone"]["heavy_buy_line"] == res["zone"]["lo"]
+
+
+def test_dcf_scenario_r4_sell_line_total_payout_and_hold_floor():
+    """R4 卖出换仓线：总股东回报率口径 + 持有保护下限（high=1.35x / normal=1.25x 中性）。"""
+    assert dcf_scenario.SELL_FLOOR_MULT == {"high": 1.35, "normal": 1.25}
+
+    base_kw = dict(
+        base=30.0, g1s=[0.02, 0.04, 0.07], g2=0.03, r=0.095,
+        years=5, shares=10.0, deep=0.35, std=0.30, rf=0.045, payout=0.0,
+    )
+    probe = dcf_scenario.analyze(**base_kw, price=50.0, certainty="normal")
+    neutral_ps = probe["per"][1]
+
+    res_norm = dcf_scenario.analyze(**base_kw, price=neutral_ps * 1.10, certainty="normal")
+    assert res_norm["irr"]["raw_critical"] < neutral_ps
+    assert res_norm["irr"]["critical"] == pytest.approx(neutral_ps * 1.25, abs=1e-4)
+    assert res_norm["irr"]["sell_line"] == pytest.approx(
+        min(res_norm["irr"]["critical"], res_norm["irr"]["bubble"]), abs=1e-4
+    )
+    assert res_norm["irr"]["triggered"] is False
+
+    res_norm_hit = dcf_scenario.analyze(**base_kw, price=neutral_ps * 1.30, certainty="normal")
+    assert res_norm_hit["irr"]["triggered"] is True
+
+    res_high = dcf_scenario.analyze(**base_kw, price=neutral_ps * 1.10, certainty="high")
+    assert res_high["irr"]["critical"] == pytest.approx(neutral_ps * 1.35, abs=1e-4)
+    assert res_high["irr"]["triggered"] is False
+
+    res_disabled = dcf_scenario.analyze(
+        **base_kw, price=neutral_ps * 1.10, certainty="normal", sell_floor_mult=0.0
+    )
+    assert res_disabled["irr"]["critical"] == pytest.approx(
+        res_disabled["irr"]["raw_critical"], abs=1e-6
+    )
+
+    px_str = f"{neutral_ps * 1.10:.2f}"
+    for extra in ((), ("--markdown",)):
+        out = out_of(
+            SCRIPTS / "dcf_scenario.py", "30",
+            "--shares", "10", "--g1", "0.02,0.04,0.07", "--g2", "0.03",
+            "--r", "0.095", "--rf", "0.045", "--payout", "0.0",
+            "--price", px_str, "--certainty", "high", *extra,
+        )
+        assert "总股东回报率" in out, out
+        assert "持有保护下限" in out, out
+        assert "未触发" in out, out
+        assert "已触发" not in out, out
+
+
+
 

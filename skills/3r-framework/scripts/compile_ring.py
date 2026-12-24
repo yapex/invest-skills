@@ -486,13 +486,21 @@ def _build_brief_3r(
         "g2": 0.03,
         "risk_tier": "core",
         "rf": 0.02,
-        "certainty": "normal",
+        "certainty": "auto",
+        "excess_net_cash": 0,
         "payout": summary.get("default_payout"),
     }
     if ccy != qccy:
         val_tpl["fx"] = summary.get("fx_rate")
     val_tpl["base_reason"] = "填正常化扣非/Non-IFRS/自由现金流基数与依据"
     val_tpl_json = json.dumps(val_tpl, ensure_ascii=False)
+
+    nc_hint = summary.get("bundle_excess_net_cash_hint_yi")
+    nc_hint_line = (
+        f"  - 数据包保守参考下界（未含长期有价证券等附注）：约 `{nc_hint}` {amt_u}；请回最新 L1 资产负债表核实广义现金后再填。"
+        if isinstance(nc_hint, (int, float))
+        else "  - 请回最新 L1 资产负债表核实货币资金、短期及长期有价证券与总有息负债后填列。"
+    )
 
     lines.extend([
         "",
@@ -501,6 +509,13 @@ def _build_brief_3r(
         "  1. **增速与量双重换挡**：近 3 年营收增速连续下行且最新完整财年物理出货量/核心量指标停滞或转负；",
         "  2. **外生准入/供应链硬约束**：核心市场遭遇实体清单、贸易管制或监管准入限制，且伴随存货明显高于历史常态（周转率显著下滑）；",
         "  3. **下游付费与营运资本背离**：强依赖政府或大 B 端财政预算、应收占营收高企或上下游净资金占用扩大，且毛销差较历史峰值回落 ≥ 4pp。",
+        "",
+        "## Right Price 估值参数填报指引（R1/R2/R3/R4 生产规范）",
+        "- **R1 超额净现金（`excess_net_cash`）**：单位同 `owner_earnings_base`（`亿` 报表币种）；务必核对最新 L1 资产负债表，按 `max(0, 广义现金(含短期投资+非流动可售金融资产/有价证券，防重加) − 总有息负债 − max(2%×营收, max(0, (流动负债−短借)−(流动资产−流动口径广义现金))))` 填入**税前**超额净现金（净负债填 `0`），水合器将自动做利息去重与 85% 保守折算。",
+        nc_hint_line,
+        "- **R2 双档买入线（`certainty`）**：保持 `\"auto\"`（定级「优秀」自动用 20%/30% 折扣，「合格」用 30%/35%），自动产出「合理建仓线（底仓）」与「重仓击球区（加仓）」。",
+        "- **R3 利率锚定折现率（`rf`）**：填入 `as_of` 当期 10 年期国债收益率小数（如 `0.0183`），`core` 档自动按 `max(rf + 5.0pp, 8.5%)` 计算（`utility` `4.0pp/7.5%`，`volatile` `6.0pp/10.5%`）。",
+        "- **R4 卖出换仓线（`payout`）**：填近 3 年总股东回报率（现金分红 + 股票回购 ÷ 归母净利，上限 `0.95`；模板已自动预填）；水合器按定级自动叠加持有保护下限（优秀 `1.35×` 中性 / 合格 `1.25×` 中性），消除卖出线低于中性值倒挂。",
         "",
         "## 输出格式模板（严格保留 `<!-- BLOCK: ... -->` 标签）",
         "```markdown",
@@ -594,6 +609,30 @@ def _build_brief_3r(
     return "\n".join(lines) + "\n"
 
 
+def _estimate_bundle_excess_net_cash_hint(bundle: dict[str, Any]) -> Optional[float]:
+    """Conservative lower-bound excess net cash hint (亿 report currency) from bundle.json fields only."""
+    _, cash = _common.latest(bundle, "cash_and_equivalents")
+    if not isinstance(cash, (int, float)):
+        return None
+    _, ib_debt = _common.latest(bundle, "interest_bearing_debt")
+    _, st_debt = _common.latest(bundle, "short_term_debt")
+    _, lt_debt = _common.latest(bundle, "long_term_debt")
+    if isinstance(ib_debt, (int, float)):
+        total_debt = float(ib_debt)
+    else:
+        total_debt = float(st_debt or 0.0) + float(lt_debt or 0.0)
+    _, ca = _common.latest(bundle, "current_assets")
+    _, cl = _common.latest(bundle, "current_liabilities")
+    _, rev = _common.latest(bundle, "operating_revenue")
+    if not isinstance(rev, (int, float)):
+        _, rev = _common.latest(bundle, "total_revenue")
+    non_debt_cl = max(0.0, float(cl or 0.0) - float(st_debt or 0.0))
+    non_cash_ca = max(0.0, float(ca or 0.0) - float(cash))
+    op_buf = max(0.02 * max(float(rev or 0.0), 0.0), max(0.0, non_debt_cl - non_cash_ca))
+    excess = max(0.0, float(cash) - total_debt - op_buf)
+    return round(excess / _common.YI, 2)
+
+
 def compile_ring(
     *,
     bundle_path: Path,
@@ -655,6 +694,7 @@ def compile_ring(
         "ttm_parent_np_yi": ttm_np_yi,
         "suggested_owner_earnings_base": suggested_base,
         "default_payout": default_payout,
+        "bundle_excess_net_cash_hint_yi": _estimate_bundle_excess_net_cash_hint(bundle),
         "latest_close": round(float(latest_close), 4) if isinstance(latest_close, (int, float)) else None,
         "shares_yi": shares_yi,
         "pricing_power_summary": {k: v for k, v in pp_res.items() if k != "rows"},

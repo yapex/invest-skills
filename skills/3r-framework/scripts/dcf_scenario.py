@@ -4,7 +4,7 @@
 用法（路径相对本 skill 目录）:
     python3 scripts/dcf_scenario.py <股东盈余基数:亿元> \
         [--bundle bundle.json] [--shares 亿股] [--mv-base YYYY:亿] [--g1 0.06,0.09,0.12] [--g2 0.03] \
-        [--risk-tier utility|core|volatile] [--rf 0.02] [--r 0.10] [--years 5] \
+        [--risk-tier utility|core|volatile] [--rf 0.02] [--r 0.085] [--years 5] \
         [--certainty high|normal] [--deep-discount 0.35] [--std-discount 0.30] \
         [--g3 每股值 [--g3-blindspot]] [--price 现价] [--payout 分红率] [--markdown]
 
@@ -36,14 +36,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import YI, latest, latest_close, load_bundle, quote_currency  # noqa: E402
 
 
-# 三档保守折现率：max(rf + 风险溢价, 下限)。锚定十年期国债收益率（CN10Y / US10Y）。
+# 三档利率锚定折现率（R3）：max(rf + 风险溢价, 下限)。锚定十年期国债收益率（CN10Y / US10Y）。
 TIER_PREMIUM = {
-    "utility": (0.050, 0.085),   # 水电/电力/水务/燃气/收费公路等管制定价
-    "core":    (0.055, 0.100),   # 护城河稳定的常规标的（默认）
-    "volatile": (0.065, 0.115),  # 周期/高波动成长
+    "utility":  (0.040, 0.075),   # 水电/电力/水务/燃气/收费公路等管制定价
+    "core":     (0.050, 0.085),   # 护城河稳定的常规标的（默认）
+    "volatile": (0.060, 0.105),   # 周期/高波动成长
 }
 
 STD_DISCOUNT = {"high": 0.20, "normal": 0.30}
+DEEP_DISCOUNT = {"high": 0.30, "normal": 0.35}
+SELL_FLOOR_MULT = {"high": 1.35, "normal": 1.25}
+DEFAULT_CASH_HAIRCUT = 0.85
+DEFAULT_CASH_TAX_RATE = 0.25
+
+
+def compute_excess_net_cash_adjustment(
+    excess_net_cash: float,
+    rf: float = 0.02,
+    *,
+    base: float,
+    haircut: float = DEFAULT_CASH_HAIRCUT,
+    tax_rate: float = DEFAULT_CASH_TAX_RATE,
+) -> dict[str, float]:
+    """R1: 保守税后超额净现金加回与经营基数利息去重（负值或 0 不扣，返回原基数）。"""
+    excess_gross = max(0.0, float(excess_net_cash or 0.0))
+    if excess_gross <= 0.0:
+        return {
+            "excess_gross": 0.0,
+            "excess_conserv": 0.0,
+            "haircut": float(haircut),
+            "cash_yield_pretax": 0.0,
+            "interest_deduction": 0.0,
+            "op_base": float(base),
+        }
+    excess_conserv = excess_gross * float(haircut)
+    cash_yield_pretax = min(max(float(rf) * 0.80, 0.01), 0.045)
+    interest_deduction = excess_gross * cash_yield_pretax * (1.0 - float(tax_rate))
+    op_base = max(float(base) * 0.50, float(base) - interest_deduction) if base > 0 else float(base)
+    return {
+        "excess_gross": excess_gross,
+        "excess_conserv": excess_conserv,
+        "haircut": float(haircut),
+        "cash_yield_pretax": cash_yield_pretax,
+        "interest_deduction": interest_deduction,
+        "op_base": op_base,
+    }
 
 
 def _fmt_pct(v):
@@ -89,20 +126,35 @@ def _zone(vals, shares, deep, std):
 
 
 def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False,
-            price=None, payout=0.0, rf=0.02, ps_unit="元"):
+            price=None, payout=0.0, rf=0.02, ps_unit="元",
+            excess_net_cash=0.0, cash_haircut=DEFAULT_CASH_HAIRCUT,
+            certainty="normal", sell_floor_mult=None):
     """纯计算：返回渲染所需全部数值（不打印）。"""
-    vals = [dcf(base, g, g2, r, years) for g in g1s]
+    nc = compute_excess_net_cash_adjustment(
+        excess_net_cash, rf=rf, base=base, haircut=cash_haircut
+    )
+    op_base = nc["op_base"]
+    excess_conserv = nc["excess_conserv"]
+
+    vals = [dcf(op_base, g, g2, r, years) + excess_conserv for g in g1s]
     per = [v / shares for v in vals] if shares else None
 
-    res = {"vals": vals, "per": per, "zone": None, "g3_note": None,
-           "sens": [], "irr": None}
+    res = {
+        "vals": vals,
+        "per": per,
+        "zone": None,
+        "g3_note": None,
+        "sens": [],
+        "irr": None,
+        "net_cash": {**nc, "excess_ps": (excess_conserv / shares if shares else None)},
+    }
 
     # r ±1pp 敏感性（仅展示满足 r + dr > g2 的合法档位）
     for dr in (-0.01, 0.0, 0.01):
         rr = r + dr
         if rr <= g2:
             continue
-        rv = [dcf(base, g, g2, rr, years) for g in g1s]
+        rv = [dcf(op_base, g, g2, rr, years) + excess_conserv for g in g1s]
         res["sens"].append((rr, [v / shares for v in rv] if shares else rv))
 
     if not shares:
@@ -128,24 +180,45 @@ def analyze(base, g1s, g2, r, years, shares, deep, std, g3=None, blindspot=False
         else:
             g3_note = (f"G3 主档每股 {g3:,.0f} ≥ 中性每股 {neutral_ps:,.0f} → "
                        f"谁低以谁为准：DCF 更保守，维持 DCF 区间")
-    res.update(zone={"lo": lo, "hi": hi, "lo_pess": lo_pess, "lo_neutral": lo_neutral},
-               g3_note=g3_note)
+    res.update(
+        zone={
+            "lo": lo,
+            "hi": hi,
+            "lo_pess": lo_pess,
+            "lo_neutral": lo_neutral,
+            "heavy_buy_line": lo,
+            "starter_buy_line": hi,
+        },
+        g3_note=g3_note,
+    )
 
-    # 3 年中性预期 IRR + 双轨卖点
+    # 3 年中性预期 IRR + 双轨卖点（R4：总股东回报 + 持有保护下限防倒挂）
     if price is not None:
         g1_mid = g1s[1]
-        v3 = dcf(base * (1 + g1_mid) ** 3, g1_mid, g2, r, years)
-        div3 = sum(base * (1 + g1_mid) ** t * payout for t in (1, 2, 3))
+        v3 = dcf(op_base * (1 + g1_mid) ** 3, g1_mid, g2, r, years) + excess_conserv
+        div3 = sum(op_base * (1 + g1_mid) ** t * payout for t in (1, 2, 3))
         invested = price * shares
         if invested > 0 and (v3 + div3) > 0:
             irr = ((v3 + div3) / invested) ** (1 / 3) - 1
             threshold = max(rf + 0.02, 0.04)
-            critical = (v3 + div3) / ((1 + threshold) ** 3 * shares)
-            bubble = min(v3 * 1.5, base * 50) / shares
-            res["irr"] = {"irr": irr, "v3": v3, "div3": div3, "price": price,
-                          "payout": payout, "threshold": threshold,
-                          "critical": critical, "bubble": bubble,
-                          "dist": (bubble - price) / price}
+            raw_critical = (v3 + div3) / ((1 + threshold) ** 3 * shares)
+            floor_mult = (
+                float(sell_floor_mult)
+                if sell_floor_mult is not None
+                else SELL_FLOOR_MULT.get(certainty, SELL_FLOOR_MULT["normal"])
+            )
+            floor_price = neutral_ps * floor_mult if floor_mult > 0 else 0.0
+            critical = max(raw_critical, floor_price)
+            bubble = min(v3 * 1.5, op_base * 50 + excess_conserv) / shares
+            triggered = (price >= critical) if floor_mult > 0 else (irr < threshold)
+            res["irr"] = {
+                "irr": irr, "v3": v3, "div3": div3, "price": price,
+                "payout": payout, "threshold": threshold,
+                "raw_critical": raw_critical, "floor_mult": floor_mult,
+                "floor_price": floor_price, "critical": critical,
+                "bubble": bubble, "sell_line": min(critical, bubble),
+                "triggered": triggered, "dist": (bubble - price) / price,
+            }
     return res
 
 
@@ -155,6 +228,12 @@ def _render_text(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
     mode = (f"{a.risk_tier} 档，rf={a.rf:.1%}" if a.r is None else "显式 --r 覆盖档位")
     print(f"基数={base:.0f}{amt_unit} · 显性 {a.years}年 g1={'/'.join(_fmt_pct(g) for g in g1s)} · "
           f"永续 g={_fmt_pct(g2)} · r={r:.1%}（{mode}；折现因子 (1+r)^t）")
+    nc = res.get("net_cash") or {}
+    if nc.get("excess_gross", 0.0) > 0:
+        ps_txt = f"（每股 {nc['excess_ps']:,.2f} {ps_unit}）" if nc.get("excess_ps") is not None else ""
+        print(f"  [R1] 超额净现金独立加回：税前 {nc['excess_gross']:,.2f}{amt_unit} × {_fmt_pct(nc['haircut'])} = "
+              f"{nc['excess_conserv']:,.2f}{amt_unit}{ps_txt}；"
+              f"利息去重扣减 {nc['interest_deduction']:,.2f}{amt_unit} → 经营基数 {nc['op_base']:,.2f}{amt_unit}")
     for name, g, v, ps in zip(["悲观", "中性", "乐观"], g1s, res["vals"],
                               per or [None] * 3):
         suffix = f" | 每股 {ps:,.0f}{ps_unit}" if shares else ""
@@ -174,9 +253,9 @@ def _render_text(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
         return
 
     z = res["zone"]
-    print(f"\n锚点派买入区间（解耦公式）: [{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}")
-    print(f"  上沿 = 中性每股 {res['per'][1]:,.0f} × (1 − 标准折扣 {_fmt_pct(std)}) = {z['hi']:,.0f}")
-    print(f"  下沿 = min(悲观每股 {res['per'][0]:,.0f} × 0.85, "
+    print(f"\n锚点派买入区间（双档）: [{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}")
+    print(f"  ① 合理建仓线（底仓上沿）= 中性每股 {res['per'][1]:,.0f} × (1 − 标准折扣 {_fmt_pct(std)}) = {z['hi']:,.0f}")
+    print(f"  ② 重仓击球线（加仓下沿）= min(悲观每股 {res['per'][0]:,.0f} × 0.85, "
           f"中性每股 {res['per'][1]:,.0f} × (1 − 深折扣 {_fmt_pct(deep)})) = "
           f"min({z['lo_pess']:,.0f}, {z['lo_neutral']:,.0f}) = {z['lo']:,.0f}")
     print(f"悲观无折价（失败定价线）= {res['per'][0]:,.0f} {ps_unit}")
@@ -187,14 +266,19 @@ def _render_text(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
     if res["irr"]:
         x = res["irr"]
         print(f"\n3 年中性预期 IRR = {x['irr']:+.1%}（现价 {x['price']:,.0f} {ps_unit}，"
-              f"分红率 {_fmt_pct(x['payout'])}）")
+              f"总股东回报率（分红+回购） {_fmt_pct(x['payout'])}）")
         print(f"  第 3 年末中性内在价值 V3 = {x['v3']:,.0f}{amt_unit}"
-              f"（每股 {x['v3'] / shares:,.0f} {ps_unit}）· 3 年累计分红 = {x['div3']:,.0f}{amt_unit}")
+              f"（每股 {x['v3'] / shares:,.0f} {ps_unit}）· 3 年累计股东回报 = {x['div3']:,.0f}{amt_unit}")
         print("卖出第三线（双轨）：")
-        hit = "⚠️ 已触发，建议换仓" if x["irr"] < x["threshold"] else "未触发"
+        hit = "⚠️ 已触发，建议换仓" if x.get("triggered", x["irr"] < x["threshold"]) else "未触发"
+        floor_note = (
+            f"（持有保护下限 {x['floor_mult']:.2f}×中性生效，原 IRR 线 {x['raw_critical']:,.0f} {ps_unit}）"
+            if x.get("floor_mult", 0) > 0 and x["critical"] > x["raw_critical"] + 1e-6
+            else ""
+        )
         print(f"  ① 换仓警示线（IRR 线）: 阈值 {x['threshold']:.1%}｜"
               f"当前 IRR {x['irr']:.1%} vs 阈值 {hit}｜"
-              f"IRR={x['threshold']:.1%} 对应临界股价 {x['critical']:,.0f} {ps_unit}")
+              f"换仓临界股价 {x['critical']:,.0f} {ps_unit}{floor_note}")
         print(f"  ② 极端泡沫硬卖线（唐朝口径）: min(V3×150%, 基数×50) = "
               f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.1%}）")
 
@@ -213,6 +297,12 @@ def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
     print(f"**参数**：基数 {base:,.0f} {amt_unit} · 显性 {a.years} 年 g₁ = "
           f"{' / '.join(_fmt_pct(g) for g in g1s)} · 永续 {_fmt_pct(g2)} · "
           f"r {r:.2%}（{mode}）\n")
+    nc = res.get("net_cash") or {}
+    if nc.get("excess_gross", 0.0) > 0:
+        ps_txt = f"（每股 {nc['excess_ps']:,.2f} {ps_unit}）" if nc.get("excess_ps") is not None else ""
+        print(f"> **超额净现金独立加回（R1）**：税前 {nc['excess_gross']:,.2f} {amt_unit} × {_fmt_pct(nc['haircut'])} = "
+              f"{nc['excess_conserv']:,.2f} {amt_unit}{ps_txt}；"
+              f"利息去重扣减 {nc['interest_deduction']:,.2f} {amt_unit} → 经营基数 {nc['op_base']:,.2f} {amt_unit}。\n")
     head = f"| 情景 | 内在价值（{amt_col_unit}） | 每股（{ps_unit}） |" if shares else f"| 情景 | 内在价值（{amt_col_unit}） |"
     sep = "|---|---:|---:|" if shares else "|---|---:|"
     print(head)
@@ -231,19 +321,25 @@ def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
         print("\n> 未传 `--shares`，跳过每股区间与 IRR/卖点。")
         return
     z = res["zone"]
-    print(f"\n**买入区间**：[{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}  ")
-    print(f"上沿 = 中性 × (1 − {_fmt_pct(std)})；下沿 = min(悲观 × 0.85, 中性 × "
-          f"(1 − 深折扣 {_fmt_pct(deep)}))；悲观无折价（失败定价线）= {res['per'][0]:,.0f} {ps_unit}。")
+    print(f"\n**买入区间（双档）**：[{z['lo']:,.0f}, {z['hi']:,.0f}] {ps_unit}  ")
+    print(f"① 合理建仓线（底仓上沿）= 中性 × (1 − {_fmt_pct(std)}) = {z['hi']:,.0f} {ps_unit}；"
+          f"② 重仓击球线（加仓下沿）= min(悲观 × 0.85, 中性 × (1 − 深折扣 {_fmt_pct(deep)})) = {z['lo']:,.0f} {ps_unit}；"
+          f"悲观无折价（失败定价线）= {res['per'][0]:,.0f} {ps_unit}。")
     if res["g3_note"]:
         print(f"\n**G3 裁决**：{res['g3_note']}。")
     if res["irr"]:
         x = res["irr"]
         print(f"\n**3 年中性预期 IRR** = {x['irr']:+.2%}（现价 {x['price']:,.0f} {ps_unit}，"
-              f"分红率 {_fmt_pct(x['payout'])}；V3 = {x['v3']:,.0f} {amt_unit}，3 年累计分红 = {x['div3']:,.0f} {amt_unit}）。")
-        hit = "⚠️ 已触发" if x["irr"] < x["threshold"] else "未触发"
+              f"总股东回报率（分红+回购） {_fmt_pct(x['payout'])}；V3 = {x['v3']:,.0f} {amt_unit}，3 年累计股东回报 = {x['div3']:,.0f} {amt_unit}）。")
+        hit = "⚠️ 已触发" if x.get("triggered", x["irr"] < x["threshold"]) else "未触发"
+        floor_note = (
+            f"（持有保护下限 {x['floor_mult']:.2f}×中性生效，原 IRR 线 {x['raw_critical']:,.0f} {ps_unit}）"
+            if x.get("floor_mult", 0) > 0 and x["critical"] > x["raw_critical"] + 1e-6
+            else ""
+        )
         print("\n**卖出第三线（双轨）**\n")
         print(f"- ① 换仓警示线（IRR 线）：阈值 {x['threshold']:.2%}，当前 {x['irr']:.2%}（{hit}）；"
-              f"临界股价 {x['critical']:,.0f} {ps_unit}。")
+              f"临界股价 {x['critical']:,.0f} {ps_unit}{floor_note}。")
         print(f"- ② 极端泡沫硬卖线（唐朝口径）：min(V3×150%, 基数×50) = "
               f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.2%}）。")
 
@@ -264,24 +360,31 @@ def main():
                     help="折现率（显式传入覆盖档位默认；不传按 --risk-tier 自动设定）")
     ap.add_argument("--years", type=int, default=5, help="显性期年数（默认 5）")
     ap.add_argument("--certainty", choices=list(STD_DISCOUNT), default="normal",
-                    help="确定性：high（双✅，标准折扣 20%%）/ normal（含⚠️，30%%）；显式 --std-discount 优先")
-    ap.add_argument("--deep-discount", dest="deep_discount", type=float, default=0.35,
-                    help="深折扣（下沿候选，默认 35%%）")
+                    help="确定性：high（优秀，双档折扣 20%%/30%%）/ normal（合格，30%%/35%%）；显式折扣参数优先")
+    ap.add_argument("--deep-discount", dest="deep_discount", type=float, default=None,
+                    help="深折扣（重仓击球线）；不传按 --certainty 取 30%%/35%%")
     ap.add_argument("--std-discount", dest="std_discount", type=float, default=None,
-                    help="标准折扣（上沿）；不传按 --certainty 取 20%%/30%%")
+                    help="标准折扣（合理建仓线）；不传按 --certainty 取 20%%/30%%")
     ap.add_argument("--g3", type=float, default=None, help="G3 主档每股值（元），传入即做双跑裁决")
     ap.add_argument("--g3-blindspot", dest="g3_blindspot", action="store_true",
                     help="标记轻资产提价/缩表返还盲区：G3 明显偏低时只提示底座、不压 DCF 区间")
     ap.add_argument("--price", type=float, default=None, help="现价（元/股），传入才算 3 年 IRR 与卖点；不传取包内 close")
     ap.add_argument("--fx", type=float, default=None,
                     help="现价币种→基数币种汇率（如港股 HKD 现价转 CNY 基数传 0.917；同币种可省略）")
-    ap.add_argument("--payout", type=float, default=0.0, help="分红率（默认 0）")
+    ap.add_argument("--payout", type=float, default=0.0,
+                    help="总股东回报率（分红+回购 / 净利，上限 0.95，默认 0）")
+    ap.add_argument("--excess-net-cash", dest="excess_net_cash", type=float, default=0.0,
+                    help="持续经营税前超额净现金（同基数单位；>0 启用 R1 利息去重+保守加回，默认 0）")
+    ap.add_argument("--cash-haircut", dest="cash_haircut", type=float, default=DEFAULT_CASH_HAIRCUT,
+                    help="超额净现金税负/摩擦折扣系数（默认 0.85）")
     ap.add_argument("--currency", default=None, help="展示币种（CNY/USD/HKD；不传取包内 meta.currency，缺省 CNY）")
     ap.add_argument("--markdown", action="store_true", help="输出可粘贴进报告附录的 Markdown 块")
     a = ap.parse_args()
 
     if a.fx is not None and a.fx <= 0:
         ap.error(f"--fx 必须大于 0，收到 {a.fx}")
+    if not (0.0 < a.cash_haircut <= 1.0):
+        ap.error(f"--cash-haircut 必须在 (0, 1] 内，收到 {a.cash_haircut}")
 
     report_ccy = ""
     quote_ccy = ""
@@ -318,16 +421,18 @@ def main():
     if r <= a.g2:
         ap.error(f"折现率 r={r:.4f} 必须大于永续增长率 --g2={a.g2:.4f}（Gordon 终值要求 r > g2）")
     std = a.std_discount if a.std_discount is not None else STD_DISCOUNT[a.certainty]
+    deep = a.deep_discount if a.deep_discount is not None else DEEP_DISCOUNT[a.certainty]
     display_ccy = (a.currency or report_ccy or "").upper()
     _, _, ps_unit = _currency_labels(display_ccy)
 
-    res = analyze(a.base, g1s, a.g2, r, a.years, a.shares, a.deep_discount, std,
+    res = analyze(a.base, g1s, a.g2, r, a.years, a.shares, deep, std,
                   g3=a.g3, blindspot=a.g3_blindspot, price=a.price, payout=a.payout,
-                  rf=a.rf, ps_unit=ps_unit)
+                  rf=a.rf, ps_unit=ps_unit, excess_net_cash=a.excess_net_cash,
+                  cash_haircut=a.cash_haircut, certainty=a.certainty)
     if a.markdown:
-        _render_markdown(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res, ccy=display_ccy)
+        _render_markdown(a, a.base, g1s, a.g2, r, a.shares, deep, std, res, ccy=display_ccy)
     else:
-        _render_text(a, a.base, g1s, a.g2, r, a.shares, a.deep_discount, std, res, ccy=display_ccy)
+        _render_text(a, a.base, g1s, a.g2, r, a.shares, deep, std, res, ccy=display_ccy)
 
 
 if __name__ == "__main__":

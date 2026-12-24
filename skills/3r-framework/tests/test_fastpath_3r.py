@@ -1373,4 +1373,353 @@ def test_3r_b2_despair_test_in_skill_docs_and_compiled_brief(tmp_path: Path) -> 
     assert "受攻史与侵略者经济账" in brief
 
 
+def test_3r_hydrate_excess_net_cash_passthrough(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    for p in (str(dossier_core_dir), str(SCRIPTS_DIR)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import dcf_scenario
+    import dossier_core
+    import implied_growth_revalue as igr
+
+    out_dir = tmp_path / "compiled_nc"
+    precalc_dir = out_dir / "precalc"
+    precalc_dir.mkdir(parents=True)
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    summary = {
+        "ok": True,
+        "company": "示例富现金",
+        "code": "600001",
+        "market": "cn",
+        "currency": "CNY",
+        "quote_currency": "CNY",
+        "fx_rate": 1.0,
+        "amount_unit": "亿",
+        "period": "FY2026H1",
+        "as_of": "2026-12-13",
+        "years": [2025, 2024, 2023, 2022, 2021],
+        "ten_year_metrics": {
+            "2025": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 40.0, "gross_sell_spread_pct": 30.0, "roe_pct": 18.0, "ocf_to_np": 1.1},
+        },
+        "latest_fy": "2025",
+        "latest_fy_metrics": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 40.0},
+        "latest_close": 220.0,
+        "shares_yi": 1.0,
+    }
+    (precalc_dir / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    blocks = """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "富现金稳健。", "pricing_grade": "B 级（结构升级型）"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳定 | ✅ | 营业收入 100.00 亿元 | H1（2026–2027 年） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：主业持续服务高频客户（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级**。毛利率 40.0% 维持稳健（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流稳健，回报超 15%（✅）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置总账**：持续分红占自由现金流约 45%，股权激励（SBC）摊薄低于 2%（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**（中性 {{dcf.neutral_ps}}），隐含增速 **{{dcf.implied_g_10y}}**；红线/逻辑坏/高估 **{{dcf.sell_extreme}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 32% | FY2027 年报 | 触及红线卖出 |
+| H2 | 毛销差 | 连续 2 年跌破 25% | FY2027 年报 | 降级复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+"""
+    j0 = tmp_path / "j0.md"
+    j0.write_text(
+        '<!-- BLOCK: valuation_params -->\n```json\n{"owner_earnings_base": 20.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "rf": 0.02, "payout": 0.4}\n```\n' + blocks,
+        encoding="utf-8",
+    )
+    j1 = tmp_path / "j1.md"
+    j1.write_text(
+        '<!-- BLOCK: valuation_params -->\n```json\n{"owner_earnings_base": 20.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "rf": 0.02, "payout": 0.4, "excess_net_cash": 100.0}\n```\n' + blocks,
+        encoding="utf-8",
+    )
+    r0_path = tmp_path / "r0.md"
+    r1_path = tmp_path / "r1.md"
+    p0 = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j0), "--out", str(r0_path), "--run-lint", "--json"],
+        capture_output=True, text=True,
+    )
+    p1 = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j1), "--out", str(r1_path), "--run-lint", "--json"],
+        capture_output=True, text=True,
+    )
+    assert p0.returncode == 0, p0.stdout + p0.stderr
+    assert p1.returncode == 0, p1.stdout + p1.stderr
+    res0 = json.loads(p0.stdout)
+    res1 = json.loads(p1.stdout)
+    assert res1["ok"] is True
+
+    exp = dcf_scenario.analyze(
+        base=20.0, g1s=[0.05, 0.08, 0.11], g2=0.03, r=dcf_scenario.risk_tier_rate("core", 0.02),
+        years=5, shares=1.0, deep=0.35, std=0.30, price=220.0, payout=0.4, rf=0.02,
+        ps_unit="元", excess_net_cash=100.0,
+    )
+    assert res1["dcf"]["neutral_ps"] == f"{exp['per'][1]:.2f} 元"
+    assert res1["dcf"]["buy_zone"] == f"{exp['zone']['lo']:.2f}–{exp['zone']['hi']:.2f} 元"
+    assert exp["per"][1] > float(res0["dcf"]["neutral_ps"].split()[0])
+
+    exp_g = igr.g_two_stage(220.0 - exp["net_cash"]["excess_conserv"], exp["net_cash"]["op_base"], dcf_scenario.risk_tier_rate("core", 0.02), 0.03, 10)
+    assert res1["dcf"]["implied_g_10y"] == f"{exp_g:+.1%}"
+
+    md1 = r1_path.read_text(encoding="utf-8")
+    assert "--excess-net-cash 100.00" in md1
+    assert "超额净现金" in md1
+
+
+def test_3r_hydrate_r2_auto_certainty_and_two_tier_lines(tmp_path: Path) -> None:
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    for p in (str(dossier_core_dir), str(SCRIPTS_DIR)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import dcf_scenario
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_r2"
+    precalc_dir = out_dir / "precalc"
+    precalc_dir.mkdir(parents=True)
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    summary = {
+        "ok": True,
+        "company": "示例优秀",
+        "code": "600002",
+        "market": "cn",
+        "currency": "CNY",
+        "quote_currency": "CNY",
+        "fx_rate": 1.0,
+        "amount_unit": "亿",
+        "period": "FY2026H1",
+        "as_of": "2026-12-13",
+        "years": [2025, 2024, 2023, 2022, 2021],
+        "ten_year_metrics": {
+            "2025": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 45.0, "gross_sell_spread_pct": 35.0, "roe_pct": 22.0, "ocf_to_np": 1.1},
+        },
+        "latest_fy": "2025",
+        "latest_fy_metrics": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 45.0},
+        "latest_close": 220.0,
+        "shares_yi": 1.0,
+    }
+    (precalc_dir / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _mk_j(tier: str, certainty_field: str) -> str:
+        return f"""<!-- BLOCK: meta -->
+```json
+{{"tier_label": "{tier}", "headline": "高质量复利稳健。", "pricing_grade": "A 级（直接提价型）"}}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{{"owner_earnings_base": 20.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "rf": 0.02, "payout": 0.4{certainty_field}}}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳定 | ✅ | 营业收入 100.00 亿元 | H1（2026–2027 年） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：主业持续服务高频客户（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**A 级**。毛利率 45.0% 维持稳健（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流稳健，回报超 22%（✅）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置总账**：持续分红占自由现金流约 45%，股权激励（SBC）摊薄低于 2%（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{{{dcf.buy_zone}}}}**（中性 {{{{dcf.neutral_ps}}}}），隐含增速 **{{{{dcf.implied_g_10y}}}}**；红线/逻辑坏/高估 **{{{{dcf.sell_extreme}}}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 36% | FY2027 年报 | 触及红线卖出 |
+| H2 | 毛销差 | 连续 2 年跌破 28% | FY2027 年报 | 降级复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+"""
+
+    j_auto = tmp_path / "j_auto.md"
+    j_auto.write_text(_mk_j("优秀", ', "certainty": "auto"'), encoding="utf-8")
+    r_auto = tmp_path / "r_auto.md"
+    p_auto = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_auto), "--out", str(r_auto), "--run-lint", "--json"],
+        capture_output=True, text=True,
+    )
+    assert p_auto.returncode == 0, p_auto.stdout + p_auto.stderr
+    res_auto = json.loads(p_auto.stdout)
+    assert res_auto["ok"] is True
+
+    exp_high = dcf_scenario.analyze(
+        base=20.0, g1s=[0.05, 0.08, 0.11], g2=0.03, r=dcf_scenario.risk_tier_rate("core", 0.02),
+        years=5, shares=1.0, deep=0.30, std=0.20, price=220.0, payout=0.4, rf=0.02, ps_unit="元",
+    )
+    assert res_auto["dcf"]["starter_buy_line"] == f"{exp_high['zone']['hi']:.2f} 元"
+    assert res_auto["dcf"]["heavy_buy_line"] == f"{exp_high['zone']['lo']:.2f} 元"
+    assert res_auto["dcf"]["buy_zone"] == f"{exp_high['zone']['lo']:.2f}–{exp_high['zone']['hi']:.2f} 元"
+    md_auto = r_auto.read_text(encoding="utf-8")
+    assert "合理建仓线" in md_auto and "重仓击球区" in md_auto
+    assert "--certainty high" in md_auto
+
+    # Explicit certainty="normal" overrides tier_label="优秀"
+    j_norm = tmp_path / "j_norm.md"
+    j_norm.write_text(_mk_j("优秀", ', "certainty": "normal"'), encoding="utf-8")
+    r_norm = tmp_path / "r_norm.md"
+    p_norm = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(j_norm), "--out", str(r_norm), "--run-lint", "--json"],
+        capture_output=True, text=True,
+    )
+    assert p_norm.returncode == 0, p_norm.stdout + p_norm.stderr
+    res_norm = json.loads(p_norm.stdout)
+    exp_norm = dcf_scenario.analyze(
+        base=20.0, g1s=[0.05, 0.08, 0.11], g2=0.03, r=dcf_scenario.risk_tier_rate("core", 0.02),
+        years=5, shares=1.0, deep=0.35, std=0.30, price=220.0, payout=0.4, rf=0.02, ps_unit="元",
+    )
+    assert res_norm["dcf"]["starter_buy_line"] == f"{exp_norm['zone']['hi']:.2f} 元"
+    assert res_norm["dcf"]["heavy_buy_line"] == f"{exp_norm['zone']['lo']:.2f} 元"
+    assert "--certainty normal" in r_norm.read_text(encoding="utf-8")
+
+
+def test_3r_compile_brief_exposes_r1_r2_r3_guidance(tmp_path: Path) -> None:
+    import importlib.util
+
+    cr_spec = importlib.util.spec_from_file_location("test_3r_cr_r123", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": bundle["meta"]["company"], "code": bundle["meta"]["code"], "market": "cn", "currency": "CNY", "period": bundle["meta"]["data_through"]},
+        "issues": [],
+        "evidence_registry": [],
+    }
+    dpath = tmp_path / "d.json"
+    dpath.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=tmp_path / "compiled_r123", period=bundle["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert '"excess_net_cash": 0' in brief
+    assert '"certainty": "auto"' in brief
+    assert "Right Price 估值参数填报指引" in brief
+    assert "excess_net_cash" in brief
+    assert "10 年期国债收益率" in brief
+
+
+def test_3r_hydrate_r4_sell_floor_and_brief_guidance(tmp_path: Path) -> None:
+    import importlib.util
+
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    for p in (str(dossier_core_dir), str(SCRIPTS_DIR)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import dcf_scenario
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_r4"
+    precalc_dir = out_dir / "precalc"
+    precalc_dir.mkdir(parents=True)
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    summary = {
+        "ok": True,
+        "company": "示例稳健",
+        "code": "600003",
+        "market": "cn",
+        "currency": "CNY",
+        "quote_currency": "CNY",
+        "fx_rate": 1.0,
+        "amount_unit": "亿",
+        "period": "FY2026H1",
+        "as_of": "2026-12-13",
+        "years": [2025, 2024, 2023, 2022, 2021],
+        "ten_year_metrics": {
+            "2025": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 45.0, "gross_sell_spread_pct": 35.0, "roe_pct": 22.0, "ocf_to_np": 1.1},
+        },
+        "latest_fy": "2025",
+        "latest_fy_metrics": {"revenue_yi": 100.0, "parent_np_yi": 20.0, "ocf_yi": 22.0, "capex_yi": 5.0, "gross_margin_pct": 45.0},
+        "latest_close": 380.0,
+        "shares_yi": 1.0,
+    }
+    (precalc_dir / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _mk_j(certainty_val: str) -> str:
+        return f"""<!-- BLOCK: meta -->
+```json
+{{"tier_label": "优秀", "headline": "高质量复利稳健。", "pricing_grade": "A 级（直接提价型）"}}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{{"owner_earnings_base": 20.0, "g1": [0.02, 0.04, 0.07], "g2": 0.03, "risk_tier": "core", "rf": 0.045, "certainty": "{certainty_val}", "payout": 0.0}}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 核心需求稳定 | ✅ | 营业收入 100.00 亿元 | H1（2026–2027 年） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：主业持续服务高频客户（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**A 级**。毛利率 45.0% 维持稳健（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流稳健，回报超 22%（✅）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置总账**：持续分红占自由现金流约 45%，股权激励（SBC）摊薄低于 2%（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{{{dcf.buy_zone}}}}**（中性 {{{{dcf.neutral_ps}}}}），隐含增速 **{{{{dcf.implied_g_10y}}}}**；红线/逻辑坏/高估 **{{{{dcf.sell_extreme}}}}**。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 36% | FY2027 年报 | 触及红线卖出 |
+| H2 | 毛销差 | 连续 2 年跌破 28% | FY2027 年报 | 降级复核 |
+| H3 | 净现比 | 连续 2 年低于 0.70 | FY2027 年报 | 联动排雷 |
+"""
+
+    for cert_in, cert_exp, deep, std in (("auto", "high", 0.30, 0.20), ("normal", "normal", 0.35, 0.30)):
+        jp = tmp_path / f"j_r4_{cert_in}.md"
+        rp = tmp_path / f"r_r4_{cert_in}.md"
+        jp.write_text(_mk_j(cert_in), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(jp), "--out", str(rp), "--run-lint", "--json"],
+            capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        res = json.loads(proc.stdout)
+        assert res["ok"] is True
+        exp = dcf_scenario.analyze(
+            base=20.0, g1s=[0.02, 0.04, 0.07], g2=0.03,
+            r=dcf_scenario.risk_tier_rate("core", 0.045),
+            years=5, shares=1.0, deep=deep, std=std,
+            price=380.0, payout=0.0, rf=0.045, ps_unit="元", certainty=cert_exp,
+        )
+        low_track = min(exp["irr"]["critical"], exp["irr"]["bubble"])
+        assert low_track > exp["per"][1]
+        assert res["dcf"]["sell_extreme"] == f"{exp['irr']['critical']:.2f} / {exp['irr']['bubble']:.2f} 元（取低轨 {low_track:.2f} 元）"
+
+    cr_spec = importlib.util.spec_from_file_location("test_3r_cr_r4", SCRIPTS_DIR / "compile_ring.py")
+    assert cr_spec is not None and cr_spec.loader is not None
+    cr = importlib.util.module_from_spec(cr_spec)
+    cr_spec.loader.exec_module(cr)
+    bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    bpath = tmp_path / "b_r4.json"
+    bpath.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    d_simple = {
+        "schema_version": "1.0",
+        "meta": {"company": bundle["meta"]["company"], "code": bundle["meta"]["code"], "market": "cn", "currency": "CNY", "period": bundle["meta"]["data_through"]},
+        "issues": [],
+        "evidence_registry": [],
+    }
+    dpath = tmp_path / "d_r4.json"
+    dpath.write_text(json.dumps(d_simple, ensure_ascii=False), encoding="utf-8")
+    c_res = cr.compile_ring(bundle_path=bpath, dossier_path=dpath, out_dir=tmp_path / "compiled_brief_r4", period=bundle["meta"]["data_through"])
+    assert c_res["ok"] is True
+    brief = Path(c_res["brief_path"]).read_text(encoding="utf-8")
+    assert "R4 卖出换仓线" in brief
+    assert "1.35×" in brief
+
+
+
+
+
+
 
