@@ -18,6 +18,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import _common  # noqa: E402
 import capital_allocation  # noqa: E402
+import dcf_scenario  # noqa: E402
 import pricing_power  # noqa: E402
 
 _DC = _common._shared_locator.load_local_module(_common.SHARED_SCRIPTS / "dossier_core.py", "invest_shared_dossier_core")
@@ -610,27 +611,29 @@ def _build_brief_3r(
 
 
 def _estimate_bundle_excess_net_cash_hint(bundle: dict[str, Any]) -> Optional[float]:
-    """Conservative lower-bound excess net cash hint (亿 report currency) from bundle.json fields only."""
+    """Conservative lower-bound excess net cash hint (亿 report currency) delegating to dcf_scenario R1 formula."""
     _, cash = _common.latest(bundle, "cash_and_equivalents")
     if not isinstance(cash, (int, float)):
         return None
     _, ib_debt = _common.latest(bundle, "interest_bearing_debt")
     _, st_debt = _common.latest(bundle, "short_term_debt")
     _, lt_debt = _common.latest(bundle, "long_term_debt")
-    if isinstance(ib_debt, (int, float)):
-        total_debt = float(ib_debt)
-    else:
-        total_debt = float(st_debt or 0.0) + float(lt_debt or 0.0)
+    total_debt = float(ib_debt) if isinstance(ib_debt, (int, float)) else None
     _, ca = _common.latest(bundle, "current_assets")
     _, cl = _common.latest(bundle, "current_liabilities")
     _, rev = _common.latest(bundle, "operating_revenue")
     if not isinstance(rev, (int, float)):
         _, rev = _common.latest(bundle, "total_revenue")
-    non_debt_cl = max(0.0, float(cl or 0.0) - float(st_debt or 0.0))
-    non_cash_ca = max(0.0, float(ca or 0.0) - float(cash))
-    op_buf = max(0.02 * max(float(rev or 0.0), 0.0), max(0.0, non_debt_cl - non_cash_ca))
-    excess = max(0.0, float(cash) - total_debt - op_buf)
-    return round(excess / _common.YI, 2)
+    nc = dcf_scenario.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=float(cash),
+        short_term_debt=float(st_debt or 0.0),
+        long_term_debt=float(lt_debt or 0.0),
+        total_debt=total_debt,
+        current_assets=float(ca or 0.0),
+        current_liabilities=float(cl or 0.0),
+        revenue=float(rev or 0.0),
+    )
+    return round(nc["excess_gross"] / _common.YI, 2)
 
 
 def compile_ring(

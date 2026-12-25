@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """valuation 文档指针完整性检查（委托 invest-shared/scripts/path_checker.py）。"""
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -9,8 +10,17 @@ ALL_DOCS = ("SKILL.md",)
 
 
 def _load_path_checker():
-    shared_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
-    target = shared_dir / "path_checker.py"
+    raw = (os.environ.get("INVEST_SHARED_HOME") or "").strip()
+    if raw:
+        p = Path(raw).expanduser().resolve()
+        candidates = (p / "path_checker.py", p / "scripts" / "path_checker.py")
+    else:
+        candidates = (SKILL_DIR.parent / "invest-shared" / "scripts" / "path_checker.py",)
+    target = next((c for c in candidates if c.is_file()), None)
+    if target is None:
+        raise ImportError(
+            "找不到 invest-shared/scripts/path_checker.py；请确保 invest-shared 与 valuation 同级安装，或设置 INVEST_SHARED_HOME。"
+        )
     spec = importlib.util.spec_from_file_location("invest_shared_path_checker_val", target)
     if spec is None or spec.loader is None:
         raise ImportError(f"无法加载 {target}")

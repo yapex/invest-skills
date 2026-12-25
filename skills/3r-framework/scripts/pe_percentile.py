@@ -12,6 +12,10 @@ if _TARGET_DIR not in sys.path:
     sys.path.insert(0, _TARGET_DIR)
 _mod = sys.modules.get(_ALIAS)
 if _mod is None:
+    if not _TARGET.is_file():
+        raise ImportError(
+            f"找不到独立估值脚本 {_TARGET}；请将 skills/valuation 与 skills/3r-framework 保持同级目录安装。"
+        )
     _spec = importlib.util.spec_from_file_location(_ALIAS, _TARGET)
     if _spec is None or _spec.loader is None:
         raise ImportError(f"无法加载独立估值脚本: {_TARGET}")

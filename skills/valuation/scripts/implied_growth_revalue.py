@@ -59,11 +59,20 @@ def main():
     ap.add_argument("--r", type=float, default=0.10, help="折现率（默认 0.10）")
     ap.add_argument("--gtv", type=float, default=0.03, help="两阶段永续增速（默认 0.03）")
     ap.add_argument("--years", type=int, default=10, help="两阶段高增长年数（默认 10）")
+    ap.add_argument("--excess-net-cash", dest="excess_net_cash", type=float, default=0.0,
+                    help="保守超额净现金（亿，净利币种；>0 时从市值扣除后再反推经营隐含增速，默认 0）")
     ap.add_argument("--ladder", default="", help="价格阶梯 形如 150:段永平成本,131:现价（同 --price 币种）")
     a = ap.parse_args()
 
+    if a.excess_net_cash < 0:
+        ap.error(f"--excess-net-cash 必须大于等于 0，收到 {a.excess_net_cash}")
+    if a.r <= a.gtv:
+        ap.error(f"折现率 --r={a.r:.4f} 必须大于永续增速 --gtv={a.gtv:.4f}")
+
     mkt = a.price * a.shares * a.fx
-    print(f"市值 = {a.price} × {a.shares} 亿股 × {a.fx} ≈ {mkt:,.0f} 亿（净利币种）\n")
+    ev = max(0.0, mkt - a.excess_net_cash) if a.excess_net_cash > 0 else mkt
+    cash_note = f"；扣除保守超额净现金 {a.excess_net_cash:,.2f} 亿 → 经营估值 {ev:,.0f} 亿" if a.excess_net_cash > 0 else ""
+    print(f"市值 = {a.price} × {a.shares} 亿股 × {a.fx} ≈ {mkt:,.0f} 亿（净利币种{cash_note}）\n")
 
     print("== 表1：同一市值对不同 E 的 PE ==")
     for tag, ni in [("TTM（注意脉冲余温）", a.ni_ttm), ("当年 E", a.ni_fwd), ("常态化（剔脉冲）", a.ni_norm)]:
@@ -75,19 +84,21 @@ def main():
         print("\n（未传 --ni-fwd，跳过隐含增长反推）")
         return
     print(f"\n== 表2：DCF 反推隐含增长（NI₀ = 当年E {a.ni_fwd:.1f} 亿）==")
-    for r in (0.09, 0.10, 0.11):
-        g1 = g_one_stage(mkt, a.ni_fwd, r)
-        g2 = g_two_stage(mkt, a.ni_fwd, r, a.gtv, a.years)
+    r_grid = [round(a.r + dr, 4) for dr in (-0.01, 0.0, 0.01) if a.r + dr > a.gtv]
+    for r in r_grid:
+        g1 = g_one_stage(ev, a.ni_fwd, r)
+        g2 = g_two_stage(ev, a.ni_fwd, r, a.gtv, a.years)
         g1_s = f"{g1:+.1%}" if g1 is not None else "n/a"
         g2_s = f"{g2:+.1%}" if g2 is not None else "n/a"
-        print(f"  r={r:.0%}:  永续戈登 g = {g1_s}   |  {a.years}年阶段 g = {g2_s}（之后永续 {a.gtv:.0%}）")
+        print(f"  r={r:.1%}:  永续戈登 g = {g1_s}   |  {a.years}年阶段 g = {g2_s}（之后永续 {a.gtv:.0%}）")
 
     if a.ladder:
-        print(f"\n== 表3：价格阶梯 → 隐含 {a.years} 年 g（r={a.r:.0%}，永续 {a.gtv:.0%}）==")
+        print(f"\n== 表3：价格阶梯 → 隐含 {a.years} 年 g（r={a.r:.1%}，永续 {a.gtv:.0%}）==")
         for item in a.ladder.split(","):
             price, _, label = item.partition(":")
             m = float(price) * a.shares * a.fx
-            g = g_two_stage(m, a.ni_fwd, a.r, a.gtv, a.years)
+            target_ev = max(0.0, m - a.excess_net_cash) if a.excess_net_cash > 0 else m
+            g = g_two_stage(target_ev, a.ni_fwd, a.r, a.gtv, a.years)
             g_s = f"{g:+.1%}" if g is not None else "n/a"
             print(f"  {label or price:>12s} {float(price):8.1f} → 隐含十年 g = {g_s}")
 

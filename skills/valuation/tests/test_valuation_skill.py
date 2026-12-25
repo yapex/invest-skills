@@ -151,3 +151,90 @@ def test_valuation_deterministic_net_cash_and_g1_helpers():
     ]
     assert dcf.derive_conservative_g1(fast) == [0.09, 0.12, 0.15]
 
+
+def test_pe_percentile_isolated_importlib_load_succeeds():
+    code = (
+        "import importlib.util, pathlib; "
+        f"p = pathlib.Path({str(VAL_SCRIPTS / 'pe_percentile.py')!r}).resolve(); "
+        "spec = importlib.util.spec_from_file_location('pe_isolated', p); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod); "
+        "assert hasattr(mod, 'percentile')"
+    )
+    proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_check_paths_respects_invest_shared_home(tmp_path: Path):
+    import os
+    import shutil
+
+    isolated_val = tmp_path / "standalone" / "valuation" / "scripts"
+    isolated_val.mkdir(parents=True)
+    shutil.copy2(VAL_SCRIPTS / "check_paths.py", isolated_val / "check_paths.py")
+
+    env = dict(os.environ)
+    env["INVEST_SHARED_HOME"] = str((VAL_SKILL.parent / "invest-shared").resolve())
+    proc = subprocess.run(
+        [sys.executable, str(isolated_val / "check_paths.py"), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_dcf_scenario_cli_rejects_out_of_range_payout_and_discounts():
+    for bad_args in (
+        ["100", "--shares", "10", "--payout", "-0.1"],
+        ["100", "--shares", "10", "--payout", "1.2"],
+        ["100", "--shares", "10", "--std-discount", "1.0"],
+        ["100", "--shares", "10", "--deep-discount", "-0.05"],
+    ):
+        proc = subprocess.run(
+            [sys.executable, str(VAL_SCRIPTS / "dcf_scenario.py"), *bad_args],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 2, f"Expected exit 2 for {bad_args}, got {proc.returncode}: {proc.stdout}"
+
+
+def test_implied_growth_revalue_excess_net_cash_and_r_centered_table():
+    igr = _load_fresh(VAL_SCRIPTS / "implied_growth_revalue.py", "_valuation_skill_implied_growth_revalue")
+    expected_g = igr.g_two_stage(800.0, 50.0, 0.085, 0.03, 10)
+    assert expected_g is not None
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(VAL_SCRIPTS / "implied_growth_revalue.py"),
+            "--price", "100",
+            "--shares", "10",
+            "--ni-fwd", "50",
+            "--r", "0.085",
+            "--excess-net-cash", "200",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "7.5%" in proc.stdout and "8.5%" in proc.stdout and "9.5%" in proc.stdout
+    assert f"{expected_g:+.1%}" in proc.stdout
+
+
+def test_3r_shim_missing_valuation_raises_clear_import_error(tmp_path: Path):
+    import shutil
+
+    shim_dir = tmp_path / "isolated_skills" / "3r-framework" / "scripts"
+    shim_dir.mkdir(parents=True)
+    shutil.copy2(R3_SCRIPTS / "dcf_scenario.py", shim_dir / "dcf_scenario.py")
+    proc = subprocess.run(
+        [sys.executable, str(shim_dir / "dcf_scenario.py"), "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "ImportError" in proc.stderr
+    assert "valuation" in proc.stderr
+
+

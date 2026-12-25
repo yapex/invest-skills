@@ -468,9 +468,10 @@ def _render_appendix(
         fx_flag = f" --fx {raw_info['fx']:.4f}" if raw_info.get("qccy") != raw_info.get("ccy") else ""
         nc_val = float(raw_info.get("excess_net_cash") or 0.0)
         nc_flag = f" --excess-net-cash {nc_val:.2f}" if nc_val > 0 else ""
+        nc_cons = float(raw_info.get("excess_conserv") or 0.0)
+        igr_nc_flag = f" --excess-net-cash {nc_cons:.2f}" if nc_cons > 0 else ""
         nc_note = ""
         if nc_val > 0:
-            nc_cons = float(raw_info.get("excess_conserv") or 0.0)
             nc_op = float(raw_info.get("op_base") or base)
             nc_note = (
                 f"；超额净现金独立加回（R1）：税前 {nc_val:.2f} {amt_unit} × {raw_info.get('cash_haircut', dcf_scenario.DEFAULT_CASH_HAIRCUT):.0%}"
@@ -482,7 +483,7 @@ def _render_appendix(
             "```bash",
             f"python3 scripts/run_3r_check.py <工作目录>/bundle.json",
             f"python3 scripts/dcf_scenario.py {base:.2f} --bundle <工作目录>/bundle.json --g1 {g1_csv} --g2 {g2:.3f} --risk-tier {raw_info['risk_tier']} --rf {raw_info['rf']:.3f} --certainty {raw_info['certainty']} --payout {raw_info['payout']:.3f}{fx_flag}{nc_flag}",
-            f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {ni_for_rev:.2f} --r {r:.3f}",
+            f"python3 scripts/implied_growth_revalue.py --price {raw_info['price'] or 0:.2f} --shares {shares:.4f} --ni-fwd {ni_for_rev:.2f} --r {r:.3f}{igr_nc_flag}",
             "```",
             f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}{nc_note}。",
         ])

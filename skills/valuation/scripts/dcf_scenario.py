@@ -487,6 +487,12 @@ def main():
         ap.error(f"--fx 必须大于 0，收到 {a.fx}")
     if not (0.0 < a.cash_haircut <= 1.0):
         ap.error(f"--cash-haircut 必须在 (0, 1] 内，收到 {a.cash_haircut}")
+    if not (0.0 <= a.payout <= 0.95):
+        ap.error(f"--payout 必须在 [0, 0.95] 内，收到 {a.payout}")
+    if a.std_discount is not None and not (0.0 <= a.std_discount < 1.0):
+        ap.error(f"--std-discount 必须在 [0, 1) 内，收到 {a.std_discount}")
+    if a.deep_discount is not None and not (0.0 <= a.deep_discount < 1.0):
+        ap.error(f"--deep-discount 必须在 [0, 1) 内，收到 {a.deep_discount}")
 
     report_ccy = ""
     quote_ccy = ""

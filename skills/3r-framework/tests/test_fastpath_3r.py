@@ -1718,6 +1718,78 @@ def test_3r_hydrate_r4_sell_floor_and_brief_guidance(tmp_path: Path) -> None:
     assert "1.35×" in brief
 
 
+def test_3r_hydrate_appendix_reverse_dcf_command_matches_body_under_r1_net_cash(tmp_path: Path) -> None:
+    """When excess_net_cash > 0, appendix implied_growth_revalue.py command must pass --excess-net-cash
+    and reproduce the exact implied_g_10y reported in the body."""
+    out_dir = tmp_path / "compiled_r1_igr"
+    precalc = out_dir / "precalc"
+    precalc.mkdir(parents=True)
+    dossier = {
+        "schema_version": "1.0",
+        "meta": {"company": "CashRichCo", "code": "000001", "market": "cn", "currency": "CNY", "quote_currency": "CNY", "period": "FY2025", "as_of": "2026-04-01"},
+        "issues": [],
+        "evidence_registry": [],
+    }
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False), encoding="utf-8")
+    summary = {
+        "company": "CashRichCo",
+        "code": "000001",
+        "market": "cn",
+        "currency": "CNY",
+        "quote_currency": "CNY",
+        "amount_unit": "亿",
+        "period": "FY2025",
+        "as_of": "2026-04-01",
+        "shares_yi": 10.0,
+        "latest_close": 100.0,
+        "years": [2025],
+        "ten_year_metrics": {"2025": {"revenue_yi": 500.0, "parent_np_yi": 50.0}},
+        "latest_fy_metrics": {"revenue_yi": 500.0, "parent_np_yi": 50.0},
+    }
+    (precalc / "3r_summary.json").write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+
+    jp = tmp_path / "j_r1_igr.md"
+    jp.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "优秀", "headline": "富现金测试。", "pricing_grade": "A 级"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 50.0, "g1": [0.05, 0.08, 0.11], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "auto", "excess_net_cash": 200.0, "payout": 0.50}
+```
+<!-- BLOCK: price_narrative -->
+买入区间 **{{dcf.buy_zone}}**，隐含增速 **{{dcf.implied_g_10y}}**；卖点 **{{dcf.sell_extreme}}**。
+""",
+        encoding="utf-8",
+    )
+    rp = tmp_path / "r_r1_igr.md"
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"), "--dossier", str(dossier_path), "--judgment", str(jp), "--out", str(rp), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    res = json.loads(proc.stdout)
+    md = rp.read_text(encoding="utf-8")
+    assert "--excess-net-cash 170.00" in md
+
+    import re
+    import shlex
+    m = re.search(r"python3 scripts/implied_growth_revalue\.py[^\n]+", md)
+    assert m is not None
+    cmd_args = shlex.split(m.group(0))[2:]
+    p_igr = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "implied_growth_revalue.py"), *cmd_args],
+        capture_output=True,
+        text=True,
+    )
+    assert p_igr.returncode == 0, p_igr.stderr
+    assert res["dcf"]["implied_g_10y"] in p_igr.stdout
+
+
+
 
 
 

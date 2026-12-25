@@ -24,7 +24,11 @@ import statistics
 import sys
 from pathlib import Path
 
-from _val_common import (
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from _val_common import (  # noqa: E402
     canonical_period,
     load_bundle,
     market_series,
