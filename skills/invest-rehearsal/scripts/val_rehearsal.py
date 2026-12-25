@@ -26,15 +26,16 @@ from typing import Any, Optional
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
-THREE_R_SCRIPTS = SKILL_DIR.parent / "3r-framework" / "scripts"
+VALUATION_SCRIPTS = SKILL_DIR.parent / "valuation" / "scripts"
 DATA_PIPELINE_SCRIPTS = SKILL_DIR.parent / "data-pipeline" / "scripts"
 
-for _p in (str(SCRIPTS_DIR), str(THREE_R_SCRIPTS)):
+for _p in (str(SCRIPTS_DIR), str(VALUATION_SCRIPTS)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import dcf_scenario  # noqa: E402
 import implied_growth_revalue as igr  # noqa: E402
+import pit_us_data  # noqa: E402
 from schema import resolve_ai_desk_url, resolve_work_root  # noqa: E402
 
 YI = 1e8
@@ -163,98 +164,27 @@ def load_val_registry(path: Path = DEFAULT_REGISTRY) -> list[dict[str, Any]]:
     return snaps
 
 
-def _cagr(start_val: float, end_val: float, span: int) -> Optional[float]:
-    if span <= 0 or start_val <= 0:
-        return None
-    if end_val <= 0:
-        return -1.0
-    return (end_val / start_val) ** (1.0 / span) - 1.0
-
-
 def derive_g1_from_history(fy_history: list[dict[str, Any]]) -> list[float]:
-    """Derive deterministic conservative 5Y g1 trio strictly from pre-as_of FY history."""
-    rows = sorted(
-        [
-            r for r in (fy_history or [])
-            if isinstance(r, dict)
-            and r.get("fy") is not None
-            and isinstance(r.get("revenue"), (int, float))
-            and isinstance(r.get("net_income"), (int, float))
-        ],
-        key=lambda x: int(x["fy"]),
-    )
-    if len(rows) < 2:
-        return [0.04, 0.07, 0.10]
-
-    latest = rows[-1]
-    short_candidates = [r for r in rows[:-1] if 1 <= int(latest["fy"]) - int(r["fy"]) <= 3]
-    short_base = short_candidates[0] if short_candidates else rows[0]
-    short_span = int(latest["fy"]) - int(short_base["fy"])
-
-    rev_s = _cagr(float(short_base["revenue"]), float(latest["revenue"]), short_span)
-    ni_s = _cagr(float(short_base["net_income"]), float(latest["net_income"]), short_span)
-    short_vals = [v for v in (rev_s, ni_s) if v is not None]
-    if not short_vals:
-        return [0.04, 0.07, 0.10]
-    raw = min(short_vals)
-
-    long_candidates = [r for r in rows[:-1] if 4 <= int(latest["fy"]) - int(r["fy"]) <= 6]
-    if long_candidates:
-        long_base = long_candidates[0]
-        long_span = int(latest["fy"]) - int(long_base["fy"])
-        rev_l = _cagr(float(long_base["revenue"]), float(latest["revenue"]), long_span)
-        ni_l = _cagr(float(long_base["net_income"]), float(latest["net_income"]), long_span)
-        long_vals = [v for v in (rev_l, ni_l) if v is not None]
-        if long_vals:
-            raw = min(raw, min(long_vals))
-
-    g1_mid = _clamp(round(0.6 * _clamp(raw, 0.0, 0.16) + 0.4 * 0.07, 3), 0.04, 0.12)
-    return [
-        round(max(0.02, g1_mid - 0.03), 4),
-        round(g1_mid, 4),
-        round(min(0.15, g1_mid + 0.03), 4),
-    ]
+    """Delegate deterministic conservative 5Y g1 trio to valuation/scripts/dcf_scenario.py."""
+    return dcf_scenario.derive_conservative_g1(fy_history)
 
 
 def compute_excess_net_cash(snap: dict[str, Any]) -> dict[str, float]:
-    """R1: Compute conservative after-tax excess net cash and matching interest deduction (亿 USD)."""
+    """R1: Delegate after-tax excess net cash & interest dedup to valuation/scripts/dcf_scenario.py."""
     fin = snap["financials"]
-    rf_10y = float(snap["rf_10y"])
-
-    cash_eq = float(fin.get("cash_and_equivalents") or 0.0)
-    st_inv = float(fin.get("short_term_investments") or 0.0)
-    lt_sec = float(fin.get("long_term_marketable_securities") or 0.0)
-    cash_includes_st = bool(fin.get("cash_includes_st", False))
-
-    current_cash_in_ca = cash_eq + (0.0 if cash_includes_st else st_inv)
-    broad_cash = current_cash_in_ca + lt_sec
-
-    short_debt = float(fin.get("short_term_debt") or 0.0)
-    long_debt = float(fin.get("long_term_debt") or 0.0)
-    total_debt = float(fin["total_debt"]) if fin.get("total_debt") is not None else (short_debt + long_debt)
-
-    current_assets = float(fin.get("current_assets") or 0.0)
-    current_liabilities = float(fin.get("current_liabilities") or 0.0)
-    revenue = float(fin.get("ttm_revenue") or 0.0)
-
-    non_debt_cl = max(0.0, current_liabilities - short_debt)
-    non_cash_ca = max(0.0, current_assets - current_cash_in_ca)
-    op_buffer = max(0.02 * max(revenue, 0.0), max(0.0, non_debt_cl - non_cash_ca))
-
-    excess_gross = max(0.0, broad_cash - total_debt - op_buffer)
-    excess_conserv = excess_gross * 0.85
-    cash_yield_pretax = min(max(rf_10y * 0.80, 0.01), 0.045)
-    interest_deduction = excess_gross * cash_yield_pretax * 0.75
-
-    return {
-        "broad_cash": broad_cash,
-        "total_debt": total_debt,
-        "op_buffer": op_buffer,
-        "excess_gross": excess_gross,
-        "excess_conserv": excess_conserv,
-        "cash_yield_pretax": cash_yield_pretax,
-        "interest_deduction": interest_deduction,
-    }
+    return dcf_scenario.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=float(fin.get("cash_and_equivalents") or 0.0),
+        short_term_investments=float(fin.get("short_term_investments") or 0.0),
+        long_term_marketable_securities=float(fin.get("long_term_marketable_securities") or 0.0),
+        cash_includes_st=bool(fin.get("cash_includes_st", False)),
+        short_term_debt=float(fin.get("short_term_debt") or 0.0),
+        long_term_debt=float(fin.get("long_term_debt") or 0.0),
+        total_debt=fin.get("total_debt"),
+        current_assets=float(fin.get("current_assets") or 0.0),
+        current_liabilities=float(fin.get("current_liabilities") or 0.0),
+        revenue=float(fin.get("ttm_revenue") or 0.0),
+        rf_10y=float(snap["rf_10y"]),
+    )
 
 
 def _classify_action(price: float, heavy_line: float, fair_line: float, sell_line: float) -> str:
@@ -636,16 +566,23 @@ def render_alignment_report(
                 f"{ACTION_LABELS_ZH[c['actual_action']]} | {b['score']:+d} → {c['score']:+d} ({d_score:+d}) |"
             )
 
-    aapl_sids = [sid for sid in sorted(base_map.keys()) if sid.startswith("us_aapl_")]
-    if aapl_sids:
+    by_sym: dict[str, list[str]] = {}
+    for sid, r in sorted(base_map.items()):
+        by_sym.setdefault(str(r.get("symbol") or ""), []).append(sid)
+    focus_sym, focus_sids = max(by_sym.items(), key=lambda kv: (len(kv[1]), kv[0]), default=("", []))
+    if len(focus_sids) >= 3:
+        focus_company = str(cand_map[focus_sids[0]].get("company") or focus_sym)
+        focus_ticker = focus_sym[2:] if focus_sym.startswith("us") else focus_sym
+        yr0 = str(cand_map[focus_sids[0]]["as_of"])[:4]
+        yr1 = str(cand_map[focus_sids[-1]]["as_of"])[:4]
         lines.extend([
             "",
-            "## 三、苹果（AAPL）2016–2024 全周期对照",
+            f"## 三、核心多时点标的（{focus_company} / {focus_ticker}）{yr0}–{yr1} 全周期对照",
             "",
             f"| 时点编号 | 现价 (USD) | 十年美债 | 滚动市盈率 (TTM PE) | 隐含10年增速 (`{b_tag}`→`{c_tag}`) | `{c_tag}` 中性值 (USD) | `{c_tag}` 卖出线 (USD) | `{c_tag}` 判定 | 实际动作 |",
             "|---|---:|---:|---:|---:|---:|---:|---|---|",
         ])
-        for sid in aapl_sids:
+        for sid in focus_sids:
             b = base_map[sid]
             c = cand_map[sid]
             pe_s = f"{c['ttm_pe']:.1f}x" if c["ttm_pe"] is not None else "—"
@@ -703,167 +640,12 @@ def _deliver_inbox(md_path: Path, *, title: str, source_key: str) -> dict[str, A
 # Strictly isolated Point-in-Time snapshot fetcher (writes ONLY to val_calibration/)
 # ---------------------------------------------------------------------------
 
-def _pick_winning_tag_value(
-    facts: dict[str, Any],
-    tag_candidates: tuple[tuple[str, str], ...],
-    end_date: str,
-    *,
-    is_instant: bool = True,
-) -> tuple[Optional[float], Optional[str], Optional[str]]:
-    """Find best matching XBRL fact strictly on `end_date`, returning (value, tag, filed)."""
-    best: Optional[tuple[str, float, str]] = None  # (filed, value, tag)
-    for tax, tag in tag_candidates:
-        cobj = (facts.get(tax) or {}).get(tag)
-        if not isinstance(cobj, dict):
-            continue
-        units = cobj.get("units") or {}
-        items = units.get("USD")
-        if not isinstance(items, list):
-            continue
-        matches = []
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            form = str(it.get("form") or "").upper()
-            if form not in ("10-K", "10-K/A", "10-Q", "10-Q/A"):
-                continue
-            if str(it.get("end") or "")[:10] != end_date:
-                continue
-            if not is_instant and not it.get("start"):
-                continue
-            if it.get("val") is None:
-                continue
-            matches.append((str(it.get("filed") or ""), float(it["val"]), tag))
-        if matches:
-            matches.sort(key=lambda x: x[0], reverse=True)
-            best = matches[0]
-            break
-    if best is None:
-        return None, None, None
-    return best[1], best[2], best[0]
-
-
-def _select_fresh_shares(
-    bal_rows: list[dict[str, Any]],
-    inc_rows: list[dict[str, Any]],
-    as_of: str,
-    *,
-    max_days: int = 200,
-) -> tuple[float, str, str]:
-    """Select fresh CommonSharesOutstanding (<= max_days before as_of), else fresh diluted avg."""
-    as_of_dt = datetime.strptime(as_of[:10], "%Y-%m-%d").date()
-
-    def _is_fresh(row_date: Any) -> bool:
-        s = str(row_date or "")[:10]
-        if not _DATE_RE.match(s):
-            return False
-        return (as_of_dt - datetime.strptime(s, "%Y-%m-%d").date()).days <= max_days
-
-    sh_row = next(
-        (
-            r
-            for r in bal_rows
-            if isinstance(r.get("CommonSharesOutstanding"), (int, float))
-            and float(r["CommonSharesOutstanding"]) > 0
-            and _is_fresh(r.get("_date"))
-        ),
-        None,
-    )
-    if sh_row is not None:
-        shares_date = str(sh_row.get("_date") or "")[:10]
-        return float(sh_row["CommonSharesOutstanding"]), str(sh_row.get("filed") or ""), f"CommonSharesOutstanding@{shares_date}"
-
-    w_row = next(
-        (
-            r
-            for r in inc_rows
-            if isinstance(r.get("WeightedAverageSharesDiluted"), (int, float))
-            and float(r["WeightedAverageSharesDiluted"]) > 0
-            and _is_fresh(r.get("_date"))
-        ),
-        None,
-    )
-    if w_row is not None:
-        shares_date = str(w_row.get("_date") or "")[:10]
-        return float(w_row["WeightedAverageSharesDiluted"]), str(w_row.get("filed") or ""), f"WeightedAverageSharesDiluted@{shares_date}"
-    return 0.0, "", "missing"
-
-
-def _extract_ttm_flow(rows: list[dict[str, Any]], field: str) -> tuple[Optional[float], Optional[str]]:
-    """Extract TTM value from sec_xbrl cumulative flow rows (ordered descending by _date)."""
-    usable = [r for r in rows if isinstance(r.get(field), (int, float))]
-    if not usable:
-        return None, None
-    cur = usable[0]
-    if cur.get("fp") == "FY":
-        return float(cur[field]), cur.get("filed")
-
-    cur_dt = datetime.strptime(str(cur["_date"])[:10], "%Y-%m-%d").date()
-    prev_fy = next((r for r in usable if r.get("fp") == "FY" and str(r["_date"])[:10] < str(cur["_date"])[:10]), None)
-    if prev_fy is None:
-        return None, None
-    prev_fy_dt = str(prev_fy["_date"])[:10]
-
-    prev_q = None
-    for r in usable:
-        if r.get("fp") == "FY":
-            continue
-        rd_s = str(r["_date"])[:10]
-        if rd_s >= prev_fy_dt:
-            continue
-        rd = datetime.strptime(rd_s, "%Y-%m-%d").date()
-        if abs((cur_dt - rd).days - 365) <= 20:
-            prev_q = r
-            break
-
-    if prev_q is not None:
-        val = float(prev_fy[field]) + float(cur[field]) - float(prev_q[field])
-        latest_filed = max(str(x or "") for x in (cur.get("filed"), prev_fy.get("filed"), prev_q.get("filed")))
-        return val, latest_filed
-    return float(prev_fy[field]), prev_fy.get("filed")
-
-
-def _fetch_treasury_10y_csv(year: int, cache_dir: Path) -> Path:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = cache_dir / f"{year}.csv"
-    if csv_path.is_file() and csv_path.stat().st_size > 100:
-        return csv_path
-    url = (
-        f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
-        f"daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve"
-        f"&field_tdr_date_value={year}&page&_format=csv"
-    )
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ai-desk-research/1.0)"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = resp.read()
-    csv_path.write_bytes(data)
-    return csv_path
-
-
-def _lookup_us10y_as_of(as_of: str, cache_dir: Path) -> tuple[float, str]:
-    yr = int(as_of[:4])
-    for candidate_yr in (yr, yr - 1):
-        csv_path = _fetch_treasury_10y_csv(candidate_yr, cache_dir)
-        text = csv_path.read_text(encoding="utf-8-sig")
-        reader = csv.DictReader(io.StringIO(text))
-        rows: list[tuple[str, float]] = []
-        for row in reader:
-            d_raw = (row.get("Date") or "").strip()
-            y_raw = (row.get("10 Yr") or "").strip()
-            if not d_raw or not y_raw:
-                continue
-            try:
-                iso = datetime.strptime(d_raw, "%m/%d/%Y").strftime("%Y-%m-%d")
-                y_pct = float(y_raw)
-            except ValueError:
-                continue
-            if iso <= as_of:
-                rows.append((iso, y_pct / 100.0))
-        if rows:
-            rows.sort(key=lambda x: x[0])
-            iso, rate = rows[-1]
-            return rate, iso
-    raise RuntimeError(f"US10Y Treasury yield not found <= {as_of}")
+# Re-export shared point-in-time US L1 helpers for backward compatibility
+_pick_winning_tag_value = pit_us_data.pick_winning_tag_value
+_select_fresh_shares = pit_us_data.select_fresh_shares
+_extract_ttm_flow = pit_us_data.extract_ttm_flow
+_fetch_treasury_10y_csv = pit_us_data.fetch_treasury_10y_csv
+_lookup_us10y_as_of = pit_us_data.lookup_us10y_as_of
 
 
 def fetch_snapshots(

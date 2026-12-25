@@ -1,0 +1,144 @@
+{
+  "schema_version": "1.0",
+  "description": "Phase 1 US Buffett single-stock quarterly NAV backtest universe (A_quality / B_cyclical / C_value_trap, 15 stocks).",
+  "market": "us",
+  "end_date": "2025-12-31",
+  "sell_ladder_mults": [1.0, 1.15, 1.3, 1.45],
+  "universe": [
+    {
+      "symbol": "usAAPL",
+      "company": "Apple Inc.",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Berkshire core compounding anchor (2016+)"
+    },
+    {
+      "symbol": "usKO",
+      "company": "The Coca-Cola Company",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Classic consumer franchise"
+    },
+    {
+      "symbol": "usMCO",
+      "company": "Moody's Corporation",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Toll-bridge credit ratings moat"
+    },
+    {
+      "symbol": "usCOST",
+      "company": "Costco Wholesale Corporation",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Scale-economies-shared retailer (held until 2020)"
+    },
+    {
+      "symbol": "usVRSN",
+      "company": "VeriSign, Inc.",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Regulated .com/.net registry monopoly"
+    },
+    {
+      "symbol": "usMA",
+      "company": "Mastercard Incorporated",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Global payment network duopoly"
+    },
+    {
+      "symbol": "usDVA",
+      "company": "DaVita Inc.",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Dialysis duopoly with regulatory overhang"
+    },
+    {
+      "symbol": "usNVR",
+      "company": "NVR, Inc.",
+      "group": "A_quality",
+      "risk_tier": "core",
+      "certainty_tier": "high",
+      "start_date": "2013-01-02",
+      "note": "Asset-light homebuilder & cannibal buybacks"
+    },
+    {
+      "symbol": "usDE",
+      "company": "Deere & Company",
+      "group": "B_cyclical",
+      "risk_tier": "volatile",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Cyclical ag/construction equipment leader"
+    },
+    {
+      "symbol": "usOXY",
+      "company": "Occidental Petroleum Corporation",
+      "group": "B_cyclical",
+      "risk_tier": "volatile",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Commodity-exposed energy producer (post-2019 Anadarko leverage)"
+    },
+    {
+      "symbol": "usCVX",
+      "company": "Chevron Corporation",
+      "group": "B_cyclical",
+      "risk_tier": "volatile",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Integrated oil & gas supermajor"
+    },
+    {
+      "symbol": "usIBM",
+      "company": "International Business Machines Corporation",
+      "group": "C_value_trap",
+      "risk_tier": "core",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Buffett mistake: secular enterprise transition headwind (exited 2018)"
+    },
+    {
+      "symbol": "usKHC",
+      "company": "The Kraft Heinz Company",
+      "group": "C_value_trap",
+      "risk_tier": "core",
+      "certainty_tier": "normal",
+      "start_date": "2016-03-01",
+      "note": "Buffett overpaid mistake: 2019 goodwill writedown & dividend cut"
+    },
+    {
+      "symbol": "usHPQ",
+      "company": "HP Inc.",
+      "group": "C_value_trap",
+      "risk_tier": "core",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Buffett mistake: cheap PE PC/print decline (exited 2024)"
+    },
+    {
+      "symbol": "usGM",
+      "company": "General Motors Company",
+      "group": "C_value_trap",
+      "risk_tier": "volatile",
+      "certainty_tier": "normal",
+      "start_date": "2013-01-02",
+      "note": "Capital-intensive auto cyclical (exited 2023)"
+    }
+  ]
+}

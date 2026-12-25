@@ -9,9 +9,9 @@ from pathlib import Path
 TESTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = TESTS_DIR.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
-THREE_R_SCRIPTS = SKILL_DIR.parent / "3r-framework" / "scripts"
+VALUATION_SCRIPTS = SKILL_DIR.parent / "valuation" / "scripts"
 
-for p in (str(SCRIPTS_DIR), str(THREE_R_SCRIPTS)):
+for p in (str(SCRIPTS_DIR), str(VALUATION_SCRIPTS)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
