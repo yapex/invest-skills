@@ -56,21 +56,21 @@ CHECKPOINT_SCHEMA_VERSION = 5
 DEFAULT_REGISTRY = SKILL_DIR / "cases" / "buffett_backtest_us_v1.json"
 DEFAULT_SELL_LADDER: tuple[float, ...] = (1.00, 1.15, 1.30, 1.45)
 ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
-    "buy_check_stride_days": 0,       # 0 = filing T+1 only; 21/10/5/1 = intra-quarter check stride
-    "window_trading_days": 0,         # 0 = reset quota per filing; 63 = reset quota every 63 trading days
-    "window_fair_cap_bullets": 1.0,   # max bullets per window in FAIR zone (scaled by unit_bullet)
-    "window_mid_cap_bullets": 0.0,    # optional mid-zone 0.5*(fair+heavy) cap; 0.0 = disabled
-    "window_heavy_cap_bullets": 2.0,  # max bullets per window in HEAVY zone
-    "deep_heavy_ratio": 0.0,          # optional deep-panic line = ratio * heavy_line; 0.0 = disabled
-    "window_deep_cap_bullets": 2.0,   # max bullets per window in deep-panic zone
-    "deep_min_step_down_ratio": 0.92, # panic extra bullet requires unadj <= last_buy_unadj * ratio
-    "min_buy_cooldown_days": 0,       # min trading days between intra-window buys
-    "step_down_ratio": 1.0,           # optional non-HEAVY discount vs last_buy_unadj once >= 2 bullets held
-    "stabilize_close": False,         # intra-quarter non-T+1 buy requires unadj >= prev_unadj
-    "max_anchor_age_days": 0,         # 0 = whole quarter; >0 = stop intra-quarter buys after N trading days
-    "allow_post_trim_reentry": True,  # whether Mode B allows buying after a prior sell ladder trim
-    "sell_cooldown_days": 0,          # min trading days between Mode B sell ladder steps
-    "sell_ladder_mults": list(DEFAULT_SELL_LADDER),
+    "buy_check_stride_days": 10,
+    "window_trading_days": 0,
+    "window_fair_cap_bullets": 1.0,
+    "window_mid_cap_bullets": 0.0,
+    "window_heavy_cap_bullets": 2.0,
+    "deep_heavy_ratio": 0.0,
+    "window_deep_cap_bullets": 2.0,
+    "deep_min_step_down_ratio": 0.92,
+    "min_buy_cooldown_days": 0,
+    "step_down_ratio": 1.0,
+    "stabilize_close": False,
+    "max_anchor_age_days": 0,
+    "allow_post_trim_reentry": True,
+    "sell_cooldown_days": 0,
+    "sell_ladder_mults": [1.0, 1.15, 1.3, 1.45],
 }
 SELL_ABLATION_ARMS: tuple[dict[str, Any], ...] = (
     {"name": "S0_base", "ladder": (1.00, 1.15, 1.30, 1.45), "core_pct": 0.0, "trough_ni_ratio": 0.50},
