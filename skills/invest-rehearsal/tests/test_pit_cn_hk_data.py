@@ -1,0 +1,112 @@
+"""Offline unit tests for CN/HK PIT balance-sheet normalization and report-kind classification."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+TESTS_DIR = Path(__file__).resolve().parent
+SCRIPTS_DIR = TESTS_DIR.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import pit_cn_hk_data  # noqa: E402
+
+
+def _base_hk_income_and_cf(pe: str, filed: str, *, rt: str = "年度报告") -> tuple[dict, dict]:
+    inc = {
+        "_date": pe,
+        "EndDate": pe,
+        "InfoPublDate": filed,
+        "ReportType": rt,
+        "OperatingIncome": 400e8,
+        "OperatingProfit": 120e8,
+        "FinancialCost": -5e8,
+        "ProfitToShareholders": 100e8,
+        "BasicEPS": 2.0,
+    }
+    cf = {
+        "_date": pe,
+        "EndDate": pe,
+        "InfoPublDate": filed,
+        "ReportType": rt,
+        "CFO": 130e8,
+        "Purcapitalassents": 30e8,
+    }
+    return inc, cf
+
+
+def test_hk_non_classified_balance_sheet_reconstructs_assets_and_drops_corrupted_short_term_loan():
+    assert pit_cn_hk_data._classify_report_kind({"ReportType": "中期报告"}, "2024-09-30") == "H1"
+    inc, cf = _base_hk_income_and_cf("2024-12-31", "2025-03-20")
+    bal = {
+        "_date": "2024-12-31",
+        "EndDate": "2024-12-31",
+        "InfoPublDate": "2025-03-20",
+        "ReportType": "年度报告",
+        "Cash": 200e8,
+        "TotalAssets": None,
+        "TotalCurrentAssets": None,
+        "TotalNonCurrentAssets": None,
+        "TotalCurrentLiability": None,
+        "TotalNonCurrentLiability": None,
+        "TotalLiability": 1000e8,
+        "TotalEquity": 1500e8,
+        "SeWithoutMinority": 1490e8,
+        "ShortTermLoan": 2500e8,
+        "LongTermLoan": None,
+    }
+    cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="hk",
+        westock_tables={"income": [inc], "balance": [bal], "cashflow": [cf]},
+        cn10y_pts=[("2024-01-01", 0.025)],
+        yahoo_divs=[],
+        splits_by_date={},
+        start_date="2025-01-01",
+        end_date="2025-12-31",
+        filings_per_year=2,
+    )
+    assert len(cps) == 1
+    fin = cps[0]["financials"]
+    assert fin["total_assets"] == pytest.approx(2500.0)
+    assert fin["short_term_debt"] == pytest.approx(0.0)
+    assert fin["long_term_debt"] == pytest.approx(0.0)
+    assert fin["total_debt"] == pytest.approx(0.0)
+
+
+def test_hk_classified_balance_sheet_preserves_valid_short_and_long_term_debt():
+    inc, cf = _base_hk_income_and_cf("2024-12-31", "2025-03-20")
+    bal = {
+        "_date": "2024-12-31",
+        "EndDate": "2024-12-31",
+        "InfoPublDate": "2025-03-20",
+        "ReportType": "年度报告",
+        "Cash": 100e8,
+        "TotalAssets": 1600e8,
+        "TotalCurrentAssets": 700e8,
+        "TotalNonCurrentAssets": 900e8,
+        "TotalCurrentLiability": 400e8,
+        "TotalNonCurrentLiability": 400e8,
+        "TotalLiability": 800e8,
+        "TotalEquity": 800e8,
+        "SeWithoutMinority": 780e8,
+        "ShortTermLoan": 150e8,
+        "LongTermLoan": 250e8,
+    }
+    cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="hk",
+        westock_tables={"income": [inc], "balance": [bal], "cashflow": [cf]},
+        cn10y_pts=[("2024-01-01", 0.025)],
+        yahoo_divs=[],
+        splits_by_date={},
+        start_date="2025-01-01",
+        end_date="2025-12-31",
+        filings_per_year=2,
+    )
+    assert len(cps) == 1
+    fin = cps[0]["financials"]
+    assert fin["total_assets"] == pytest.approx(1600.0)
+    assert fin["short_term_debt"] == pytest.approx(150.0)
+    assert fin["long_term_debt"] == pytest.approx(250.0)
+    assert fin["total_debt"] == pytest.approx(400.0)

@@ -293,7 +293,7 @@ def _classify_report_kind(row: dict[str, Any], period_end: str) -> str:
     rt = str(row.get("ReportType") or "").strip()
     if "年报" in rt or "年度" in rt:
         return "FY"
-    if "中报" in rt or "半年" in rt:
+    if "中报" in rt or "半年" in rt or "中期" in rt:
         return "H1"
     if "第一季" in rt or "一季" in rt:
         return "Q1"
@@ -541,19 +541,25 @@ def extract_cn_hk_checkpoints(
         if market == "cn":
             cash_raw = _safe_float(bs_r.get("CashEquivalents")) or 0.0
             debt_raw = _safe_float(bs_r.get("InterestBearDebt")) or 0.0
+            st_debt_raw = 0.0
+            lt_debt_raw = debt_raw
             ca_raw = _safe_float(bs_r.get("TotalCurrentAssets")) or 0.0
             cl_raw = _safe_float(bs_r.get("TotalCurrentLiability")) or 0.0
             nca_raw = _safe_float(bs_r.get("TotalNonCurrentAssets")) or 0.0
             ncl_raw = _safe_float(bs_r.get("TotalNonCurrentLiability")) or 0.0
-            assets_raw = _safe_float(bs_r.get("TotalAssets"))
-            if assets_raw is None:
-                assets_raw = ca_raw + nca_raw
             liab_raw = _safe_float(bs_r.get("TotalLiability"))
             if liab_raw is None:
                 liab_raw = cl_raw + ncl_raw
             eq_raw = _safe_float(bs_r.get("SEWithoutMI"))
             if eq_raw is None:
                 eq_raw = _safe_float(bs_r.get("TotalShareholderEquity")) or 0.0
+            assets_raw = _safe_float(bs_r.get("TotalAssets"))
+            if assets_raw is None or assets_raw <= 0:
+                if (ca_raw + nca_raw) > 0:
+                    assets_raw = ca_raw + nca_raw
+                else:
+                    tot_eq_cn = _safe_float(bs_r.get("TotalShareholderEquity")) or eq_raw or 0.0
+                    assets_raw = (liab_raw or 0.0) + tot_eq_cn
             gw_raw = _safe_float(bs_r.get("GoodWill"))
             if gw_raw is None:
                 gw_raw = _safe_float(bs_r.get("Goodwill")) or 0.0
@@ -561,23 +567,37 @@ def extract_cn_hk_checkpoints(
             lt_inv_raw = _safe_float(bs_r.get("LongtermEquityInvest")) or 0.0
         else:
             cash_raw = _safe_float(bs_r.get("Cash")) or 0.0
-            debt_raw = sum(
-                _safe_float(bs_r.get(k)) or 0.0
-                for k in ("ShortTermLoan", "LongTermLoan", "BondsPayable", "LeaseLiabilities")
-            )
             ca_raw = _safe_float(bs_r.get("TotalCurrentAssets")) or 0.0
             cl_raw = _safe_float(bs_r.get("TotalCurrentLiability")) or 0.0
             nca_raw = _safe_float(bs_r.get("TotalNonCurrentAssets")) or 0.0
             ncl_raw = _safe_float(bs_r.get("TotalNonCurrentLiability")) or 0.0
-            assets_raw = _safe_float(bs_r.get("TotalAssets"))
-            if assets_raw is None:
-                assets_raw = ca_raw + nca_raw
             liab_raw = _safe_float(bs_r.get("TotalLiability"))
             if liab_raw is None:
                 liab_raw = cl_raw + ncl_raw
             eq_raw = _safe_float(bs_r.get("SeWithoutMinority"))
             if eq_raw is None:
                 eq_raw = _safe_float(bs_r.get("TotalEquity")) or 0.0
+            tot_eq_raw = _safe_float(bs_r.get("TotalEquity"))
+            if tot_eq_raw is None:
+                tot_eq_raw = eq_raw
+            assets_raw = _safe_float(bs_r.get("TotalAssets"))
+            if assets_raw is None or assets_raw <= 0:
+                if (ca_raw + nca_raw) > 0:
+                    assets_raw = ca_raw + nca_raw
+                elif liab_raw and liab_raw > 0 and tot_eq_raw and tot_eq_raw > 0:
+                    assets_raw = liab_raw + tot_eq_raw
+                else:
+                    assets_raw = 0.0
+            st_raw = _safe_float(bs_r.get("ShortTermLoan")) or 0.0
+            if liab_raw and liab_raw > 0 and st_raw > liab_raw * 1.001:
+                st_raw = 0.0
+            lt_raw = sum(
+                _safe_float(bs_r.get(k)) or 0.0
+                for k in ("LongTermLoan", "BondsPayable", "LeaseLiabilities")
+            )
+            st_debt_raw = st_raw
+            lt_debt_raw = lt_raw
+            debt_raw = st_raw + lt_raw
             gw_raw = _safe_float(bs_r.get("Goodwill"))
             if gw_raw is None:
                 gw_raw = _safe_float(bs_r.get("GoodWill")) or 0.0
@@ -586,6 +606,8 @@ def extract_cn_hk_checkpoints(
         return {
             "cash_raw": cash_raw,
             "debt_raw": debt_raw,
+            "st_debt_raw": st_debt_raw,
+            "lt_debt_raw": lt_debt_raw,
             "ca_raw": ca_raw,
             "cl_raw": cl_raw,
             "assets_raw": float(assets_raw or 0.0),
@@ -757,8 +779,8 @@ def extract_cn_hk_checkpoints(
                 "long_term_marketable_securities": 0.0,
                 "long_term_investments": round(bm["lt_inv_raw"] / YI, 4),
                 "cash_includes_st": True,
-                "short_term_debt": 0.0,
-                "long_term_debt": round(bm["debt_raw"] / YI, 4),
+                "short_term_debt": round(bm["st_debt_raw"] / YI, 4),
+                "long_term_debt": round(bm["lt_debt_raw"] / YI, 4),
                 "total_debt": round(bm["debt_raw"] / YI, 4),
                 "total_assets": round(bm["assets_raw"] / YI, 4),
                 "total_liabilities": round(bm["liab_raw"] / YI, 4),

@@ -844,3 +844,55 @@ def test_unreported_operating_income_and_noncash_ni_dip_not_false_cyclical_while
     ev_loss = v2_fcf_valuation.evaluate_v2_checkpoint(cp_loss)
     assert "RED_CYCLICAL_OR_BLIND_BOX" in ev_loss["red_flags"]
     assert ev_loss["qualified"] is False
+
+
+def test_v23_heavy_liability_slow_turn_flags_fragile_debt_even_when_reported_net_debt_zero():
+    hist = _make_fy_history(
+        years=8, rev_start=200.0, rev_growth=0.08, ni_margin=0.15,
+        ocf_to_ni=1.5, capex_to_ocf=0.10,
+        equity_val=400.0, debt_val=550.0, cash_val=600.0,
+    )
+    cp = _make_v2_checkpoint(
+        fy_history=hist,
+        ttm_rev=400.0,
+        ttm_op=80.0,
+        ttm_ni=60.0,
+        ttm_ocf=90.0,
+        ttm_capex=9.0,
+        cash_eq=600.0,
+        total_debt=550.0,
+        total_assets=3200.0,
+        total_liabilities=2800.0,
+        total_equity=400.0,
+        ca=2800.0,
+        cl=2000.0,
+    )
+    ev = v2_fcf_valuation.evaluate_v2_checkpoint(cp)
+    assert "RED_FRAGILE_DEBT" in ev["red_flags"]
+    assert ev["qualified"] is False
+
+
+def test_v23_high_liability_fast_turn_buyback_compounder_not_false_flagged():
+    hist = _make_fy_history(
+        years=8, rev_start=600.0, rev_growth=0.07, ni_margin=0.18,
+        ocf_to_ni=1.20, capex_to_ocf=0.10,
+        equity_val=20.0, debt_val=200.0, cash_val=60.0,
+    )
+    cp = _make_v2_checkpoint(
+        fy_history=hist,
+        ttm_rev=1000.0,
+        ttm_op=220.0,
+        ttm_ni=180.0,
+        ttm_ocf=180.0,
+        ttm_capex=20.0,
+        cash_eq=60.0,
+        total_debt=200.0,
+        total_assets=500.0,
+        total_liabilities=480.0,
+        total_equity=20.0,
+        ca=220.0,
+        cl=180.0,
+    )
+    ev = v2_fcf_valuation.evaluate_v2_checkpoint(cp)
+    assert "RED_FRAGILE_DEBT" not in ev["red_flags"]
+    assert ev["qualified"] is True

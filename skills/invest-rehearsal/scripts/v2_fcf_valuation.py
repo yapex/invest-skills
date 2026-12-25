@@ -142,6 +142,7 @@ def evaluate_v2_checkpoint(
     total_assets = float(fin.get("total_assets") or 0.0)
     total_liabilities = float(fin.get("total_liabilities") or 0.0)
     total_equity = float(fin.get("total_equity") or 0.0)
+    current_assets = float(fin.get("current_assets") or 0.0)
     goodwill = max(0.0, float(fin.get("goodwill") or 0.0))
     intangibles = max(0.0, float(fin.get("intangibles") or 0.0))
 
@@ -172,6 +173,18 @@ def evaluate_v2_checkpoint(
     if len(hist_all) < 5:
         red_flags.append("RED_UNPROVEN")
 
+    heavy_liab_slow_turn = (
+        total_assets > 0.0
+        and (total_liabilities / total_assets > 0.78)
+        and (
+            ttm_rev <= 0.0
+            or (
+                (total_liabilities / ttm_rev > 2.8)
+                and (max(0.0, current_assets - broad_cash) / ttm_rev > 1.5)
+            )
+        )
+    )
+    fragile_debt_net = False
     if net_debt > 0.0:
         stressed_int = max(ttm_int, total_debt * (max(0.0, rf) + 0.025))
         coverage_base = max(fcf_3y + ttm_int, ttm_op, 0.0)
@@ -189,8 +202,9 @@ def evaluate_v2_checkpoint(
             and (fcf_3y <= 0.0 or net_debt / fcf_3y > 2.0)
             and (fcf_3y <= 0.0 or (goodwill + intangibles) > 4.0 * fcf_3y or median_fcf_roic < 0.20)
         )
-        if high_nd or high_int or high_lev_assets or goodwill_bomb:
-            red_flags.append("RED_FRAGILE_DEBT")
+        fragile_debt_net = high_nd or high_int or high_lev_assets or goodwill_bomb
+    if heavy_liab_slow_turn or fragile_debt_net:
+        red_flags.append("RED_FRAGILE_DEBT")
 
     if win:
         op_margin = (
