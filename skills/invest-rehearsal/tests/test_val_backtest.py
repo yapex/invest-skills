@@ -310,7 +310,7 @@ def test_no_company_hardcoding_in_valuation_and_rehearsal_scripts():
     pat = re.compile(r"us_aapl|usAAPL|usKO|usIBM|usKHC|茅台|腾讯|泡泡玛特|分众")
     targets = list(VALUATION_SCRIPTS.glob("*.py")) + [
         SCRIPTS_DIR / name
-        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py", "pit_cn_hk_data.py", "bayes_rules.py")
+        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py", "pit_cn_hk_data.py", "bayes_rules.py", "v2_fcf_valuation.py")
         if (SCRIPTS_DIR / name).is_file()
     ]
     hits = []
@@ -697,5 +697,160 @@ def test_idle_cash_accrues_short_term_tbill_while_tier1_and_dcf_use_10y():
     assert res["mode_a"]["final_nav"] == pytest.approx(res["tbill_final_nav"], abs=1e-4)
     assert res["mode_b"]["final_nav"] == pytest.approx(res["tbill_final_nav"], abs=1e-4)
     assert res["mode_a"]["beat_tier1"] is False
+
+
+def test_split_on_t_plus_1_and_mid_quarter_scales_shares_and_sell_anchor():
+    probe = _make_checkpoint("2022-01-03", ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)
+    pre_lines = val_backtest.compute_valuation_lines(probe, _stock_meta("core", "high"))
+    post_fair_5x = pre_lines["fair_buy_line"] / 5.0
+    post_sell_5x = pre_lines["sell_line"] / 5.0
+    expensive_post_split = post_fair_5x * 1.40
+
+    # Case A: Filing filed on bars[0], 5:1 split lands on T+1 decision date (bars[1] == start_idx).
+    # Unadjusted price looks cheap vs pre-split fair line, but is 1.40x post-split fair line => 0 buys.
+    bars_a = _make_daily_bars(
+        "2022-01-03",
+        30,
+        unadj_fn=lambda i: pre_lines["fair_buy_line"] * 1.40 if i == 0 else expensive_post_split,
+        adj_fn=lambda i: expensive_post_split,
+        rf=0.02,
+        splits={1: 5.0},
+    )
+    cps_a = [_make_checkpoint(bars_a[0]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)]
+    res_a = val_backtest.simulate_single_stock(_stock_meta("core", "high"), bars_a, cps_a)
+    assert res_a["mode_a"]["buy_events"] == 0
+    assert res_a["mode_b"]["buy_events"] == 0
+    assert res_a["recent_filings"][0]["fair"] == pytest.approx(post_fair_5x, rel=1e-2)
+    assert res_a["recent_filings"][0]["sell"] == pytest.approx(post_sell_5x, rel=1e-2)
+
+    # Case B: Reverse split (0.2) mid-quarter while holding => 0 fake sells; then 4:1 forward split + real rally => 4 sells.
+    heavy_px = pre_lines["heavy_buy_line"] * 0.85
+    def px_rev(i: int) -> float:
+        return heavy_px if i < 10 else heavy_px * 5.0
+
+    bars_b = _make_daily_bars("2022-01-03", 30, unadj_fn=px_rev, adj_fn=lambda i: heavy_px, rf=0.02, splits={10: 0.2})
+    cps_b = [_make_checkpoint(bars_b[0]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)]
+    res_b = val_backtest.simulate_single_stock(_stock_meta("core", "high"), bars_b, cps_b)
+    assert res_b["mode_b"]["buy_events"] == 1
+    assert res_b["mode_b"]["sell_events"] == 0
+
+    rally_after_4x = (pre_lines["sell_line"] / 4.0) * 1.55
+    def unadj_fwd(i: int) -> float:
+        return heavy_px if i < 10 else (heavy_px / 4.0 if i < 15 else rally_after_4x)
+
+    def adj_fwd(i: int) -> float:
+        return heavy_px if i < 15 else rally_after_4x * 4.0
+
+    bars_c = _make_daily_bars("2022-01-03", 30, unadj_fn=unadj_fwd, adj_fn=adj_fwd, rf=0.02, splits={10: 4.0})
+    res_c = val_backtest.simulate_single_stock(_stock_meta("core", "high"), bars_c, cps_b)
+    assert res_c["mode_b"]["sell_events"] == 4
+    assert res_c["mode_b"]["final_deployed_pct"] == 0.0
+
+
+def test_diagnose_missed_buys_computes_closest_and_median_fair_gap():
+    meta = _stock_meta("core", "high")
+    probe = _make_checkpoint("2022-01-03", ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)
+    lines = val_backtest.compute_valuation_lines(probe, meta)
+    fair = lines["fair_buy_line"]
+    mults = [1.80, 1.40, 1.08, 1.50, 1.60, 1.25]
+
+    bars = _make_daily_bars("2022-01-03", 180, unadj_fn=lambda i: fair * mults[min(i // 25, 5)], adj_fn=lambda i: fair * mults[min(i // 25, 5)], rf=0.02)
+    cps = [_make_checkpoint(bars[idx * 25]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02) for idx in range(6)]
+    diag = val_backtest.diagnose_missed_buys(meta, bars, cps)
+    assert diag["valid_filings"] == 6
+    assert diag["min_px_to_fair"] == pytest.approx(1.08, rel=1e-2)
+    assert diag["closest_date"] == bars[51]["date"]
+    assert diag["median_px_to_fair"] == pytest.approx(1.45, rel=1e-2)
+    assert diag["within_15pct_count"] == 1
+
+
+def test_belief_gate_volatile_exemption_skips_volatile_but_blocks_core():
+    deteriorating_fy = [
+        {"fy": 2019, "revenue": 1000.0, "net_income": 200.0},
+        {"fy": 2020, "revenue": 900.0, "net_income": 150.0},
+        {"fy": 2021, "revenue": 800.0, "net_income": 100.0},
+    ]
+    bars = _make_daily_bars("2022-01-03", 180, unadj_fn=lambda i: 40.0, adj_fn=lambda i: 40.0, rf=0.02)
+    cps = [
+        _make_checkpoint(bars[idx * 25]["date"], ni_yi=70.0, shares_yi=10.0, div_yi=0.0, rf_10y=0.02, fy_history=deteriorating_fy)
+        for idx in range(6)
+    ]
+    r_vol = val_backtest.simulate_single_stock(
+        _stock_meta("volatile", "normal"), bars, cps, use_belief_gate=True, belief_exempt_tiers=("volatile",)
+    )
+    r_core = val_backtest.simulate_single_stock(
+        _stock_meta("core", "normal"), bars, cps, use_belief_gate=True, belief_exempt_tiers=("volatile",)
+    )
+    assert r_vol["belief_blocked_buys"] == 0
+    assert r_vol["mode_a"]["buy_events"] > 1
+    assert r_vol["mode_a"]["max_deployed_pct"] > r_core["mode_a"]["max_deployed_pct"]
+    assert r_core["belief_blocked_buys"] >= 4
+    # Filing 1 transitions P_0=0.65 -> 0.404 (CAUTIOUS, 1 bullet cap); filings 2-6 hit STOP_BUY (<0.40)
+    assert r_core["mode_a"]["buy_events"] == 1
+    assert r_core["mode_a"]["final_bullets_pct"] == pytest.approx(12.5, abs=1e-3)
+
+
+def test_high_certainty_core_floor_preserves_min_core_slice_and_resets_only_on_rebuy():
+    probe = _make_checkpoint("2022-01-03", ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)
+    meta_high = _stock_meta("core", "high")
+    meta_norm = _stock_meta("core", "normal")
+    lines_h = val_backtest.compute_valuation_lines(probe, meta_high)
+    lines_n = val_backtest.compute_valuation_lines(probe, meta_norm)
+    heavy_h = lines_h["heavy_buy_line"] * 0.85
+    heavy_n = lines_n["heavy_buy_line"] * 0.85
+
+    def make_rally(heavy: float, sell_anchor: float):
+        def fn(i: int) -> float:
+            if i < 40:
+                return heavy
+            if i < 55:
+                return sell_anchor * 1.80
+            return sell_anchor * 2.50
+        return fn
+
+    bars_h = _make_daily_bars("2022-01-03", 70, unadj_fn=make_rally(heavy_h, lines_h["sell_line"]), adj_fn=make_rally(heavy_h, lines_h["sell_line"]), rf=0.02)
+    cps_h = [_make_checkpoint(bars_h[idx * 8]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02) for idx in range(4)]
+    res_h = val_backtest.simulate_single_stock(meta_high, bars_h, cps_h, high_certainty_min_core_pct=25.0)
+    mb_h = res_h["mode_b"]
+    assert mb_h["sell_events"] == 4
+    assert mb_h["final_bullets_pct"] == pytest.approx(25.0, abs=1e-3)
+    assert mb_h["final_deployed_pct"] > 0.0
+    assert mb_h["total_sell_cycles"] == 1
+
+    # Normal certainty still liquidates to 0% at L4 even with high_certainty_min_core_pct=25.0
+    bars_n = _make_daily_bars("2022-01-03", 70, unadj_fn=make_rally(heavy_n, lines_n["sell_line"]), adj_fn=make_rally(heavy_n, lines_n["sell_line"]), rf=0.02)
+    cps_n = [_make_checkpoint(bars_n[idx * 8]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02) for idx in range(4)]
+    res_n = val_backtest.simulate_single_stock(meta_norm, bars_n, cps_n, high_certainty_min_core_pct=25.0)
+    assert res_n["mode_b"]["sell_events"] == 4
+    assert res_n["mode_b"]["final_bullets_pct"] == pytest.approx(0.0, abs=1e-3)
+    assert res_n["mode_b"]["final_deployed_pct"] == 0.0
+
+
+def test_sell_ablation_runner_selects_us_winner_and_evaluates_holdout():
+    probe = _make_checkpoint("2022-01-03", ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)
+    meta = {**_stock_meta("core", "high"), "group": "A_quality"}
+    lines = val_backtest.compute_valuation_lines(probe, meta)
+    heavy = lines["heavy_buy_line"] * 0.85
+
+    def px(i: int) -> float:
+        return heavy if i < 40 else lines["sell_line"] * 2.20
+
+    bars = _make_daily_bars("2022-01-03", 70, unadj_fn=px, adj_fn=px, rf=0.02)
+    cps = [_make_checkpoint(bars[idx * 8]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02) for idx in range(4)]
+    uni = [meta]
+    dmap = {meta["symbol"]: (bars, cps)}
+    out = val_backtest.run_sell_ablation(uni, dmap, holdout_universe=uni, holdout_data_map=dmap, label="test_sell")
+    assert set(out["arms"].keys()) == {
+        "S0_base",
+        "S1_wide",
+        "S2_core25",
+        "S3_core50",
+        "S4_wide_core25",
+        "S5_wide_core25_t65",
+    }
+    assert out["selected_arm"] in out["arms"]
+    assert "holdout" in out and out["holdout"]["verdict"] in ("KEEP", "DISCARD")
+    md = val_backtest.render_sell_ablation_report(out)
+    assert "S0_base" in md and "S5_wide_core25_t65" in md and out["selected_arm"] in md
 
 
