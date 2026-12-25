@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -69,10 +70,30 @@ def _resolve_cmd(cmd: Optional[Sequence[str]] = None) -> list[str]:
     env_cmd = os.environ.get("WESTOCK_CMD", "").strip()
     if env_cmd:
         return shlex.split(env_cmd)
+    global_bin = shutil.which(_WESTOCK_PKG)
+    if global_bin:
+        return [global_bin]
     cached_bin = _find_cached_westock_bin()
     if cached_bin:
         return [cached_bin]
     return list(DEFAULT_WESTOCK_CMD)
+
+
+def westock_runtime_status() -> dict[str, Any]:
+    """Inspect the resolved westock CLI command and whether its executable is runnable."""
+    cmd = _resolve_cmd()
+    exe = cmd[0] if cmd else ""
+    available = bool(
+        exe
+        and (
+            (Path(exe).is_file() and os.access(exe, os.X_OK))
+            or shutil.which(exe) is not None
+        )
+    )
+    return {
+        "available": available,
+        "cmd": cmd,
+    }
 
 
 def _parse_rows(raw_stdout: str) -> list[Any]:

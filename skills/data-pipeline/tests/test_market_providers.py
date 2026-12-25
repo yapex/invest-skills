@@ -213,6 +213,48 @@ def test_westock_research_rating_split_and_events_and_notice():
     assert len(fil_env.data["items"]) == 1
 
 
+def test_westock_resolve_cmd_prefers_global_bin_and_runtime_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from providers import westock
+
+    fake_bin = tmp_path / "westock-data-skillhub"
+    fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    # 1. WESTOCK_CMD unset + global binary on PATH -> prefers global bin before cache/npx
+    monkeypatch.delenv("WESTOCK_CMD", raising=False)
+    monkeypatch.setattr(
+        westock.shutil,
+        "which",
+        lambda name: str(fake_bin) if name == "westock-data-skillhub" else None,
+    )
+    monkeypatch.setattr(
+        westock,
+        "_find_cached_westock_bin",
+        lambda: (_ for _ in ()).throw(AssertionError("should not probe npx cache when global bin exists")),
+    )
+    assert westock._resolve_cmd() == [str(fake_bin)]
+    assert westock.westock_runtime_status() == {"available": True, "cmd": [str(fake_bin)]}
+
+    # 2. WESTOCK_CMD points to nonexistent path -> honored as-is, available is False
+    missing_cmd = "/nonexistent/westock-data-skillhub"
+    monkeypatch.setenv("WESTOCK_CMD", missing_cmd)
+    monkeypatch.setattr(westock.shutil, "which", lambda _name: None)
+    assert westock._resolve_cmd() == [missing_cmd]
+    status_missing = westock.westock_runtime_status()
+    assert status_missing["available"] is False
+    assert status_missing["cmd"] == [missing_cmd]
+
+    # 3. WESTOCK_CMD unset, no global bin, no npx, no cache -> falls back to npx, available is False
+    monkeypatch.delenv("WESTOCK_CMD", raising=False)
+    monkeypatch.setattr(westock.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(westock, "_find_cached_westock_bin", lambda: None)
+    status_absent = westock.westock_runtime_status()
+    assert status_absent["available"] is False
+    assert status_absent["cmd"][0] == "npx"
+
+
 # ---------------------------------------------------------------------------
 # 2. HithinkProvider
 # ---------------------------------------------------------------------------

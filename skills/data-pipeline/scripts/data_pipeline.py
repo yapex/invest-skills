@@ -42,6 +42,7 @@ from core.io_utils import atomic_write_json  # noqa: E402
 from core.protocol import CallerError  # noqa: E402
 from core.symbols import canonical_symbol  # noqa: E402
 from providers.registry import DOMAIN_CHAINS, build_engine  # noqa: E402
+from providers.westock import westock_runtime_status  # noqa: E402
 from storage.invest_db import InvestDbStore  # noqa: E402
 from storage.ir_materials import IrMaterialsStore  # noqa: E402
 from tools.quote_verify import verify_report_file  # noqa: E402
@@ -603,6 +604,7 @@ def _cmd_doctor(args: argparse.Namespace, cfg: PipelineConfig) -> int:
         shared_ok = False
 
     eng = build_engine(cfg, use_cache=False, use_archive=False)
+    westock_status = westock_runtime_status()
     report = {
         "python": sys.version.split()[0],
         "config": {
@@ -622,6 +624,8 @@ def _cmd_doctor(args: argparse.Namespace, cfg: PipelineConfig) -> int:
         },
         "tools": {
             "npx_available": shutil.which("npx") is not None,
+            "westock_available": westock_status["available"],
+            "westock_cmd": westock_status["cmd"],
         },
         "providers": sorted(eng.providers.keys()),
         "domain_chains": DOMAIN_CHAINS,

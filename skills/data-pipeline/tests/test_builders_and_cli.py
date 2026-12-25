@@ -881,6 +881,9 @@ def test_cli_help_and_doctor(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     payload = json.loads(capsys.readouterr().out)
     assert payload["invest_shared"]["ok"] is True
     assert len(payload["providers"]) == 14
+    assert isinstance(payload["tools"]["westock_available"], bool)
+    assert isinstance(payload["tools"]["westock_cmd"], list)
+    assert len(payload["tools"]["westock_cmd"]) >= 1
 
 
 def test_phase4_hygiene_no_forbidden_tokens() -> None:
