@@ -70,10 +70,12 @@ def _norm_fy_history(fy_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         debt = float(r.get("total_debt") or 0.0)
         cash = float(r.get("broad_cash") or 0.0)
         sh_norm = float(r.get("shares_norm") or 0.0)
+        op_reported = bool(r["op_reported"]) if "op_reported" in r else not (op == 0.0 and abs(ni) > 1e-9)
         rows.append({
             "fy": int(r["fy"]),
             "revenue": rev,
             "operating_profit": op,
+            "op_reported": op_reported,
             "net_income": ni,
             "ocf": ocf,
             "capex": cap,
@@ -191,6 +193,14 @@ def evaluate_v2_checkpoint(
             red_flags.append("RED_FRAGILE_DEBT")
 
     if win:
+        op_margin = (
+            (ttm_op / ttm_rev)
+            if (ttm_rev > 0.0 and ttm_op > 0.0)
+            else (
+                sum(r["operating_profit"] for r in win[-3:])
+                / max(1e-6, sum(r["revenue"] for r in win[-3:]))
+            )
+        )
         self_funded_expansion = (
             fcf_to_ni >= 0.45
             and neg_fcf_years == 0
@@ -199,19 +209,46 @@ def evaluate_v2_checkpoint(
             and capex_to_ocf <= 0.58
             and (rev_cagr is not None and rev_cagr >= 0.08)
         )
+        ocf_to_ni = (sum_ocf / sum_ni) if sum_ni > 0.0 else 0.0
+        cash_cow_high_da = (
+            ocf_to_ni >= 2.10
+            and fcf_to_ni >= 0.60
+            and (net_debt <= 0.0 or (fcf_3y > 0.0 and net_debt / fcf_3y <= 1.0))
+            and op_margin >= 0.14
+            and capex_to_ocf <= 0.74
+            and recent_neg_fcf <= 1
+            and ttm_fcf > 0.0
+            and fcf_3y > 0.0
+            and median_fcf_roic >= 0.085
+        )
+        wc_timing_strong_cum_fcf = (
+            fcf_to_ni >= 0.90
+            and net_debt <= 0.0
+            and capex_to_ocf <= 0.35
+            and fcf_3y > 0.0
+            and ttm_fcf > 0.0
+            and neg_fcf_years <= 3
+            and recent_neg_fcf <= 2
+        )
+        eff_cap_limit = 0.74 if cash_cow_high_da else 0.60
+        eff_roic_min = 0.085 if cash_cow_high_da else 0.10
         too_many_neg_fcf = (
-            recent_neg_fcf >= 2
-            or neg_fcf_years >= 3
-            or (neg_fcf_years >= 2 and fcf_to_ni < 0.80)
+            False
+            if wc_timing_strong_cum_fcf
+            else (
+                recent_neg_fcf >= 2
+                or neg_fcf_years >= 3
+                or (neg_fcf_years >= 2 and fcf_to_ni < 0.80)
+            )
         )
         if (
             sum_ni <= 0.0
             or sum_fcf <= 0.0
             or (fcf_to_ni < 0.55 and not self_funded_expansion)
             or sum_ocf <= 0.0
-            or capex_to_ocf > 0.60
+            or capex_to_ocf > eff_cap_limit
             or too_many_neg_fcf
-            or median_fcf_roic < 0.10
+            or median_fcf_roic < eff_roic_min
         ):
             red_flags.append("RED_POOR_FCF")
 
@@ -221,20 +258,23 @@ def evaluate_v2_checkpoint(
     cyclical_crash = False
     for r in hist_10:
         rev_drop = pk_rev > 0.0 and r["revenue"] < 0.70 * pk_rev
-        full_year_loss = (pk_ni > 0.0 and r["net_income"] <= 0.0) or (pk_op > 0.0 and r["operating_profit"] <= 0.0)
+        op_loss = r["op_reported"] and pk_op > 0.0 and r["operating_profit"] <= 0.0
+        ni_loss = pk_ni > 0.0 and r["net_income"] <= 0.0
+        full_year_loss = ni_loss or op_loss
         core_profit_collapse = (
             (r["operating_profit"] < 0.45 * pk_op)
-            if pk_op > 0.0
+            if (r["op_reported"] and pk_op > 0.0)
             else (pk_ni > 0.0 and r["net_income"] < 0.45 * pk_ni)
         )
         profit_and_fcf_collapse = core_profit_collapse and (pk_fcf > 0.0 and r["fcf"] < 0.60 * pk_fcf)
-        if pk_ni > 0.0 and r["net_income"] < 0.40 * pk_ni:
+        if pk_ni > 0.0 and r["net_income"] < 0.40 * pk_ni and (pk_fcf <= 0.0 or r["fcf"] < 0.75 * pk_fcf):
             severe_ni_years += 1
         if rev_drop or full_year_loss or profit_and_fcf_collapse or severe_ni_years >= 2:
             cyclical_crash = True
             break
         pk_rev = max(pk_rev, r["revenue"])
-        pk_op = max(pk_op, r["operating_profit"])
+        if r["op_reported"]:
+            pk_op = max(pk_op, r["operating_profit"])
         pk_ni = max(pk_ni, r["net_income"])
         pk_fcf = max(pk_fcf, r["fcf"])
     if cyclical_crash:

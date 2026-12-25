@@ -641,3 +641,206 @@ def test_hk_missing_purcapitalassents_falls_back_to_negative_cfi():
     assert fy14["ttm_fcf"] == pytest.approx(120.0)
     assert fy15["ttm_capex"] == pytest.approx(110.0)
     assert fy15["ttm_fcf"] == pytest.approx(30.0)
+
+
+def test_high_da_zero_debt_cash_cow_passes_while_thin_margin_or_indebted_capex_blocked():
+    # High-D&A zero-debt telecom/infra cash cow (op_margin=0.16, ocf/ni=2.5, capex/ocf=0.69, fcf/ni=0.775)
+    hist_cow = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.03, ni_margin=0.13,
+        ocf_to_ni=2.5, capex_to_ocf=0.69,
+        equity_val=80.0, debt_val=0.0, cash_val=30.0,
+    )
+    for r in hist_cow:
+        r["operating_profit"] = round(r["revenue"] * 0.16, 4)
+    cp_cow = _make_v2_checkpoint(
+        fy_history=hist_cow,
+        ttm_rev=hist_cow[-1]["revenue"],
+        ttm_op=hist_cow[-1]["operating_profit"],
+        ttm_ni=hist_cow[-1]["net_income"],
+        ttm_ocf=hist_cow[-1]["ocf"],
+        ttm_capex=hist_cow[-1]["capex"],
+        cash_eq=30.0,
+        total_debt=0.0,
+        ca=50.0,
+        cl=20.0,
+    )
+    ev_cow = v2_fcf_valuation.evaluate_v2_checkpoint(cp_cow)
+    assert ev_cow["qualified"] is True
+    assert "RED_POOR_FCF" not in ev_cow["red_flags"]
+
+    # Thin-margin hypermarket with heavy capex must stay RED_POOR_FCF
+    hist_thin = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.03, ni_margin=0.025,
+        ocf_to_ni=2.0, capex_to_ocf=0.68,
+        equity_val=25.0, debt_val=0.0, cash_val=10.0,
+    )
+    for r in hist_thin:
+        r["operating_profit"] = round(r["revenue"] * 0.04, 4)
+    cp_thin = _make_v2_checkpoint(
+        fy_history=hist_thin,
+        ttm_rev=hist_thin[-1]["revenue"],
+        ttm_op=hist_thin[-1]["operating_profit"],
+        ttm_ni=hist_thin[-1]["net_income"],
+        ttm_ocf=hist_thin[-1]["ocf"],
+        ttm_capex=hist_thin[-1]["capex"],
+        cash_eq=10.0,
+        total_debt=0.0,
+        ca=20.0,
+        cl=15.0,
+    )
+    ev_thin = v2_fcf_valuation.evaluate_v2_checkpoint(cp_thin)
+    assert ev_thin["qualified"] is False
+    assert "RED_POOR_FCF" in ev_thin["red_flags"]
+
+    # Leveraged heavy-CapEx cyclical (net_debt/fcf_3y > 1.0) must stay RED_POOR_FCF
+    hist_lev = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.03, ni_margin=0.13,
+        ocf_to_ni=2.5, capex_to_ocf=0.68,
+        equity_val=80.0, debt_val=55.0, cash_val=10.0,
+    )
+    for r in hist_lev:
+        r["operating_profit"] = round(r["revenue"] * 0.18, 4)
+    cp_lev = _make_v2_checkpoint(
+        fy_history=hist_lev,
+        ttm_rev=hist_lev[-1]["revenue"],
+        ttm_op=hist_lev[-1]["operating_profit"],
+        ttm_ni=hist_lev[-1]["net_income"],
+        ttm_ocf=hist_lev[-1]["ocf"],
+        ttm_capex=hist_lev[-1]["capex"],
+        cash_eq=10.0,
+        total_debt=55.0,
+        ca=40.0,
+        cl=20.0,
+    )
+    ev_lev = v2_fcf_valuation.evaluate_v2_checkpoint(cp_lev)
+    assert ev_lev["qualified"] is False
+    assert "RED_POOR_FCF" in ev_lev["red_flags"]
+
+
+def test_wc_timing_strong_cumulative_fcf_exempt_while_cash_burners_blocked():
+    hist_wc = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.04, ni_margin=0.12,
+        ocf_to_ni=2.0, capex_to_ocf=0.18,
+        equity_val=40.0, debt_val=0.0, cash_val=30.0,
+    )
+    # 3 working-capital timing negative FCF years (2 in last 5Y), yet 8Y sum FCF/NI > 1.0 & strong recent FCF
+    for idx_neg in (0, 3, 4):
+        hist_wc[idx_neg]["ocf"] = 1.0
+        hist_wc[idx_neg]["capex"] = 2.0
+        hist_wc[idx_neg]["fcf"] = -1.0
+    for idx_hi in (1, 2, 5, 6, 7):
+        hist_wc[idx_hi]["ocf"] = round(hist_wc[idx_hi]["net_income"] * 2.4 + 2.0, 4)
+        hist_wc[idx_hi]["capex"] = 2.0
+        hist_wc[idx_hi]["fcf"] = round(hist_wc[idx_hi]["net_income"] * 2.4, 4)
+    cp_wc = _make_v2_checkpoint(
+        fy_history=hist_wc,
+        ttm_rev=hist_wc[-1]["revenue"],
+        ttm_op=hist_wc[-1]["operating_profit"],
+        ttm_ni=hist_wc[-1]["net_income"],
+        ttm_ocf=hist_wc[-1]["ocf"],
+        ttm_capex=hist_wc[-1]["capex"],
+        cash_eq=30.0,
+        total_debt=0.0,
+        ca=50.0,
+        cl=20.0,
+    )
+    ev_wc = v2_fcf_valuation.evaluate_v2_checkpoint(cp_wc)
+    assert ev_wc["qualified"] is True
+    assert "RED_POOR_FCF" not in ev_wc["red_flags"]
+
+    # Genuine cash burner (low cumulative FCF/NI + 3 neg FCF yrs) stays blocked
+    hist_burn = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.04, ni_margin=0.12,
+        ocf_to_ni=0.8, capex_to_ocf=0.40,
+        equity_val=40.0, debt_val=0.0, cash_val=30.0,
+    )
+    for idx_neg in (0, 3, 4):
+        hist_burn[idx_neg]["ocf"] = 1.0
+        hist_burn[idx_neg]["capex"] = 2.0
+        hist_burn[idx_neg]["fcf"] = -1.0
+    cp_burn = _make_v2_checkpoint(
+        fy_history=hist_burn,
+        ttm_rev=hist_burn[-1]["revenue"],
+        ttm_op=hist_burn[-1]["operating_profit"],
+        ttm_ni=hist_burn[-1]["net_income"],
+        ttm_ocf=hist_burn[-1]["ocf"],
+        ttm_capex=hist_burn[-1]["capex"],
+        cash_eq=30.0,
+        total_debt=0.0,
+        ca=50.0,
+        cl=20.0,
+    )
+    ev_burn = v2_fcf_valuation.evaluate_v2_checkpoint(cp_burn)
+    assert ev_burn["qualified"] is False
+    assert "RED_POOR_FCF" in ev_burn["red_flags"]
+
+
+def test_unreported_operating_income_and_noncash_ni_dip_not_false_cyclical_while_gaap_loss_stays_red():
+    # 1) Unreported OperatingIncome (op_reported=False / 0.0 while NI > 0) must NOT falsely trigger loss
+    hist_op = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.04, ni_margin=0.20,
+        ocf_to_ni=1.2, capex_to_ocf=0.15,
+        equity_val=60.0, debt_val=0.0, cash_val=40.0,
+    )
+    hist_op[4]["operating_profit"] = 0.0
+    hist_op[4]["op_reported"] = False
+    cp_op = _make_v2_checkpoint(
+        fy_history=hist_op,
+        ttm_rev=hist_op[-1]["revenue"],
+        ttm_op=hist_op[-1]["operating_profit"],
+        ttm_ni=hist_op[-1]["net_income"],
+        ttm_ocf=hist_op[-1]["ocf"],
+        ttm_capex=hist_op[-1]["capex"],
+        cash_eq=40.0,
+        total_debt=0.0,
+        ca=55.0,
+        cl=15.0,
+    )
+    ev_op = v2_fcf_valuation.evaluate_v2_checkpoint(cp_op)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" not in ev_op["red_flags"]
+
+    # 2) Two years with non-cash NI dip (<40% peak) while FCF remains >= 75% peak must NOT trigger severe_ni_years >= 2
+    hist_nc = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.04, ni_margin=0.20,
+        ocf_to_ni=1.2, capex_to_ocf=0.15,
+        equity_val=60.0, debt_val=0.0, cash_val=40.0,
+    )
+    hist_nc[3]["net_income"] = round(hist_nc[2]["net_income"] * 0.25, 4)
+    hist_nc[5]["net_income"] = round(hist_nc[4]["net_income"] * 0.25, 4)
+    cp_nc = _make_v2_checkpoint(
+        fy_history=hist_nc,
+        ttm_rev=hist_nc[-1]["revenue"],
+        ttm_op=hist_nc[-1]["operating_profit"],
+        ttm_ni=hist_nc[-1]["net_income"],
+        ttm_ocf=hist_nc[-1]["ocf"],
+        ttm_capex=hist_nc[-1]["capex"],
+        cash_eq=40.0,
+        total_debt=0.0,
+        ca=55.0,
+        cl=15.0,
+    )
+    ev_nc = v2_fcf_valuation.evaluate_v2_checkpoint(cp_nc)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" not in ev_nc["red_flags"]
+
+    # 3) Any full-year GAAP loss (net_income <= 0 after pk_ni > 0) must stay RED_CYCLICAL_OR_BLIND_BOX
+    hist_loss = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.04, ni_margin=0.20,
+        ocf_to_ni=1.2, capex_to_ocf=0.15,
+        equity_val=60.0, debt_val=0.0, cash_val=40.0,
+    )
+    hist_loss[4]["net_income"] = -5.0
+    cp_loss = _make_v2_checkpoint(
+        fy_history=hist_loss,
+        ttm_rev=hist_loss[-1]["revenue"],
+        ttm_op=hist_loss[-1]["operating_profit"],
+        ttm_ni=hist_loss[-1]["net_income"],
+        ttm_ocf=hist_loss[-1]["ocf"],
+        ttm_capex=hist_loss[-1]["capex"],
+        cash_eq=40.0,
+        total_debt=0.0,
+        ca=55.0,
+        cl=15.0,
+    )
+    ev_loss = v2_fcf_valuation.evaluate_v2_checkpoint(cp_loss)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in ev_loss["red_flags"]
+    assert ev_loss["qualified"] is False
