@@ -310,7 +310,7 @@ def test_no_company_hardcoding_in_valuation_and_rehearsal_scripts():
     pat = re.compile(r"us_aapl|usAAPL|usKO|usIBM|usKHC|茅台|腾讯|泡泡玛特|分众")
     targets = list(VALUATION_SCRIPTS.glob("*.py")) + [
         SCRIPTS_DIR / name
-        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py")
+        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py", "bayes_rules.py")
         if (SCRIPTS_DIR / name).is_file()
     ]
     hits = []
@@ -332,4 +332,82 @@ def test_no_company_hardcoding_in_valuation_and_rehearsal_scripts():
             if pat.search(code):
                 hits.append(f"{path.name}:{lineno}: {code[:80]}")
     assert hits == [], f"Hardcoded company references found: {hits}"
+
+
+def test_b2_belief_update_blocks_deteriorating_value_trap_and_keeps_compounder():
+    import bayes_rules
+
+    # Deteriorating value trap across 4 quarterly filings
+    bad_cp = {
+        "financials": {
+            "ttm_net_income": 40.0,
+            "ttm_revenue": 800.0,
+            "ttm_dividends": 5.0,
+            "ttm_buybacks": 0.0,
+            "total_shares": 10.6,
+        },
+        "fy_history": [
+            {"fy": 2020, "revenue": 1000.0, "net_income": 100.0},
+            {"fy": 2021, "revenue": 950.0, "net_income": 95.0},
+            {"fy": 2022, "revenue": 900.0, "net_income": 85.0},
+        ],
+    }
+    p = bayes_rules.BELIEF_PRIOR_P0
+    regime = "CONFIRMED"
+    for _ in range(4):
+        p, _, regime = bayes_rules.update_moat_belief(p, bad_cp, prev_shares=10.0)
+    assert p < 0.40
+    assert regime == "STOP_BUY"
+
+    # Full simulation check: B2 blocks buying into deteriorating trap
+    bars = _make_daily_bars("2022-01-03", 120, unadj_fn=lambda i: 20.0, adj_fn=lambda i: 20.0, rf=0.02)
+    cps_bad = []
+    for d in (0, 20, 40, 60, 80):
+        c = _make_checkpoint(bars[d]["date"], ni_yi=40.0, rf_10y=0.02, fy_history=bad_cp["fy_history"])
+        c["financials"]["ttm_revenue"] = 800.0
+        c["financials"]["ttm_dividends"] = 5.0
+        c["financials"]["total_shares"] = 10.6
+        cps_bad.append(c)
+    r_b0 = val_backtest.simulate_single_stock(_stock_meta("core", "normal"), bars, cps_bad, use_belief_gate=False)
+    r_b2 = val_backtest.simulate_single_stock(_stock_meta("core", "normal"), bars, cps_bad, use_belief_gate=True)
+    assert r_b2["belief_blocked_buys"] >= 1
+    assert r_b2["mode_a"]["buy_events"] < r_b0["mode_a"]["buy_events"]
+
+    # Healthy compounder keeps P_t >= 0.65 and still buys
+    good_cp = {
+        "financials": {
+            "ttm_net_income": 125.0,
+            "ttm_revenue": 1150.0,
+            "ttm_dividends": 30.0,
+            "ttm_buybacks": 20.0,
+            "total_shares": 9.8,
+        },
+        "fy_history": [
+            {"fy": 2020, "revenue": 900.0, "net_income": 90.0},
+            {"fy": 2021, "revenue": 1000.0, "net_income": 102.0},
+            {"fy": 2022, "revenue": 1080.0, "net_income": 115.0},
+        ],
+    }
+    pg = bayes_rules.BELIEF_PRIOR_P0
+    for _ in range(4):
+        pg, _, reg_g = bayes_rules.update_moat_belief(pg, good_cp, prev_shares=10.0)
+    assert pg >= 0.65
+    assert reg_g == "CONFIRMED"
+
+
+def test_ablation_runner_b0_vs_b2():
+    bars = _make_daily_bars("2022-01-03", 100, unadj_fn=lambda i: 100.0, adj_fn=lambda i: 100.0, rf=0.02)
+    cps = [_make_checkpoint(bars[d]["date"], rf_10y=0.02) for d in (0, 25, 50, 75)]
+    uni = [_stock_meta("core", "high")]
+    data_map = {"usTEST": (bars, cps)}
+    out = val_backtest.run_ablation(uni, data_map, label="test_offline")
+    assert set(out["arms"].keys()) == {"B0", "B2"}
+    for arm_name, payload in out["arms"].items():
+        assert payload["count"] == 1, arm_name
+        assert payload["total_data_leaks"] == 0, arm_name
+        assert "A_quality" in payload["groups"], arm_name
+    md = val_backtest.render_ablation_report(out)
+    assert "B0" in md and "B2" in md
+    assert "B1" not in md
+
 

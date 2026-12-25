@@ -42,6 +42,7 @@ for _p in (str(SCRIPTS_DIR), str(VALUATION_SCRIPTS)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import bayes_rules  # noqa: E402
 import dcf_scenario  # noqa: E402
 import pit_us_data  # noqa: E402
 from schema import resolve_ai_desk_url, resolve_work_root  # noqa: E402
@@ -108,6 +109,7 @@ def compute_valuation_lines(
     stock_meta: dict[str, Any],
     *,
     rf_override: Optional[float] = None,
+    certainty_override: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Run production R1-R4 valuation engine on one point-in-time filing checkpoint."""
     fin = checkpoint.get("financials") or {}
@@ -118,7 +120,7 @@ def compute_valuation_lines(
 
     rf_10y = float(rf_override if rf_override is not None else (checkpoint.get("rf_10y") or 0.02))
     risk_tier = str(stock_meta.get("risk_tier") or "core")
-    certainty = str(stock_meta.get("certainty_tier") or "normal")
+    certainty = str(certainty_override or stock_meta.get("certainty_tier") or "normal")
 
     g1s = dcf_scenario.derive_conservative_g1(checkpoint.get("fy_history") or [])
     g2 = 0.03
@@ -272,6 +274,7 @@ def simulate_single_stock(
     checkpoints: list[dict[str, Any]],
     *,
     sell_ladder_mults: tuple[float, ...] = DEFAULT_SELL_LADDER,
+    use_belief_gate: bool = False,
 ) -> dict[str, Any]:
     """Run Mode A (buy & hold) and Mode B (slow buy + fast price-ladder sell) on one stock."""
     if not daily_bars:
@@ -323,6 +326,11 @@ def simulate_single_stock(
     skipped_missing_ttm = 0
     skipped_neg_ni = 0
     suppressed_fake_bubble = 0
+    belief_p = bayes_rules.BELIEF_PRIOR_P0
+    min_belief_p = belief_p
+    belief_blocked_buys = 0
+    belief_cautious_filings = 0
+    share_history: list[float] = []
     total_valid_filings = 0
     n_steps = len(sell_ladder_mults)
     prev_date = d_start
@@ -346,6 +354,8 @@ def simulate_single_stock(
             rf_mult = (1.0 + max(0.0, prev_rf)) ** (cal_days / 365.25)
             stk_mult = (adj / prev_adj) if (prev_adj > 0 and adj > 0) else 1.0
             tier1_nav *= rf_mult
+            if split_ratio > 0 and abs(split_ratio - 1.0) > 1e-6 and share_history:
+                share_history = [sh * split_ratio for sh in share_history]
             for st in (st_a, st_b):
                 st["cash"] *= rf_mult
                 st["stock_val"] *= stk_mult
@@ -362,6 +372,29 @@ def simulate_single_stock(
             ni_yi = float((cp.get("financials") or {}).get("ttm_net_income") or 0.0)
             sh_yi = float((cp.get("financials") or {}).get("total_shares") or 0.0)
             pe = (unadj * sh_yi / ni_yi) if (ni_yi > 0 and sh_yi > 0) else None
+
+            # B2 sequential belief update (split-adjusted 4-filing-ago share baseline)
+            belief_regime = "CONFIRMED"
+            cert_override: Optional[str] = None
+            max_bullets_cap = 2.0
+            if use_belief_gate:
+                prev_sh_ref = share_history[-4] if len(share_history) >= 4 else None
+                if not ttm_ni_missing:
+                    belief_p, _b_tags, belief_regime = bayes_rules.update_moat_belief(
+                        belief_p, cp, prev_shares=prev_sh_ref
+                    )
+                    if belief_p < min_belief_p:
+                        min_belief_p = belief_p
+                if belief_regime == "CAUTIOUS":
+                    cert_override = "normal"
+                    max_bullets_cap = 1.0
+                    belief_cautious_filings += 1
+                elif belief_regime == "STOP_BUY":
+                    cert_override = "normal"
+                    max_bullets_cap = 0.0
+            if sh_yi > 0:
+                share_history.append(sh_yi)
+
             if ttm_ni_missing:
                 skipped_missing_ttm += 1
                 st_a["sell_anchor_s0"] = None
@@ -373,7 +406,9 @@ def simulate_single_stock(
                     "zone": "SKIP_MISSING_TTM",
                 })
             else:
-                lines = compute_valuation_lines(cp_eval, stock_meta, rf_override=rf_today)
+                lines = compute_valuation_lines(
+                    cp_eval, stock_meta, rf_override=rf_today, certainty_override=cert_override
+                )
                 if lines is None or pe is None or not (2.0 <= pe <= 200.0):
                     skipped_neg_ni += 1
                     st_a["sell_anchor_s0"] = None
@@ -412,6 +447,14 @@ def simulate_single_stock(
                         add_req = 1.0
                     elif unadj >= lines["sell_line"]:
                         zone_tag = "SELL"
+
+                    if use_belief_gate and add_req > 0:
+                        if belief_regime == "STOP_BUY":
+                            add_req = 0.0
+                            zone_tag = f"{zone_tag}_BLOCKED"
+                            belief_blocked_buys += 1
+                        else:
+                            add_req = min(add_req, max_bullets_cap)
 
                     for is_b, st in ((False, st_a), (True, st_b)):
                         if st["bullets_used"] < TOTAL_BULLETS - 1e-9:
@@ -564,6 +607,11 @@ def simulate_single_stock(
         "skipped_neg_ni_filings": skipped_neg_ni,
         "skipped_missing_ttm_filings": skipped_missing_ttm,
         "suppressed_fake_bubble_filings": suppressed_fake_bubble,
+        "use_belief_gate": use_belief_gate,
+        "final_belief_p": round(belief_p, 4),
+        "min_belief_p": round(min_belief_p, 4),
+        "belief_blocked_buys": belief_blocked_buys,
+        "belief_cautious_filings": belief_cautious_filings,
         "data_leaks": data_leaks,
         "tier1_final_nav": round(tier1_final, 4),
         "tier1_cagr": round(tier1_cagr, 4) if tier1_cagr is not None else None,
@@ -1088,7 +1136,7 @@ def render_backtest_report(results: list[dict[str, Any]], audit_map: dict[str, A
             f"{r['valid_filings']} / {r['skipped_neg_ni_filings']} / {r.get('skipped_missing_ttm_filings', 0)} / {r.get('suppressed_fake_bubble_filings', 0)} | {r['data_leaks']} |"
         )
     lines.append("")
-    lines.append("> 注：本报告为离线机械定量回溯（零 LLM 介入，风险档与确定性档按注册表预设），C 组（价值陷阱）刻意不加 3R 护城河拦截门，用以量化护城河定级的防守价值。后续将在本基线上单独开展贝叶斯 `B1`/`B2` 对照实验。")
+    lines.append("> 注：本报告为离线机械定量回溯（零 LLM 介入，风险档与确定性档按注册表预设），C 组（价值陷阱）默认不加 3R 护城河拦截门，用以量化护城河定级的防守价值；可通过 `--belief-gate` 或 `ablate` 子命令启用/对照 `B2` 序贯信念停买门。")
     return "\n".join(lines) + "\n"
 
 
@@ -1111,6 +1159,100 @@ def _deliver_inbox(md_path: Path, *, title: str, source_key: str) -> dict[str, A
         return json.loads(resp.read().decode("utf-8"))
 
 
+def run_ablation(
+    universe: list[dict[str, Any]],
+    data_map: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    *,
+    sell_ladder_mults: tuple[float, ...] = DEFAULT_SELL_LADDER,
+    label: str = "us_stage3_bayes_v1",
+) -> dict[str, Any]:
+    """Run controlled 2-arm comparison (B0 baseline vs B2 sequential belief gate) on cached PIT data."""
+    specs = (
+        ("B0", False),
+        ("B2", True),
+    )
+    arms: dict[str, Any] = {}
+    for arm_name, use_belief in specs:
+        res_list: list[dict[str, Any]] = []
+        for row in universe:
+            bars, cps = data_map[str(row["symbol"])]
+            res_list.append(
+                simulate_single_stock(
+                    row,
+                    bars,
+                    cps,
+                    sell_ladder_mults=sell_ladder_mults,
+                    use_belief_gate=use_belief,
+                )
+            )
+        arms[arm_name] = {
+            "use_belief_gate": use_belief,
+            "count": len(res_list),
+            "total_data_leaks": sum(r["data_leaks"] for r in res_list),
+            "groups": {
+                g: {
+                    "mode_a": _summarize_group([r for r in res_list if r["group"] == g], "mode_a"),
+                    "mode_b": _summarize_group([r for r in res_list if r["group"] == g], "mode_b"),
+                }
+                for g in ("A_quality", "B_cyclical", "C_value_trap")
+            },
+            "results": res_list,
+        }
+    return {"label": label, "generated_at": _now_ts(), "arms": arms}
+
+
+def render_ablation_report(ablation: dict[str, Any]) -> str:
+    label = ablation["label"]
+    arms = ablation["arms"]
+    lines = [
+        f"# Stage 3 贝叶斯信念门对照实验报告（`{label}` / `B0 vs B2`）",
+        "",
+        f"- **生成时间**：`{ablation['generated_at']}`",
+        "- **实验臂定义**（严格锁定 R1–R4、反假泡沫护栏与 8 份子弹慢买 + 4 档阶梯快卖，仅开关 `B2`）：",
+        "  - `B0`：生产确定性基线（`derive_conservative_g1` + 无信念门）",
+        "  - `B2`：季报财务证据序贯贝叶斯信念门（`P_0=0.65`；`<0.40` 停买，`[0.40,0.65)` 严折扣限 1 份）",
+        "",
+        "## 一、分组双臂汇总（Mode A 长持 vs Mode B 阶梯卖）",
+        "",
+        "| 分组 | 模式 | 实验臂 | 赢美债 | 赢标普TR | 均值净值 | 均值CAGR | 已投均值XIRR | 均值回撤 | 均值最高仓位 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for grp in ("A_quality", "B_cyclical", "C_value_trap"):
+        for mode, m_lbl in (("mode_a", "A·长持"), ("mode_b", "B·阶梯卖")):
+            for arm_name in ("B0", "B2"):
+                s = (arms[arm_name]["groups"].get(grp) or {}).get(mode) or {}
+                if not s:
+                    continue
+                lines.append(
+                    f"| {GROUP_LABELS[grp]} | {m_lbl} | `{arm_name}` | "
+                    f"{s['win_tier1']}/{s['n']} ({s['win_tier1_rate']:.0%}) | "
+                    f"{s['win_tier2']}/{s['n']} ({s['win_tier2_rate']:.0%}) | "
+                    f"{s['avg_nav']:.2f} | {_fmt_pct(s['avg_cagr'])} | {_fmt_pct(s['avg_xirr'])} | "
+                    f"{_fmt_pct_plain(s['avg_mdd'])} | {s['avg_max_deployed_pct']:.1f}% |"
+                )
+
+    lines.extend([
+        "",
+        "## 二、逐票关键对照（Mode A / Mode B 净值与 B2 信念拦截）",
+        "",
+        "| 分组 | 代码 | `B0` A/B | `B2` A/B | `B2` 终值/最低信念 | `B2` 拦截买次 |",
+        "|---|---|---:|---:|---|---:|",
+    ])
+    b2_map = {r["symbol"]: r for r in arms["B2"]["results"]}
+    for grp in ("A_quality", "B_cyclical", "C_value_trap"):
+        for r0 in [x for x in arms["B0"]["results"] if x["group"] == grp]:
+            sym = r0["symbol"]
+            r2 = b2_map[sym]
+            lines.append(
+                f"| {grp[0]} | `{sym}` | "
+                f"{r0['mode_a']['final_nav']:.2f}/{r0['mode_b']['final_nav']:.2f} | "
+                f"{r2['mode_a']['final_nav']:.2f}/{r2['mode_b']['final_nav']:.2f} | "
+                f"{r2['final_belief_p']:.2f} / {r2['min_belief_p']:.2f} | "
+                f"{r2['belief_blocked_buys']} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="US single-stock quarterly NAV backtest engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1123,7 +1265,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_run.add_argument("--registry", default=str(DEFAULT_REGISTRY))
     p_run.add_argument("--work-root", default="")
     p_run.add_argument("--label", default="us_phase1_v1")
+    p_run.add_argument("--belief-gate", action="store_true", help="Enable experimental B2 sequential moat-belief buy gate")
     p_run.add_argument("--deliver", action="store_true")
+
+    p_abl = sub.add_parser("ablate", help="Run controlled B0 vs B2 (moat-belief gate) ablation")
+    p_abl.add_argument("--registry", default=str(DEFAULT_REGISTRY))
+    p_abl.add_argument("--work-root", default="")
+    p_abl.add_argument("--label", default="us_stage3_bayes_v1")
+    p_abl.add_argument("--deliver", action="store_true")
 
     args = ap.parse_args(argv)
     work_root = resolve_work_root(args.work_root or None)
@@ -1136,6 +1285,41 @@ def main(argv: Optional[list[str]] = None) -> int:
     reg = load_backtest_registry(Path(args.registry))
     ladder = tuple(float(x) for x in (reg.get("sell_ladder_mults") or DEFAULT_SELL_LADDER))
     root = _bt_root(work_root)
+
+    if args.cmd == "ablate":
+        data_map: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        for row in reg["universe"]:
+            sym = str(row["symbol"])
+            bar_obj = json.loads((root / "daily_bars" / f"{sym}.json").read_text(encoding="utf-8"))
+            raw_cps = json.loads((root / "checkpoints" / f"{sym}.json").read_text(encoding="utf-8"))
+            cps = raw_cps["checkpoints"] if isinstance(raw_cps, dict) else raw_cps
+            data_map[sym] = (bar_obj["bars"], cps)
+        abl = run_ablation(reg["universe"], data_map, sell_ladder_mults=ladder, label=args.label)
+        out_json = root / f"ablation_{args.label}.json"
+        out_md = root / f"report_ablation_{args.label}.md"
+        out_json.write_text(json.dumps(abl, ensure_ascii=False, indent=2), encoding="utf-8")
+        out_md.write_text(render_ablation_report(abl), encoding="utf-8")
+        inbox = None
+        if args.deliver:
+            inbox = _deliver_inbox(
+                out_md,
+                title=f"Stage 3 贝叶斯信念门对照实验 (B0 vs B2) · {args.label}",
+                source_key=f"rehearsal://val_backtest/{args.label}",
+            )
+        print(json.dumps({
+            "label": args.label,
+            "arms": {
+                k: {
+                    "total_data_leaks": v["total_data_leaks"],
+                    "groups": v["groups"],
+                }
+                for k, v in abl["arms"].items()
+            },
+            "ablation_json": str(out_json),
+            "report_md": str(out_md),
+            "inbox": inbox,
+        }, ensure_ascii=False, indent=2))
+        return 0
     results: list[dict[str, Any]] = []
     audit_map: dict[str, Any] = {}
     for row in reg["universe"]:
@@ -1144,7 +1328,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         raw_cps = json.loads((root / "checkpoints" / f"{sym}.json").read_text(encoding="utf-8"))
         cps = raw_cps["checkpoints"] if isinstance(raw_cps, dict) else raw_cps
         audit_map[sym] = bar_obj.get("audit") or {}
-        res = simulate_single_stock(row, bar_obj["bars"], cps, sell_ladder_mults=ladder)
+        res = simulate_single_stock(
+            row,
+            bar_obj["bars"],
+            cps,
+            sell_ladder_mults=ladder,
+            use_belief_gate=bool(args.belief_gate),
+        )
         results.append(res)
 
     out_json = root / f"result_{args.label}.json"
