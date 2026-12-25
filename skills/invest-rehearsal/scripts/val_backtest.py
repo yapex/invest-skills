@@ -44,6 +44,7 @@ for _p in (str(SCRIPTS_DIR), str(VALUATION_SCRIPTS)):
 
 import bayes_rules  # noqa: E402
 import dcf_scenario  # noqa: E402
+import pit_cn_hk_data  # noqa: E402
 import pit_us_data  # noqa: E402
 from schema import resolve_ai_desk_url, resolve_work_root  # noqa: E402
 
@@ -158,7 +159,7 @@ def compute_valuation_lines(
         price=probe_px,
         payout=payout,
         rf=rf_10y,
-        ps_unit="USD",
+        ps_unit={"us": "USD", "cn": "CNY", "hk": "HKD"}.get(str(stock_meta.get("market") or "us"), "USD"),
         excess_net_cash=nc["excess_gross"],
         cash_haircut=dcf_scenario.DEFAULT_CASH_HAIRCUT,
         certainty=certainty,
@@ -318,9 +319,14 @@ def simulate_single_stock(
     st_a = _new_state()
     st_b = _new_state()
     tier1_nav = 1.0
-    sp0 = float(daily_bars[start_idx]["sp500tr"])
+    tbill_nav = 1.0
+    filings_per_year = max(1, int(stock_meta.get("filings_per_year") or 4))
+    bullet_scale = 4.0 / filings_per_year
+    t2_0 = float(daily_bars[start_idx].get("tier2_tr") or daily_bars[start_idx].get("sp500tr") or 1.0)
     adj0 = float(daily_bars[start_idx]["adj_close"])
+    fx0 = float(daily_bars[start_idx].get("fx_to_base") or 1.0)
     tier1_navs: list[float] = []
+    tbill_navs: list[float] = []
     tier2_navs: list[float] = []
     bh_navs: list[float] = []
 
@@ -336,7 +342,10 @@ def simulate_single_stock(
     n_steps = len(sell_ladder_mults)
     prev_date = d_start
     prev_adj = adj0
+    prev_fx = fx0
     prev_rf = float(daily_bars[start_idx].get("rf_10y") or 0.0)
+    raw_cash_rf0 = daily_bars[start_idx].get("cash_rf")
+    prev_cash_rf = float(raw_cash_rf0 if raw_cash_rf0 is not None else prev_rf)
     filing_summaries: list[dict[str, Any]] = []
 
     for i in range(start_idx, end_idx + 1):
@@ -345,20 +354,27 @@ def simulate_single_stock(
         cur_date = date.fromisoformat(cur_date_str)
         unadj = float(bar["unadj_close"])
         adj = float(bar["adj_close"])
+        fx_today = float(bar.get("fx_to_base") or 1.0)
         split_ratio = float(bar.get("split_ratio") or 1.0)
         rf_today = float(bar.get("rf_10y") or prev_rf)
-        sp_today = float(bar["sp500tr"])
+        raw_cash_rf = bar.get("cash_rf")
+        cash_rf_today = float(raw_cash_rf if raw_cash_rf is not None else rf_today)
+        t2_today = float(bar.get("tier2_tr") or bar.get("sp500tr") or t2_0)
 
-        # 1. Accrue returns since previous close
+        # 1. Accrue returns since previous close (idle cash -> 3M T-bill; T1 hurdle -> 10Y Treasury; FX -> base CNY)
         if i > start_idx:
             cal_days = max(0, (cur_date - prev_date).days)
             rf_mult = (1.0 + max(0.0, prev_rf)) ** (cal_days / 365.25)
-            stk_mult = (adj / prev_adj) if (prev_adj > 0 and adj > 0) else 1.0
+            cash_rf_mult = (1.0 + max(0.0, prev_cash_rf)) ** (cal_days / 365.25)
+            local_stk_mult = (adj / prev_adj) if (prev_adj > 0 and adj > 0) else 1.0
+            fx_mult = (fx_today / prev_fx) if (prev_fx > 0 and fx_today > 0) else 1.0
+            stk_mult = local_stk_mult * fx_mult
             tier1_nav *= rf_mult
+            tbill_nav *= cash_rf_mult
             if split_ratio > 0 and abs(split_ratio - 1.0) > 1e-6 and share_history:
                 share_history = [sh * split_ratio for sh in share_history]
             for st in (st_a, st_b):
-                st["cash"] *= rf_mult
+                st["cash"] *= cash_rf_mult
                 st["stock_val"] *= stk_mult
                 if split_ratio > 0 and abs(split_ratio - 1.0) > 1e-6 and st["sell_anchor_s0"] is not None:
                     st["sell_anchor_s0"] /= split_ratio
@@ -374,12 +390,12 @@ def simulate_single_stock(
             sh_yi = float((cp.get("financials") or {}).get("total_shares") or 0.0)
             pe = (unadj * sh_yi / ni_yi) if (ni_yi > 0 and sh_yi > 0) else None
 
-            # B2 sequential belief update (split-adjusted 4-filing-ago share baseline)
+            # B2 sequential belief update (split-adjusted 1Y-ago share baseline)
             belief_regime = "CONFIRMED"
             cert_override: Optional[str] = None
-            max_bullets_cap = 2.0
+            max_bullets_cap = 2.0 * bullet_scale
             if use_belief_gate:
-                prev_sh_ref = share_history[-4] if len(share_history) >= 4 else None
+                prev_sh_ref = share_history[-filings_per_year] if len(share_history) >= filings_per_year else None
                 if not ttm_ni_missing:
                     belief_p, _b_tags, belief_regime = bayes_rules.update_moat_belief(
                         belief_p, cp, prev_shares=prev_sh_ref
@@ -388,7 +404,7 @@ def simulate_single_stock(
                         min_belief_p = belief_p
                 if belief_regime == "CAUTIOUS":
                     cert_override = "normal"
-                    max_bullets_cap = 1.0
+                    max_bullets_cap = 1.0 * bullet_scale
                     belief_cautious_filings += 1
                 elif belief_regime == "STOP_BUY":
                     cert_override = "normal"
@@ -445,10 +461,10 @@ def simulate_single_stock(
                         zone_tag = "SKIP_LOW_PE"
                     elif unadj <= lines["heavy_buy_line"]:
                         zone_tag = "HEAVY"
-                        add_req = 2.0
+                        add_req = 2.0 * bullet_scale
                     elif unadj <= lines["fair_buy_line"]:
                         zone_tag = "FAIR"
-                        add_req = 1.0
+                        add_req = 1.0 * bullet_scale
                     elif unadj >= lines["sell_line"]:
                         zone_tag = "SELL"
 
@@ -550,17 +566,22 @@ def simulate_single_stock(
             if eq_wt > st["max_equity_weight_pct"]:
                 st["max_equity_weight_pct"] = eq_wt
         tier1_navs.append(tier1_nav)
-        tier2_navs.append(sp_today / sp0 if sp0 > 0 else 1.0)
-        bh_navs.append(adj / adj0 if adj0 > 0 else 1.0)
+        tbill_navs.append(tbill_nav)
+        tier2_navs.append(t2_today / t2_0 if t2_0 > 0 else 1.0)
+        bh_navs.append((adj / adj0) * (fx_today / fx0) if (adj0 > 0 and fx0 > 0) else 1.0)
 
         prev_date = cur_date
         prev_adj = adj
+        prev_fx = fx_today
         prev_rf = rf_today
+        prev_cash_rf = cash_rf_today
 
     tier1_final = tier1_navs[-1]
+    tbill_final = tbill_navs[-1]
     tier2_final = tier2_navs[-1]
     bh_final = bh_navs[-1]
     tier1_cagr = _cagr(tier1_final, span_years)
+    tbill_cagr = _cagr(tbill_final, span_years)
     tier2_cagr = _cagr(tier2_final, span_years)
     bh_cagr = _cagr(bh_final, span_years)
 
@@ -572,11 +593,11 @@ def simulate_single_stock(
             cfs.append((d_end, st["stock_val"]))
         xirr = compute_xirr(cfs)
         if final_nav >= tier2_final:
-            verdict = "优秀(赢标普TR)"
+            verdict = "优秀(赢基准T2)"
         elif final_nav >= tier1_final:
-            verdict = "合格(赢美债)"
+            verdict = "合格(赢国债T1)"
         else:
-            verdict = "不及格(输美债)"
+            verdict = "不及格(输国债T1)"
         return {
             "final_nav": round(final_nav, 4),
             "cagr": round(cagr, 4) if cagr is not None else None,
@@ -624,6 +645,8 @@ def simulate_single_stock(
         "data_leaks": data_leaks,
         "tier1_final_nav": round(tier1_final, 4),
         "tier1_cagr": round(tier1_cagr, 4) if tier1_cagr is not None else None,
+        "tbill_final_nav": round(tbill_final, 4),
+        "tbill_cagr": round(tbill_cagr, 4) if tbill_cagr is not None else None,
         "tier2_final_nav": round(tier2_final, 4),
         "tier2_cagr": round(tier2_cagr, 4) if tier2_cagr is not None else None,
         "stock_bh_final_nav": round(bh_final, 4),
@@ -681,9 +704,14 @@ def _parse_yahoo_series(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
     return rows, splits_by_date
 
 
-def _load_us10y_map(years: list[int], bt_treasury: Path, cal_treasury: Path) -> list[tuple[str, float]]:
+def _load_us_rates_map(
+    years: list[int],
+    bt_treasury: Path,
+    cal_treasury: Path,
+) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
     bt_treasury.mkdir(parents=True, exist_ok=True)
-    pts: dict[str, float] = {}
+    pts_10y: dict[str, float] = {}
+    pts_3m: dict[str, float] = {}
     for yr in years:
         cal_p = cal_treasury / f"{yr}.csv"
         if cal_p.is_file() and cal_p.stat().st_size > 100:
@@ -693,15 +721,30 @@ def _load_us10y_map(years: list[int], bt_treasury: Path, cal_treasury: Path) -> 
         reader = csv.DictReader(io.StringIO(csv_path.read_text(encoding="utf-8-sig")))
         for row in reader:
             d_raw = (row.get("Date") or "").strip()
-            y_raw = (row.get("10 Yr") or "").strip()
-            if not d_raw or not y_raw:
+            if not d_raw:
                 continue
             try:
                 iso = datetime.strptime(d_raw, "%m/%d/%Y").strftime("%Y-%m-%d")
-                pts[iso] = float(y_raw) / 100.0
             except ValueError:
                 continue
-    return sorted(pts.items(), key=lambda x: x[0])
+            y10_raw = (row.get("10 Yr") or "").strip()
+            if y10_raw:
+                try:
+                    pts_10y[iso] = float(y10_raw) / 100.0
+                except ValueError:
+                    pass
+            y3m_raw = (row.get("3 Mo") or row.get("1 Mo") or row.get("6 Mo") or "").strip()
+            if y3m_raw:
+                try:
+                    pts_3m[iso] = float(y3m_raw) / 100.0
+                except ValueError:
+                    pass
+    return sorted(pts_10y.items(), key=lambda x: x[0]), sorted(pts_3m.items(), key=lambda x: x[0])
+
+
+def _load_us10y_map(years: list[int], bt_treasury: Path, cal_treasury: Path) -> list[tuple[str, float]]:
+    pts_10y, _ = _load_us_rates_map(years, bt_treasury, cal_treasury)
+    return pts_10y
 
 
 def _merge_daily_bars(
@@ -711,12 +754,16 @@ def _merge_daily_bars(
     sp500_rows: list[dict[str, Any]],
     us10y_pts: list[tuple[str, float]],
     *,
+    us3m_pts: Optional[list[tuple[str, float]]] = None,
     end_date: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     sina_map = {str(b["date"])[:10]: float(b.get("last") or b.get("close") or 0.0) for b in sina_bars if b.get("date")}
     sp_map = {r["date"]: r["adj_close"] for r in sp500_rows}
     rf_idx = 0
     rf_cur = us10y_pts[0][1] if us10y_pts else 0.02
+    cash_list = us3m_pts or []
+    cash_idx = 0
+    cash_cur = cash_list[0][1] if cash_list else rf_cur
     sp_cur = None
 
     # Precompute future split multiplier (product of splits strictly after date d)
@@ -734,6 +781,12 @@ def _merge_daily_bars(
         while rf_idx < len(us10y_pts) and us10y_pts[rf_idx][0] <= d:
             rf_cur = us10y_pts[rf_idx][1]
             rf_idx += 1
+        if cash_list:
+            while cash_idx < len(cash_list) and cash_list[cash_idx][0] <= d:
+                cash_cur = cash_list[cash_idx][1]
+                cash_idx += 1
+        else:
+            cash_cur = rf_cur
         if d in sp_map:
             sp_cur = sp_map[d]
         if sp_cur is None:
@@ -768,6 +821,7 @@ def _merge_daily_bars(
             "adj_close": adj,
             "split_ratio": float(splits_by_date.get(d, 1.0)),
             "rf_10y": rf_cur,
+            "cash_rf": cash_cur,
             "sp500tr": sp_cur,
         })
 
@@ -942,12 +996,141 @@ def _extract_checkpoints_for_symbol(
 def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Path) -> dict[str, Any]:
     if str(DATA_PIPELINE_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(DATA_PIPELINE_SCRIPTS))
+    reg = load_backtest_registry(registry_path)
+    is_cn_hk = str(reg.get("market_scope") or "") == "cn_hk" or any(
+        str(r.get("market") or "us") in ("cn", "hk") for r in reg["universe"]
+    )
+    if is_cn_hk:
+        return _fetch_cn_hk_backtest_data(reg, work_root=work_root)
+    return _fetch_us_backtest_data(reg, work_root=work_root)
+
+
+def _fetch_cn_hk_backtest_data(reg: dict[str, Any], *, work_root: Path) -> dict[str, Any]:
+    from core.config import load_config  # noqa: E402
+    from providers.tencent_kline import TencentKline  # noqa: E402
+    from providers.westock import WestockProvider  # noqa: E402
+
+    end_date = str(reg.get("end_date") or "2025-12-31")
+    root = _bt_root(work_root)
+    for d in (
+        "westock_fin_cache",
+        "tk_kline_cache",
+        "yahoo_cache",
+        "chinabond_cache",
+        "csindex_cache",
+        "fx_cache",
+        "checkpoints",
+        "daily_bars",
+    ):
+        (root / d).mkdir(parents=True, exist_ok=True)
+
+    cfg = load_config()
+    ws = WestockProvider(config=cfg)
+    tk = TencentKline(config=cfg)
+
+    cn10y_pts, cn3m_pts = pit_cn_hk_data.load_cn_rates_series(list(range(2012, 2026)), root / "chinabond_cache")
+    h00300_rows = pit_cn_hk_data.load_h00300_series(
+        root / "csindex_cache" / "H00300.json", start="20120101", end=end_date.replace("-", "")
+    )
+    fx_pts = pit_cn_hk_data.load_hkdcny_fx_series(root / "fx_cache" / "HKDCNY.json")
+
+    summary_rows: list[dict[str, Any]] = []
+    for row in reg["universe"]:
+        sym = str(row["symbol"])
+        market = str(row["market"])
+        y_ticker = str(row.get("yahoo_ticker") or sym)
+        start_date = str(row["start_date"])
+        fpy = int(row.get("filings_per_year") or 4)
+
+        # 1. westock 13Y financials (with InfoPublDate)
+        ws_path = root / "westock_fin_cache" / f"{sym}.json"
+        if ws_path.is_file() and ws_path.stat().st_size > 200:
+            ws_tables = json.loads(ws_path.read_text(encoding="utf-8"))
+        else:
+            env = ws.fetch("financials", sym, years=13)
+            ws_tables = dict(env.data or {})
+            ws_path.write_text(json.dumps(ws_tables, ensure_ascii=False), encoding="utf-8")
+            time.sleep(0.2)
+
+        # 2. tencent_kline unadjusted daily bars (fq="none")
+        tk_path = root / "tk_kline_cache" / f"{sym}.json"
+        if tk_path.is_file() and tk_path.stat().st_size > 100:
+            tk_bars = json.loads(tk_path.read_text(encoding="utf-8"))
+        else:
+            env_k = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
+            tk_bars = sorted(
+                [dict(b) for b in ((env_k.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")],
+                key=lambda x: str(x["date"]),
+            )
+            tk_path.write_text(json.dumps(tk_bars, ensure_ascii=False), encoding="utf-8")
+            time.sleep(0.15)
+
+        # 3. Yahoo chart (total return adjclose + splits + dividends)
+        y_raw = _fetch_yahoo_chart(y_ticker, root / "yahoo_cache" / f"{y_ticker}.json")
+        y_rows, splits = _parse_yahoo_series(y_raw)
+        y_divs = pit_cn_hk_data.parse_yahoo_dividends(y_raw)
+
+        # 4. Merge daily bars
+        merged_bars, bar_audit = pit_cn_hk_data.merge_cn_hk_daily_bars(
+            market=market,
+            yahoo_rows=y_rows,
+            splits_by_date=splits,
+            tk_bars=tk_bars,
+            h00300_rows=h00300_rows,
+            cn10y_pts=cn10y_pts,
+            cn3m_pts=cn3m_pts,
+            fx_pts=fx_pts if market == "hk" else None,
+            end_date=end_date,
+        )
+        (root / "daily_bars" / f"{sym}.json").write_text(
+            json.dumps({"bars": merged_bars, "audit": bar_audit}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        # 5. Strictly PIT filing checkpoints
+        cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+            market=market,
+            westock_tables=ws_tables,
+            cn10y_pts=cn10y_pts,
+            yahoo_divs=y_divs,
+            splits_by_date=splits,
+            start_date=start_date,
+            end_date=end_date,
+            filings_per_year=fpy,
+        )
+        (root / "checkpoints" / f"{sym}.json").write_text(
+            json.dumps({"schema_version": CHECKPOINT_SCHEMA_VERSION, "checkpoints": cps}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        summary_rows.append({
+            "symbol": sym,
+            "market": market,
+            "group": row["group"],
+            "checkpoints": len(cps),
+            "filings_per_year": fpy,
+            **bar_audit,
+        })
+
+    report = {
+        "fetched_at": _now_ts(),
+        "market_scope": "cn_hk",
+        "count": len(summary_rows),
+        "cn10y_points": len(cn10y_pts),
+        "cn3m_points": len(cn3m_pts),
+        "h00300_points": len(h00300_rows),
+        "hkdcny_points": len(fx_pts),
+        "symbols": summary_rows,
+    }
+    (root / "fetch_summary_cn_hk.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return report
+
+
+def _fetch_us_backtest_data(reg: dict[str, Any], *, work_root: Path) -> dict[str, Any]:
     from core.config import load_config  # noqa: E402
     from core.http_client import http_get  # noqa: E402
     from providers.sec_xbrl import BALANCE_SPECS, SEC_COMPANYFACTS_URL, SecXbrlProvider  # noqa: E402
     from providers.sina_us_kline import SinaUsKline  # noqa: E402
 
-    reg = load_backtest_registry(registry_path)
     end_date = str(reg.get("end_date") or "2025-12-31")
     root = _bt_root(work_root)
     cal_root = work_root / "val_calibration"
@@ -965,7 +1148,7 @@ def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Pa
     p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
     sina_fresh_cutoff = date.fromordinal(end_dt.toordinal() - 5).isoformat()
 
-    us10y_pts = _load_us10y_map(
+    us10y_pts, us3m_pts = _load_us_rates_map(
         list(range(min_start_yr - 1, end_dt.year + 1)), root / "treasury_csv", cal_root / "treasury_csv"
     )
     sp_raw = _fetch_yahoo_chart("^SP500TR", root / "yahoo_cache" / "SP500TR.json", p1=p1_ts, p2=p2_ts)
@@ -1020,7 +1203,9 @@ def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Pa
         y_rows, splits = _parse_yahoo_series(y_raw)
 
         # 4. Merge daily bars
-        merged_bars, bar_audit = _merge_daily_bars(y_rows, splits, sina_bars, sp_rows, us10y_pts, end_date=end_date)
+        merged_bars, bar_audit = _merge_daily_bars(
+            y_rows, splits, sina_bars, sp_rows, us10y_pts, us3m_pts=us3m_pts, end_date=end_date
+        )
         (root / "daily_bars" / f"{sym}.json").write_text(
             json.dumps({"bars": merged_bars, "audit": bar_audit}, ensure_ascii=False),
             encoding="utf-8",
@@ -1069,6 +1254,7 @@ def _summarize_group(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     ms = [r[mode] for r in rows]
     avg_nav = sum(m["final_nav"] for m in ms) / n
     avg_t1 = sum(r["tier1_final_nav"] for r in rows) / n
+    avg_tbill = sum(r.get("tbill_final_nav", r["tier1_final_nav"]) for r in rows) / n
     avg_t2 = sum(r["tier2_final_nav"] for r in rows) / n
     cagrs = [m["cagr"] for m in ms if m["cagr"] is not None]
     xirrs = [m["deployed_xirr"] for m in ms if m["deployed_xirr"] is not None]
@@ -1083,6 +1269,7 @@ def _summarize_group(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
         "win_tier2": w2,
         "win_tier2_rate": round(w2 / n, 4),
         "avg_nav": round(avg_nav, 3),
+        "avg_tbill_nav": round(avg_tbill, 3),
         "avg_t1_nav": round(avg_t1, 3),
         "avg_t2_nav": round(avg_t2, 3),
         "avg_cagr": round(sum(cagrs) / len(cagrs), 4) if cagrs else None,
@@ -1092,20 +1279,31 @@ def _summarize_group(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     }
 
 
-def render_backtest_report(results: list[dict[str, Any]], audit_map: dict[str, Any], *, label: str) -> str:
+def render_backtest_report(
+    results: list[dict[str, Any]],
+    audit_map: dict[str, Any],
+    *,
+    label: str,
+    tier1_label: str = "美国 10 年期国债（US10Y）",
+    tier2_label: str = "标普 500 全收益（^SP500TR）",
+    cash_label: str = "美国 3 个月短期国债（US3M）",
+    title_prefix: str = "美股巴菲特单票财报净值回溯报告（Phase 1",
+    use_belief_gate: bool = False,
+) -> str:
+    gate_tag = " + B2 信念停买门" if use_belief_gate else ""
     lines = [
-        f"# 美股巴菲特单票财报净值回溯报告（Phase 1 · `{label}`）",
+        f"# {title_prefix} · `{label}`{gate_tag}）",
         "",
         f"- **生成时间**：`{_now_ts()}`",
-        "- **执行规则**：慢买（每季报 `T+1` 不复权收盘价，合理区 `+12.5%` / 重仓区 `+25.0%`，8 份子弹打满为止，无半仓限制）× 快卖（Mode B：日线触及 `1.00×/1.15×/1.30×/1.45× S₀` 各卖 `25%`，资金回流国债池；Mode A：买满长持不卖）。",
-        "- **双档基准（全收益对称口径，起算 `NAV = 1.0000`）**：第一档 **美国 10 年期国债（`US10Y`）**（闲置现金同步计息）｜第二档 **标普 500 全收益（`^SP500TR`，含股息再投资）**。",
+        f"- **执行规则**：慢买（财报 `T+1` 不复权收盘价，季报合理 `+12.5%` / 重仓 `+25.0%`，半年报等比折算为合理 `+25.0%` / 重仓 `+50.0%`，8 份子弹打满为止）× 快卖（Mode B：日线触及 `1.00×/1.15×/1.30×/1.45× S₀` 各卖 `25%`，资金回流短债现金池；Mode A：买满长持不卖）。",
+        f"- **三率分离口径（起算 `NAV = 1.0000`）**：闲置现金与卖出回笼资金 = **{cash_label}**｜DCF 估值折现锚与第一档基准（T1） = **{tier1_label}**｜第二档基准（T2） = **{tier2_label}**（含股息再投资）。",
         "- **估值引擎**：直接调用独立生产 Skill `skills/valuation/scripts/dcf_scenario.py`（R1–R4 完整口径），严格 Point-in-Time（`max_filed <= filed_date`，总泄密数 = "
         f"`{sum(r['data_leaks'] for r in results)}`）。",
         "",
         "## 一、分组胜率与净值汇总",
         "",
-        "| 分组 | 模式 | 样本数 | 赢美债胜率 | 赢标普TR胜率 | 均值期末净值 | 均值美债净值 | 均值标普TR | 均值 CAGR | 已投均值 XIRR | 均值最大回撤 | 均值最高仓位 |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| 分组 | 模式 | 样本数 | 赢国债T1 | 赢基准T2 | 均值期末净值 | 均值短债净值 | 均值T1净值 | 均值T2净值 | 均值 CAGR | 已投均值 XIRR | 均值最大回撤 | 均值最高仓位 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for grp in ("A_quality", "B_cyclical", "C_value_trap"):
         g_rows = [r for r in results if r["group"] == grp]
@@ -1117,7 +1315,7 @@ def render_backtest_report(results: list[dict[str, Any]], audit_map: dict[str, A
                 f"| {GROUP_LABELS[grp]} | {m_lbl} | {s['n']} | "
                 f"{s['win_tier1']}/{s['n']} ({s['win_tier1_rate']:.0%}) | "
                 f"{s['win_tier2']}/{s['n']} ({s['win_tier2_rate']:.0%}) | "
-                f"{s['avg_nav']:.2f} | {s['avg_t1_nav']:.2f} | {s['avg_t2_nav']:.2f} | "
+                f"{s['avg_nav']:.2f} | {s['avg_tbill_nav']:.2f} | {s['avg_t1_nav']:.2f} | {s['avg_t2_nav']:.2f} | "
                 f"{_fmt_pct(s['avg_cagr'])} | {_fmt_pct(s['avg_xirr'])} | "
                 f"{_fmt_pct_plain(s['avg_mdd'])} | {s['avg_max_deployed_pct']:.1f}% |"
             )
@@ -1126,13 +1324,13 @@ def render_backtest_report(results: list[dict[str, Any]], audit_map: dict[str, A
         "",
         "## 二、逐票明细（Mode A 长持 vs Mode B 快卖 vs 双档基准）",
         "",
-        "| 分组 | 代码 | 区间 (年) | 股票全持净值 (CAGR) | 美债净值 | 标普TR净值 | Mode A 净值 (CAGR/XIRR) | Mode B 净值 (CAGR/XIRR) | 最高仓位 / 满仓耗时 | 买卖次数 (A/B) | 回撤 (A/B) | Mode B 评级 |",
+        "| 分组 | 代码 | 区间 (年) | 股票全持净值 (CAGR) | T1净值 | T2净值 | Mode A 净值 (CAGR/XIRR) | Mode B 净值 (CAGR/XIRR) | 最高仓位 / 满仓耗时 | 买卖次数 (A/B) | 回撤 (A/B) | Mode B 评级 |",
         "|---|---|---|---:|---:|---:|---:|---:|---|---|---|",
     ])
     for grp in ("A_quality", "B_cyclical", "C_value_trap"):
         for r in [x for x in results if x["group"] == grp]:
             ma, mb = r["mode_a"], r["mode_b"]
-            full_s = f"{ma['filings_to_full']}季" if ma["filings_to_full"] is not None else "未满"
+            full_s = f"{ma['filings_to_full']}期" if ma["filings_to_full"] is not None else "未满"
             lines.append(
                 f"| {grp[0]} | `{r['symbol']}` | {r['start_date'][:4]}–{r['end_date'][:4]} ({r['span_years']:.1f}) | "
                 f"{r['stock_bh_final_nav']:.2f} ({_fmt_pct(r['stock_bh_cagr'])}) | "
@@ -1149,14 +1347,18 @@ def render_backtest_report(results: list[dict[str, Any]], audit_map: dict[str, A
         "",
         "## 三、数据质量与零前视审计",
         "",
-        "| 代码 | 日线条数 | Sina命中 | Sina vs Yahoo 复原中位差 | 拆股次数 | 单日最大TR波动 | 财报点 (有效 / 负利 / 缺TTM / 护栏抑卖) | 泄密数 |",
+        "| 代码 | 日线条数 | 直连不复权命中 | 直连 vs Yahoo 复原中位差 | 拆股次数 | 单日最大TR波动 | 财报点 (有效 / 负利 / 缺TTM / 护栏抑卖) | 泄密数 |",
         "|---|---:|---:|---:|---:|---:|---|---:|",
     ])
     for r in results:
         a = audit_map.get(r["symbol"]) or {}
-        md = f"{a['median_sina_vs_yahoo_unadj_diff']:.3%}" if a.get("median_sina_vs_yahoo_unadj_diff") is not None else "—"
+        raw_md = a.get("median_src_vs_yahoo_unadj_diff")
+        if raw_md is None:
+            raw_md = a.get("median_sina_vs_yahoo_unadj_diff")
+        raw_hits = a.get("source_hits") if a.get("source_hits") is not None else a.get("sina_hits", "—")
+        md = f"{raw_md:.3%}" if raw_md is not None else "—"
         lines.append(
-            f"| `{r['symbol']}` | {a.get('bars', '—')} | {a.get('sina_hits', '—')} | {md} | "
+            f"| `{r['symbol']}` | {a.get('bars', '—')} | {raw_hits} | {md} | "
             f"{a.get('splits_count', '—')} | {_fmt_pct_plain(a.get('max_abs_daily_tr_move'))} | "
             f"{r['valid_filings']} / {r['skipped_neg_ni_filings']} / {r.get('skipped_missing_ttm_filings', 0)} / {r.get('suppressed_fake_bubble_filings', 0)} | {r['data_leaks']} |"
         )
@@ -1226,21 +1428,28 @@ def run_ablation(
     return {"label": label, "generated_at": _now_ts(), "arms": arms}
 
 
-def render_ablation_report(ablation: dict[str, Any]) -> str:
+def render_ablation_report(
+    ablation: dict[str, Any],
+    *,
+    tier1_label: str = "10年期国债",
+    tier2_label: str = "宽基TR",
+    cash_label: str = "3个月短期国债",
+) -> str:
     label = ablation["label"]
     arms = ablation["arms"]
     lines = [
-        f"# Stage 3 贝叶斯信念门对照实验报告（`{label}` / `B0 vs B2`）",
+        f"# Stage 3/4 贝叶斯信念门对照实验报告（`{label}` / `B0 vs B2`）",
         "",
         f"- **生成时间**：`{ablation['generated_at']}`",
+        f"- **三率分离口径**：闲置现金与卖出回笼 = **{cash_label}**｜DCF 锚与 T1 = **{tier1_label}**｜T2 = **{tier2_label}**。",
         "- **实验臂定义**（严格锁定 R1–R4、反假泡沫护栏与 8 份子弹慢买 + 4 档阶梯快卖，仅开关 `B2`）：",
         "  - `B0`：生产确定性基线（`derive_conservative_g1` + 无信念门）",
         "  - `B2`：季报财务证据序贯贝叶斯信念门（`P_0=0.65`；`<0.40` 停买，`[0.40,0.65)` 严折扣限 1 份）",
         "",
         "## 一、分组双臂汇总（Mode A 长持 vs Mode B 阶梯卖）",
         "",
-        "| 分组 | 模式 | 实验臂 | 赢美债 | 赢标普TR | 均值净值 | 均值CAGR | 已投均值XIRR | 均值回撤 | 均值最高仓位 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        f"| 分组 | 模式 | 实验臂 | 赢{tier1_label} | 赢{tier2_label} | 均值净值 | 均值短债 | 均值CAGR | 已投均值XIRR | 均值回撤 | 均值最高仓位 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for grp in ("A_quality", "B_cyclical", "C_value_trap"):
         for mode, m_lbl in (("mode_a", "A·长持"), ("mode_b", "B·阶梯卖")):
@@ -1252,7 +1461,7 @@ def render_ablation_report(ablation: dict[str, Any]) -> str:
                     f"| {GROUP_LABELS[grp]} | {m_lbl} | `{arm_name}` | "
                     f"{s['win_tier1']}/{s['n']} ({s['win_tier1_rate']:.0%}) | "
                     f"{s['win_tier2']}/{s['n']} ({s['win_tier2_rate']:.0%}) | "
-                    f"{s['avg_nav']:.2f} | {_fmt_pct(s['avg_cagr'])} | {_fmt_pct(s['avg_xirr'])} | "
+                    f"{s['avg_nav']:.2f} | {s['avg_tbill_nav']:.2f} | {_fmt_pct(s['avg_cagr'])} | {_fmt_pct(s['avg_xirr'])} | "
                     f"{_fmt_pct_plain(s['avg_mdd'])} | {s['avg_max_deployed_pct']:.1f}% |"
                 )
 
@@ -1323,7 +1532,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         out_json = root / f"ablation_{args.label}.json"
         out_md = root / f"report_ablation_{args.label}.md"
         out_json.write_text(json.dumps(abl, ensure_ascii=False, indent=2), encoding="utf-8")
-        out_md.write_text(render_ablation_report(abl), encoding="utf-8")
+        is_cn_hk = str(reg.get("market_scope") or "") == "cn_hk"
+        out_md.write_text(
+            render_ablation_report(
+                abl,
+                tier1_label=str(reg.get("benchmark_tier1_label") or ("中国10Y国债" if is_cn_hk else "美国10Y国债")),
+                tier2_label=str(reg.get("benchmark_tier2_label") or ("沪深300TR" if is_cn_hk else "标普500TR")),
+                cash_label="中国3个月短期国债（CN3M）" if is_cn_hk else "美国3个月短期国债（US3M）",
+            ),
+            encoding="utf-8",
+        )
         inbox = None
         if args.deliver:
             inbox = _deliver_inbox(
@@ -1378,13 +1596,38 @@ def main(argv: Optional[list[str]] = None) -> int:
         "results": results,
     }
     out_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    out_md.write_text(render_backtest_report(results, audit_map, label=args.label), encoding="utf-8")
+    out_md.write_text(
+        render_backtest_report(
+            results,
+            audit_map,
+            label=args.label,
+            tier1_label=str(reg.get("benchmark_tier1_label") or "美国 10 年期国债（US10Y）"),
+            tier2_label=str(reg.get("benchmark_tier2_label") or "标普 500 全收益（^SP500TR）"),
+            cash_label=(
+                "中国 3 个月短期国债（CN3M）"
+                if str(reg.get("market_scope") or "") == "cn_hk"
+                else "美国 3 个月短期国债（US3M）"
+            ),
+            title_prefix=(
+                "A+H 单票财报净值回溯报告（Phase 2"
+                if str(reg.get("market_scope") or "") == "cn_hk"
+                else "美股巴菲特单票财报净值回溯报告（Phase 1"
+            ),
+            use_belief_gate=bool(args.belief_gate),
+        ),
+        encoding="utf-8",
+    )
 
     inbox = None
     if args.deliver:
+        title_base = (
+            "A+H 单票财报净值回溯"
+            if str(reg.get("market_scope") or "") == "cn_hk"
+            else "美股巴菲特单票财报净值回溯"
+        )
         inbox = _deliver_inbox(
             out_md,
-            title=f"美股巴菲特单票财报净值回溯 · {args.label}",
+            title=f"{title_base} · {args.label}",
             source_key=f"rehearsal://val_backtest/{args.label}",
         )
     print(json.dumps({

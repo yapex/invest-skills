@@ -310,7 +310,7 @@ def test_no_company_hardcoding_in_valuation_and_rehearsal_scripts():
     pat = re.compile(r"us_aapl|usAAPL|usKO|usIBM|usKHC|茅台|腾讯|泡泡玛特|分众")
     targets = list(VALUATION_SCRIPTS.glob("*.py")) + [
         SCRIPTS_DIR / name
-        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py", "bayes_rules.py")
+        for name in ("val_rehearsal.py", "val_backtest.py", "pit_us_data.py", "pit_cn_hk_data.py", "bayes_rules.py")
         if (SCRIPTS_DIR / name).is_file()
     ]
     hits = []
@@ -473,5 +473,229 @@ def test_discover_filing_dates_preserves_late_10k_and_q1_10q_37_days_apart():
     assert "2023-12-31" in period_ends
     assert "2024-03-31" in period_ends
     assert len(pairs) == 3
+
+
+def test_chinabond_xlsx_parser_handles_serial_dates_iso_and_unsorted_rows():
+    import io
+    import zipfile
+    import pit_cn_hk_data
+
+    shared = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<si><t>日期</t></si><si><t>10y</t></si><si><t>1y</t></si>'
+        '</sst>'
+    )
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>2025-01-02</t></is></c>'
+        '<c r="B2" t="s"><v>1</v></c><c r="C2"><v>10.00</v></c><c r="D2"><v>1.6077</v></c></row>'
+        '<row r="3"><c r="A3"><v>40912</v></c>'
+        '<c r="B3" t="s"><v>1</v></c><c r="C3"><v>10</v></c><c r="D3"><v>3.4395</v></c></row>'
+        '<row r="4"><c r="A4" t="inlineStr"><is><t>2025-01-03</t></is></c>'
+        '<c r="B4" t="s"><v>2</v></c><c r="C4"><v>1.0</v></c><c r="D4"><v>1.10</v></c></row>'
+        '</sheetData></worksheet>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", shared)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet)
+
+    pts = pit_cn_hk_data.parse_chinabond_xlsx_bytes(buf.getvalue())
+    assert pts == [("2012-01-04", pytest.approx(0.034395)), ("2025-01-02", pytest.approx(0.016077))]
+
+
+def test_csindex_h00300_parser_extracts_sorted_daily_close():
+    import pit_cn_hk_data
+
+    payload = {
+        "code": "200",
+        "data": [
+            {"tradeDate": "20251231", "close": 6826.62},
+            {"tradeDate": "20130101", "close": 2759.37},
+            {"tradeDate": "20130102", "close": None},
+        ],
+    }
+    rows = pit_cn_hk_data.parse_csindex_tr_json(payload)
+    assert rows == [
+        {"date": "2013-01-01", "close": 2759.37},
+        {"date": "2025-12-31", "close": 6826.62},
+    ]
+
+
+def test_cn_hk_pit_checkpoint_extraction_enforces_info_publ_date_and_ttm():
+    import pit_cn_hk_data
+
+    cn10y = [("2014-01-01", 0.045), ("2015-01-01", 0.035), ("2016-01-01", 0.028)]
+    # A-share: PaidInCapital unadjusted shares + InfoPublDate + YTD->TTM
+    cn_tables = {
+        "income": [
+            {"_date": "2014-12-31", "InfoPublDate": "2015-04-20 00:00:00 +0800 CST", "OperatingRevenue": 100e8, "NPParentCompanyOwners": 20e8},
+            {"_date": "2015-03-31", "InfoPublDate": "2015-04-28 00:00:00 +0800 CST", "OperatingRevenue": 30e8, "NPParentCompanyOwners": 6e8},
+            {"_date": "2015-12-31", "InfoPublDate": "2016-04-22 00:00:00 +0800 CST", "OperatingRevenue": 120e8, "NPParentCompanyOwners": 25e8},
+            {"_date": "2016-03-31", "InfoPublDate": "2016-04-29 00:00:00 +0800 CST", "OperatingRevenue": 36e8, "NPParentCompanyOwners": 8e8},
+        ],
+        "balance": [
+            {"_date": "2014-12-31", "InfoPublDate": "2015-04-20", "PaidInCapital": 10e8, "CashEquivalents": 50e8, "InterestBearDebt": 5e8, "TotalCurrentAssets": 80e8, "TotalCurrentLiability": 20e8},
+            {"_date": "2016-03-31", "InfoPublDate": "2016-04-29", "PaidInCapital": 12e8, "CashEquivalents": 60e8, "InterestBearDebt": 4e8, "TotalCurrentAssets": 90e8, "TotalCurrentLiability": 22e8},
+        ],
+        "cashflow": [],
+    }
+    cn_cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="cn",
+        westock_tables=cn_tables,
+        cn10y_pts=cn10y,
+        yahoo_divs=[("2015-07-01", 1.0)],
+        splits_by_date={},
+        start_date="2015-01-01",
+        end_date="2016-12-31",
+        filings_per_year=4,
+    )
+    assert cn_cps
+    c_last = cn_cps[-1]
+    # 2016-03-31 TTM = 2015FY (25) + 2016Q1 (8) - 2015Q1 (6) = 27 (in 1e8 CNY)
+    assert c_last["financials"]["ttm_net_income"] == pytest.approx(27.0)
+    assert c_last["financials"]["total_shares"] == pytest.approx(12.0)
+    assert c_last["max_filed"] <= c_last["filed_date"]
+    assert c_last["financials"]["ttm_dividends"] == pytest.approx(12.0)
+
+    # HK semi-annual: ReportType="年报"/"中报" + implied shares = ProfitToShareholders / BasicEPS
+    hk_tables = {
+        "income": [
+            {"_date": "2014-12-31", "ReportType": "年报", "InfoPublDate": "2015-03-20", "OperatingIncome": 200e8, "ProfitToShareholders": 40e8, "BasicEPS": 4.0},
+            {"_date": "2015-06-30", "ReportType": "中报", "InfoPublDate": "2015-08-20", "OperatingIncome": 110e8, "ProfitToShareholders": 22e8, "BasicEPS": 2.2},
+            {"_date": "2015-12-31", "ReportType": "年报", "InfoPublDate": "2016-03-22", "OperatingIncome": 240e8, "ProfitToShareholders": 50e8, "BasicEPS": 5.0},
+            {"_date": "2016-06-30", "ReportType": "中报", "InfoPublDate": "2016-08-18", "OperatingIncome": 130e8, "ProfitToShareholders": 28e8, "BasicEPS": 2.8},
+        ],
+        "balance": [
+            {"_date": "2016-06-30", "ReportType": "中报", "InfoPublDate": "2016-08-18", "Cash": 80e8, "LongTermLoan": 10e8, "TotalCurrentAssets": 120e8, "TotalCurrentLiability": 30e8},
+        ],
+        "cashflow": [],
+    }
+    hk_cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="hk",
+        westock_tables=hk_tables,
+        cn10y_pts=cn10y,
+        yahoo_divs=[],
+        splits_by_date={},
+        start_date="2015-01-01",
+        end_date="2016-12-31",
+        filings_per_year=2,
+    )
+    hk_last = hk_cps[-1]
+    # 2016H1 TTM = 2015FY (50) + 2016H1 (28) - 2015H1 (22) = 56
+    assert hk_last["financials"]["ttm_net_income"] == pytest.approx(56.0)
+    assert hk_last["financials"]["total_shares"] == pytest.approx(10.0)
+    assert hk_last["max_filed"] <= hk_last["filed_date"]
+
+
+def test_semiannual_filings_scale_bullets_and_belief_lookback():
+    bars = _make_daily_bars("2022-01-03", 120, unadj_fn=lambda i: 40.0, adj_fn=lambda i: 40.0, rf=0.02)
+    cps = [_make_checkpoint(bars[d]["date"], ni_yi=100.0, rf_10y=0.02) for d in (0, 30, 60, 90)]
+    meta = {**_stock_meta("core", "high"), "market": "hk", "filings_per_year": 2}
+    res = val_backtest.simulate_single_stock(meta, bars, cps)
+    # Deep value price 40 -> heavy buy on semi-annual schedule deploys 50% (4 bullets) per filing -> full in 2 filings
+    assert res["mode_a"]["filings_to_full"] == 2
+    assert res["mode_a"]["trades"][0]["bullets"] == pytest.approx(4.0)
+
+    # Also verify B2 dilution lookback uses -2 filings (1Y) for semi-annual reporters vs -4 for quarterly
+    cps_dilute = []
+    for idx, d in enumerate((0, 30, 60)):
+        c = _make_checkpoint(bars[d]["date"], ni_yi=100.0, rf_10y=0.02)
+        c["financials"]["total_shares"] = 10.0 if idx < 2 else 11.0  # +10% dilution after 2 filings
+        cps_dilute.append(c)
+    meta_q = {**_stock_meta("core", "high"), "market": "hk", "filings_per_year": 4}
+    r_q = val_backtest.simulate_single_stock(meta_q, bars, cps_dilute, use_belief_gate=True)
+    r_sa = val_backtest.simulate_single_stock(meta, bars, cps_dilute, use_belief_gate=True)
+    assert r_sa["final_belief_p"] < r_q["final_belief_p"]
+
+
+def test_hk_cny_fx_translation_accrues_into_stock_nav():
+    # Flat HKD adj_close=100, HKDCNY FX rises +10% AFTER T+1 buy day (index 1 -> index 2)
+    bars = []
+    d0 = date.fromisoformat("2022-01-03")
+    for i in range(60):
+        d = (d0 + timedelta(days=i)).isoformat()
+        bars.append({
+            "date": d,
+            "unadj_close": 40.0,
+            "adj_close": 100.0,
+            "split_ratio": 1.0,
+            "rf_10y": 0.0,
+            "tier2_tr": 100.0,
+            "fx_to_base": 0.90 if i <= 1 else 0.99,  # +10% HKD appreciation vs CNY after T+1 buy
+        })
+    cps = [_make_checkpoint(bars[0]["date"], ni_yi=100.0, rf_10y=0.0)]
+    meta = {**_stock_meta("core", "high"), "market": "hk", "filings_per_year": 4}
+    res = val_backtest.simulate_single_stock(meta, bars, cps)
+    # Deployed 25% (heavy) on day 0 -> day 1 FX +10% raises stock leg +10% => NAV = 0.75 + 0.25*1.10 = 1.025
+    assert res["stock_bh_final_nav"] == pytest.approx(1.10, abs=1e-4)
+    assert res["mode_a"]["final_nav"] == pytest.approx(1.025, abs=1e-4)
+
+
+def test_chinabond_xlsx_parser_extracts_3m_short_term_tbill():
+    import io
+    import zipfile
+    import pit_cn_hk_data
+
+    shared = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<si><t>日期</t></si><si><t>10y</t></si><si><t>3m</t></si>'
+        '</sst>'
+    )
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>2025-01-02</t></is></c>'
+        '<c r="B2" t="s"><v>1</v></c><c r="C2"><v>10.00</v></c><c r="D2"><v>1.6077</v></c></row>'
+        '<row r="3"><c r="A3" t="inlineStr"><is><t>2025-01-02</t></is></c>'
+        '<c r="B3" t="s"><v>2</v></c><c r="C3"><v>0.25</v></c><c r="D3"><v>1.0500</v></c></row>'
+        '<row r="4"><c r="A4"><v>40912</v></c>'
+        '<c r="B4" t="s"><v>2</v></c><c r="C4"><v>0.25</v></c><c r="D4"><v>2.7500</v></c></row>'
+        '</sheetData></worksheet>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", shared)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet)
+
+    pts_3m = pit_cn_hk_data.parse_chinabond_xlsx_bytes(buf.getvalue(), tenor_years=0.25, tenor_label="3m")
+    pts_10y = pit_cn_hk_data.parse_chinabond_xlsx_bytes(buf.getvalue())
+    assert pts_3m == [("2012-01-04", pytest.approx(0.0275)), ("2025-01-02", pytest.approx(0.0105))]
+    assert pts_10y == [("2025-01-02", pytest.approx(0.016077))]
+
+
+def test_idle_cash_accrues_short_term_tbill_while_tier1_and_dcf_use_10y():
+    # 366 daily bars -> 365 calendar days from start_idx=1 to end_idx=366
+    bars = []
+    d0 = date.fromisoformat("2022-01-03")
+    for i in range(367):
+        d = (d0 + timedelta(days=i)).isoformat()
+        bars.append({
+            "date": d,
+            "unadj_close": 900.0,  # far above fair line -> 0% deployed
+            "adj_close": 900.0,
+            "split_ratio": 1.0,
+            "rf_10y": 0.04,
+            "cash_rf": 0.01,
+            "tier2_tr": 100.0,
+        })
+    cps = [_make_checkpoint(bars[0]["date"], ni_yi=100.0, rf_10y=0.04)]
+    meta = _stock_meta("core", "high")
+    # Confirm DCF line uses rf_10y=0.04 (core floor max(0.04+0.05, 0.085) = 0.09, not 0.085 from 0.01)
+    lines = val_backtest.compute_valuation_lines(cps[0], meta, rf_override=0.04)
+    assert lines is not None and lines["r"] == pytest.approx(0.09)
+
+    res = val_backtest.simulate_single_stock(meta, bars, cps)
+    assert res["mode_a"]["buy_events"] == 0
+    assert res["tbill_final_nav"] == pytest.approx(1.01, abs=1e-3)
+    assert res["tier1_final_nav"] == pytest.approx(1.04, abs=1e-3)
+    assert res["mode_a"]["final_nav"] == pytest.approx(res["tbill_final_nav"], abs=1e-4)
+    assert res["mode_b"]["final_nav"] == pytest.approx(res["tbill_final_nav"], abs=1e-4)
+    assert res["mode_a"]["beat_tier1"] is False
 
 

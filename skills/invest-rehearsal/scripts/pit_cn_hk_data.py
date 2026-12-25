@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Point-in-Time CN/HK data helpers for val_backtest (Stage 4 / Phase 2).
+
+Data sources (zero lookahead, zero company hardcoding):
+- CN10Y daily yield: official ChinaBond yearly standard-tenor .xlsx archive (pure stdlib zip/XML parser).
+- Tier-2 benchmark (CSI 300 Total Return, H00300): official China Securities Index JSON endpoint.
+- CN/HK 13Y financials & statutory filing dates (InfoPublDate): data-pipeline WestockProvider.
+- CN/HK unadjusted close (trade trigger price): data-pipeline TencentKline(fq='none').
+- CN/HK split+dividend total return (adj_close), splits, dividends, HKDCNY FX: Yahoo v8 Chart API.
+"""
+from __future__ import annotations
+
+import io
+import json
+import re
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+YI = 1e8
+CHINABOND_INDEX_BASE = (
+    "https://www.chinabond.com.cn/zzsj/zzsj_zzjgcp/zzjgcp_cpxz/cpxz_qxxz/qxxz_zzgzqx/"
+)
+CSINDEX_PERF_URL = (
+    "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+    "?indexCode=H00300&startDate={start}&endDate={end}"
+)
+_ISO_DATE_RE = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})")
+_USER_AGENT = "Mozilla/5.0 (compatible; ai-desk-research/1.0)"
+
+
+def _parse_iso_date(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    m = _ISO_DATE_RE.match(s)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    # Excel serial date number (1900 epoch with Lotus 1-2-3 leap-year bug -> 1899-12-30)
+    try:
+        num = float(s)
+        if 20000 <= num <= 80000:
+            return (date(1899, 12, 30) + timedelta(days=int(round(num)))).isoformat()
+    except ValueError:
+        pass
+    return None
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val in (None, "", "-", "--"):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _col_index(cell_ref: str) -> Optional[int]:
+    letters = "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+    if not letters:
+        return None
+    idx = 0
+    for ch in letters:
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def parse_chinabond_xlsx_bytes(
+    raw: bytes,
+    *,
+    tenor_years: float = 10.0,
+    tenor_label: str = "10y",
+) -> list[tuple[str, float]]:
+    """Parse ChinaBond yearly standard-tenor .xlsx into sorted [(YYYY-MM-DD, yield_decimal)]."""
+    want_label = tenor_label.strip().lower()
+    pts: dict[str, float] = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        names = set(zf.namelist())
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            s_ns = {"a": sr.tag.split("}")[0].strip("{")} if "}" in sr.tag else {}
+            si_path = "a:si" if s_ns else "si"
+            t_path = ".//a:t" if s_ns else ".//t"
+            for si in sr.findall(si_path, s_ns):
+                shared.append("".join(el.text or "" for el in si.findall(t_path, s_ns)))
+
+        sheet_name = "xl/worksheets/sheet1.xml"
+        if sheet_name not in names:
+            candidates = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            if not candidates:
+                raise ValueError("ChinaBond xlsx missing worksheet XML")
+            sheet_name = candidates[0]
+
+        sh = ET.fromstring(zf.read(sheet_name))
+        ns = {"a": sh.tag.split("}")[0].strip("{")} if "}" in sh.tag else {}
+        row_path = ".//a:sheetData/a:row" if ns else ".//sheetData/row"
+        c_tag = "a:c" if ns else "c"
+        v_tag = "a:v" if ns else "v"
+        t_deep = ".//a:t" if ns else ".//t"
+
+        for row in sh.findall(row_path, ns):
+            cells: list[str] = []
+            for pos, c in enumerate(row.findall(c_tag, ns)):
+                ref = c.attrib.get("r") or ""
+                ci = _col_index(ref)
+                if ci is None:
+                    ci = pos
+                while len(cells) <= ci:
+                    cells.append("")
+                ctype = c.attrib.get("t")
+                if ctype == "inlineStr":
+                    cells[ci] = "".join(el.text or "" for el in c.findall(t_deep, ns)).strip()
+                else:
+                    v = c.find(v_tag, ns)
+                    txt = (v.text or "").strip() if v is not None else ""
+                    if ctype == "s" and txt.isdigit():
+                        idx_s = int(txt)
+                        cells[ci] = shared[idx_s].strip() if 0 <= idx_s < len(shared) else ""
+                    else:
+                        cells[ci] = txt
+
+            if len(cells) < 4:
+                continue
+            iso = _parse_iso_date(cells[0])
+            if not iso:
+                continue
+            cell_label = cells[1].strip().lower()
+            tenor_num = _safe_float(cells[2])
+            rate_pct = _safe_float(cells[3])
+            if rate_pct is None or not (0.0 <= rate_pct <= 20.0):
+                continue
+            is_match = (tenor_num is not None and abs(tenor_num - tenor_years) < 1e-6) or cell_label == want_label
+            if is_match:
+                pts[iso] = round(rate_pct / 100.0, 6)
+    return sorted(pts.items(), key=lambda x: x[0])
+
+
+def _http_get_bytes(url: str, *, timeout: float = 25.0) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def load_cn_rates_series(
+    years: list[int],
+    cache_dir: Path,
+) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """Fetch & cache official ChinaBond 10Y (DCF/T1) and 3M (short-term T-bill cash) yields."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    idx_path = cache_dir / "chinabond_index.json"
+    if idx_path.is_file() and idx_path.stat().st_size > 20:
+        year_pages = {int(k): v for k, v in json.loads(idx_path.read_text(encoding="utf-8")).items()}
+    else:
+        year_pages = {}
+        for pg in ("", "index_1.html", "index_2.html"):
+            try:
+                html = _http_get_bytes(CHINABOND_INDEX_BASE + pg, timeout=20.0).decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            for m in re.finditer(
+                r"href=['\"]([^'\"]+)['\"][^>]*title=['\"](20\d\d)年中债国债收益率曲线标准期限信息['\"]",
+                html,
+            ):
+                year_pages[int(m.group(2))] = urllib.parse.urljoin(CHINABOND_INDEX_BASE, m.group(1))
+        if year_pages:
+            idx_path.write_text(json.dumps({str(k): v for k, v in sorted(year_pages.items())}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    merged_10y: dict[str, float] = {}
+    merged_3m: dict[str, float] = {}
+    for yr in years:
+        xp = cache_dir / f"cn10y_{yr}.xlsx"
+        if xp.is_file() and xp.stat().st_size > 1000:
+            raw = xp.read_bytes()
+        else:
+            page_url = year_pages.get(yr)
+            if not page_url:
+                continue
+            page_html = _http_get_bytes(page_url, timeout=20.0).decode("utf-8", errors="replace")
+            xls_links = re.findall(r"href=['\"]([^'\"]+\.xlsx?)['\"]", page_html, re.I)
+            if not xls_links:
+                continue
+            xls_url = urllib.parse.urljoin(page_url, xls_links[0])
+            raw = _http_get_bytes(xls_url, timeout=30.0)
+            if raw[:2] != b"PK":
+                continue
+            xp.write_bytes(raw)
+            time.sleep(0.15)
+        for d_iso, rate in parse_chinabond_xlsx_bytes(raw, tenor_years=10.0, tenor_label="10y"):
+            merged_10y[d_iso] = rate
+        for d_iso, rate in parse_chinabond_xlsx_bytes(raw, tenor_years=0.25, tenor_label="3m"):
+            merged_3m[d_iso] = rate
+    if not merged_10y:
+        raise RuntimeError("Failed to load any CN10Y yields from ChinaBond archive")
+    return sorted(merged_10y.items(), key=lambda x: x[0]), sorted(merged_3m.items(), key=lambda x: x[0])
+
+
+def load_cn10y_series(years: list[int], cache_dir: Path) -> list[tuple[str, float]]:
+    """Backward-compatible helper returning ChinaBond 10Y Treasury yields."""
+    pts_10y, _ = load_cn_rates_series(years, cache_dir)
+    return pts_10y
+
+
+def parse_csindex_tr_json(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse official China Securities Index performance JSON into sorted daily closes."""
+    by_date: dict[str, float] = {}
+    for row in payload.get("data") or []:
+        if not isinstance(row, dict):
+            continue
+        td = str(row.get("tradeDate") or "").strip()
+        close = _safe_float(row.get("close"))
+        if len(td) == 8 and td.isdigit() and close is not None and close > 0:
+            iso = f"{td[:4]}-{td[4:6]}-{td[6:8]}"
+            by_date[iso] = close
+    return [{"date": d, "close": by_date[d]} for d in sorted(by_date.keys())]
+
+
+def load_h00300_series(cache_path: Path, *, start: str = "20120101", end: str = "20251231") -> list[dict[str, Any]]:
+    """Fetch & cache official CSI 300 Total Return (H00300) daily series."""
+    if cache_path.is_file() and cache_path.stat().st_size > 1000:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    else:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        url = CSINDEX_PERF_URL.format(start=start, end=end)
+        raw = _http_get_bytes(url, timeout=30.0).decode("utf-8")
+        payload = json.loads(raw)
+        cache_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    rows = parse_csindex_tr_json(payload)
+    if not rows:
+        raise RuntimeError("CSI 300 Total Return (H00300) returned empty series")
+    return rows
+
+
+def parse_yahoo_dividends(raw_chart: dict[str, Any]) -> list[tuple[str, float]]:
+    """Extract sorted [(ex_date_iso, split_adjusted_amount)] from Yahoo v8 chart JSON."""
+    res = raw_chart["chart"]["result"][0]
+    divs_raw = (res.get("events") or {}).get("dividends") or {}
+    out: dict[str, float] = {}
+    for ev in divs_raw.values():
+        if not isinstance(ev, dict):
+            continue
+        ts = ev.get("date")
+        amt = _safe_float(ev.get("amount"))
+        if ts is None or amt is None or amt <= 0:
+            continue
+        d_iso = datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+        out[d_iso] = out.get(d_iso, 0.0) + amt
+    return sorted(out.items(), key=lambda x: x[0])
+
+
+def load_hkdcny_fx_series(
+    cache_path: Path,
+    *,
+    p1: int = 1325376000,
+    p2: int = 1767571200,
+) -> list[tuple[str, float]]:
+    """Fetch & cache daily HKD->CNY spot FX rates from Yahoo v8 chart (HKDCNY=X)."""
+    if cache_path.is_file() and cache_path.stat().st_size > 1000:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    else:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        url = (
+            "https://query1.finance.yahoo.com/v8/finance/chart/"
+            f"{urllib.parse.quote('HKDCNY=X')}?period1={p1}&period2={p2}&interval=1d"
+        )
+        raw = json.loads(_http_get_bytes(url, timeout=25.0).decode("utf-8"))
+        cache_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    res = raw["chart"]["result"][0]
+    ts_list = res.get("timestamp") or []
+    closes = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    by_date: dict[str, float] = {}
+    for ts, c in zip(ts_list, closes):
+        cv = _safe_float(c)
+        if cv is None or not (0.5 <= cv <= 1.5):
+            continue
+        d_iso = datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+        by_date[d_iso] = cv
+    return sorted(by_date.items(), key=lambda x: x[0])
+
+
+# ---------------------------------------------------------------------------
+# Strictly Point-in-Time CN/HK Checkpoint Extraction
+# ---------------------------------------------------------------------------
+
+def _classify_report_kind(row: dict[str, Any], period_end: str) -> str:
+    rt = str(row.get("ReportType") or "").strip()
+    if "年报" in rt or "年度" in rt:
+        return "FY"
+    if "中报" in rt or "半年" in rt:
+        return "H1"
+    if "第一季" in rt or "一季" in rt:
+        return "Q1"
+    if "第三季" in rt or "三季" in rt:
+        return "Q3"
+    md = period_end[5:10]
+    if md == "12-31":
+        return "FY"
+    if md == "06-30":
+        return "H1"
+    if md == "03-31":
+        return "Q1"
+    if md == "09-30":
+        return "Q3"
+    return "OTHER"
+
+
+def _row_filed_date(row: dict[str, Any], period_end: str, kind: str) -> tuple[str, bool]:
+    pub = _parse_iso_date(row.get("InfoPublDate"))
+    if pub and pub >= period_end:
+        return pub, False
+    lag_days = 120 if kind == "FY" else (60 if kind == "H1" else 30)
+    est = (date.fromisoformat(period_end) + timedelta(days=lag_days)).isoformat()
+    return est, True
+
+
+def _future_split_mult(as_of_date: str, splits_by_date: dict[str, float]) -> float:
+    mult = 1.0
+    for sd, ratio in splits_by_date.items():
+        if sd > as_of_date and ratio > 0:
+            mult *= ratio
+    return mult
+
+
+def _normalize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_pe: dict[str, dict[str, Any]] = {}
+    for raw in rows or []:
+        if not isinstance(raw, dict):
+            continue
+        pe = _parse_iso_date(raw.get("_date") or raw.get("EndDate") or raw.get("date"))
+        if not pe:
+            continue
+        kind = _classify_report_kind(raw, pe)
+        filed, est = _row_filed_date(raw, pe, kind)
+        item = dict(raw)
+        item["_pe"] = pe
+        item["_kind"] = kind
+        item["_filed"] = filed
+        item["_est_filed"] = est
+        prev = by_pe.get(pe)
+        # Keep the earliest known filing record for each period_end to stay point-in-time
+        if prev is None or filed < prev["_filed"]:
+            by_pe[pe] = item
+    return sorted(by_pe.values(), key=lambda x: (x["_pe"], x["_filed"]))
+
+
+def _pick_prior_year_row(
+    eligible: list[dict[str, Any]],
+    target_pe: str,
+    target_kind: str,
+) -> Optional[dict[str, Any]]:
+    t_dt = date.fromisoformat(target_pe)
+    best = None
+    best_dist = 999
+    for r in eligible:
+        if r["_kind"] != target_kind:
+            continue
+        r_dt = date.fromisoformat(r["_pe"])
+        diff = abs((t_dt - r_dt).days - 365)
+        if diff <= 15 and diff < best_dist:
+            best = r
+            best_dist = diff
+    return best
+
+
+def _extract_ytd_ttm(
+    eligible_inc: list[dict[str, Any]],
+    cur_row: dict[str, Any],
+    field_keys: tuple[str, ...],
+    ttm_fallback_keys: tuple[str, ...] = (),
+) -> tuple[Optional[float], list[str]]:
+    def _val(r: dict[str, Any], keys: tuple[str, ...]) -> Optional[float]:
+        for k in keys:
+            v = _safe_float(r.get(k))
+            if v is not None:
+                return v
+        return None
+
+    cur_v = _val(cur_row, field_keys)
+    cur_kind = cur_row["_kind"]
+    if cur_kind == "FY":
+        if cur_v is not None:
+            return cur_v, [cur_row["_filed"]]
+        fb = _val(cur_row, ttm_fallback_keys)
+        return (fb, [cur_row["_filed"]]) if fb is not None else (None, [])
+
+    # Standard YTD -> TTM: latest FY strictly before current period_end + current YTD - prior-year same YTD
+    prior_fys = [r for r in eligible_inc if r["_kind"] == "FY" and r["_pe"] < cur_row["_pe"]]
+    prior_ytd = _pick_prior_year_row(eligible_inc, cur_row["_pe"], cur_kind)
+    if prior_fys and cur_v is not None and prior_ytd is not None:
+        last_fy = prior_fys[-1]
+        fy_v = _val(last_fy, field_keys)
+        py_v = _val(prior_ytd, field_keys)
+        # Ensure last_fy sits between prior_ytd and cur_row (~ < 380 days before cur_row)
+        gap_days = (date.fromisoformat(cur_row["_pe"]) - date.fromisoformat(last_fy["_pe"])).days
+        if fy_v is not None and py_v is not None and 0 < gap_days <= 380:
+            return fy_v + cur_v - py_v, [cur_row["_filed"], last_fy["_filed"], prior_ytd["_filed"]]
+
+    if ttm_fallback_keys:
+        fb = _val(cur_row, ttm_fallback_keys)
+        if fb is not None:
+            return fb, [cur_row["_filed"]]
+    return None, []
+
+
+def _extract_unadjusted_shares(
+    market: str,
+    cur_inc: dict[str, Any],
+    eligible_inc: list[dict[str, Any]],
+    eligible_bal: list[dict[str, Any]],
+    filed_date: str,
+    splits_by_date: dict[str, float],
+) -> tuple[float, str, str]:
+    if market == "cn":
+        for b in reversed(eligible_bal):
+            pic = _safe_float(b.get("PaidInCapital"))
+            if pic is not None and pic > 1e5:
+                # Adjust forward only if a split/bonus-share occurred between b["_pe"] and filed_date
+                mult_between = 1.0
+                for sd, ratio in splits_by_date.items():
+                    if b["_pe"] < sd <= filed_date and ratio > 0:
+                        mult_between *= ratio
+                return pic * mult_between, b["_filed"], "PaidInCapital"
+
+    # HK primary (and CN fallback): ProfitToShareholders / BasicEPS (both as-reported unadjusted)
+    ni_keys = ("NPParentCompanyOwners", "ProfitToShareholders") if market == "cn" else ("ProfitToShareholders",)
+    rev_keys = ("OperatingRevenue", "TotalOperatingRevenue") if market == "cn" else ("OperatingIncome",)
+    for r in reversed(eligible_inc):
+        ni_v = next((_safe_float(r.get(k)) for k in ni_keys if _safe_float(r.get(k)) is not None), None)
+        eps = _safe_float(r.get("BasicEPS"))
+        if ni_v is not None and eps is not None and ni_v > 0 and eps > 1e-4:
+            sh = ni_v / eps
+            mult_between = 1.0
+            for sd, ratio in splits_by_date.items():
+                if r["_pe"] < sd <= filed_date and ratio > 0:
+                    mult_between *= ratio
+            if sh > 1e5:
+                return sh * mult_between, r["_filed"], "NI_div_BasicEPS"
+        rev_v = next((_safe_float(r.get(k)) for k in rev_keys if _safe_float(r.get(k)) is not None), None)
+        rev_ps = _safe_float(r.get("MainincomePS"))
+        if rev_v is not None and rev_ps is not None and rev_v > 0 and rev_ps > 1e-4:
+            sh = rev_v / rev_ps
+            mult_between = 1.0
+            for sd, ratio in splits_by_date.items():
+                if r["_pe"] < sd <= filed_date and ratio > 0:
+                    mult_between *= ratio
+            if sh > 1e5:
+                return sh * mult_between, r["_filed"], "Rev_div_MainincomePS"
+    return 0.0, cur_inc["_filed"], "missing"
+
+
+def extract_cn_hk_checkpoints(
+    *,
+    market: str,
+    westock_tables: dict[str, list[dict[str, Any]]],
+    cn10y_pts: list[tuple[str, float]],
+    yahoo_divs: list[tuple[str, float]],
+    splits_by_date: dict[str, float],
+    start_date: str,
+    end_date: str,
+    filings_per_year: int = 4,
+) -> list[dict[str, Any]]:
+    """Build strictly point-in-time filing checkpoints from westock CN/HK 13Y tables."""
+    if market not in ("cn", "hk"):
+        raise ValueError(f"Unsupported CN/HK market: {market!r}")
+    inc_all = _normalize_rows(westock_tables.get("income") or [])
+    bal_all = _normalize_rows(westock_tables.get("balance") or [])
+
+    ni_keys = ("NPParentCompanyOwners",) if market == "cn" else ("ProfitToShareholders",)
+    ni_fb = ("NPParentCompanyOwnersTTM",) if market == "cn" else ()
+    rev_keys = ("OperatingRevenue", "TotalOperatingRevenue") if market == "cn" else ("OperatingIncome",)
+    rev_fb = ("OperatingRevenueTTM", "TotalOperatingRevenueTTM") if market == "cn" else ()
+
+    # Filter candidate filing triggers inside [start_date, end_date]
+    raw_triggers = [
+        r for r in inc_all
+        if start_date <= r["_filed"] <= end_date
+        and r["_kind"] in (("FY", "H1") if filings_per_year == 2 else ("FY", "H1", "Q1", "Q3"))
+    ]
+    raw_triggers.sort(key=lambda r: (r["_filed"], r["_pe"]))
+    min_gap = 60 if filings_per_year == 2 else 25
+    triggers: list[dict[str, Any]] = []
+    for r in raw_triggers:
+        if triggers:
+            prev_dt = date.fromisoformat(triggers[-1]["_filed"])
+            cur_dt = date.fromisoformat(r["_filed"])
+            if (cur_dt - prev_dt).days < min_gap:
+                if r["_pe"] > triggers[-1]["_pe"]:
+                    triggers[-1] = r
+                continue
+        triggers.append(r)
+
+    rf_idx = 0
+    rf_cur = cn10y_pts[0][1] if cn10y_pts else 0.03
+    checkpoints: list[dict[str, Any]] = []
+
+    for cur_inc in triggers:
+        filed_date = cur_inc["_filed"]
+        while rf_idx < len(cn10y_pts) and cn10y_pts[rf_idx][0] <= filed_date:
+            rf_cur = cn10y_pts[rf_idx][1]
+            rf_idx += 1
+
+        eligible_inc = [r for r in inc_all if r["_filed"] <= filed_date]
+        eligible_bal = [r for r in bal_all if r["_filed"] <= filed_date]
+
+        ttm_ni, ni_dates = _extract_ytd_ttm(eligible_inc, cur_inc, ni_keys, ni_fb)
+        ttm_rev, rev_dates = _extract_ytd_ttm(eligible_inc, cur_inc, rev_keys, rev_fb)
+
+        fy_rows = [r for r in eligible_inc if r["_kind"] == "FY"][-7:]
+        fy_history: list[dict[str, Any]] = []
+        for fr in fy_rows:
+            rv = next((_safe_float(fr.get(k)) for k in rev_keys if _safe_float(fr.get(k)) is not None), None)
+            nv = next((_safe_float(fr.get(k)) for k in ni_keys if _safe_float(fr.get(k)) is not None), None)
+            if rv is not None and nv is not None:
+                fy_history.append({
+                    "fy": int(fr["_pe"][:4]),
+                    "period_end": fr["_pe"],
+                    "filed": fr["_filed"],
+                    "revenue": round(rv / YI, 4),
+                    "net_income": round(nv / YI, 4),
+                })
+
+        bs_row = eligible_bal[-1] if eligible_bal else {}
+        bs_end = str(bs_row.get("_pe") or "")
+        bs_filed = str(bs_row.get("_filed") or filed_date)
+
+        if market == "cn":
+            cash_raw = _safe_float(bs_row.get("CashEquivalents")) or 0.0
+            total_debt_raw = _safe_float(bs_row.get("InterestBearDebt")) or 0.0
+            ca_raw = _safe_float(bs_row.get("TotalCurrentAssets")) or 0.0
+            cl_raw = _safe_float(bs_row.get("TotalCurrentLiability")) or 0.0
+        else:
+            cash_raw = _safe_float(bs_row.get("Cash")) or 0.0
+            total_debt_raw = sum(
+                _safe_float(bs_row.get(k)) or 0.0
+                for k in ("ShortTermLoan", "LongTermLoan", "BondsPayable", "LeaseLiabilities")
+            )
+            ca_raw = _safe_float(bs_row.get("TotalCurrentAssets")) or 0.0
+            cl_raw = _safe_float(bs_row.get("TotalCurrentLiability")) or 0.0
+
+        shares_raw, shares_filed, shares_src = _extract_unadjusted_shares(
+            market, cur_inc, eligible_inc, eligible_bal, filed_date, splits_by_date
+        )
+
+        # Trailing 12M cash dividends (Yahoo split-adjusted per share -> unadjusted at filed_date * shares)
+        win_start = (date.fromisoformat(filed_date) - timedelta(days=365)).isoformat()
+        fut_mult = _future_split_mult(filed_date, splits_by_date)
+        dps_ttm_unadj = sum(
+            amt * fut_mult
+            for ex_d, amt in yahoo_divs
+            if win_start < ex_d <= filed_date and amt > 0
+        )
+        ttm_div_raw = dps_ttm_unadj * shares_raw if shares_raw > 0 else 0.0
+
+        used_dates = [d for d in (*ni_dates, *rev_dates, bs_filed, shares_filed, cur_inc["_filed"]) if d]
+        max_filed = max(used_dates) if used_dates else filed_date
+
+        checkpoints.append({
+            "filed_date": filed_date,
+            "period_end": cur_inc["_pe"],
+            "bs_period_end": bs_end,
+            "max_filed": max_filed,
+            "estimated_filed": bool(cur_inc["_est_filed"]),
+            "rf_10y": round(rf_cur, 5),
+            "shares_source": shares_src,
+            "ttm_ni_missing": ttm_ni is None,
+            "financials": {
+                "ttm_net_income": round((ttm_ni or 0.0) / YI, 4),
+                "ttm_revenue": round((ttm_rev or 0.0) / YI, 4),
+                "ttm_dividends": round(max(0.0, ttm_div_raw) / YI, 4),
+                "ttm_buybacks": 0.0,
+                "total_shares": round(shares_raw / YI, 6),
+                "cash_and_equivalents": round(cash_raw / YI, 4),
+                "short_term_investments": 0.0,
+                "long_term_marketable_securities": 0.0,
+                "cash_includes_st": True,
+                "short_term_debt": 0.0,
+                "long_term_debt": round(total_debt_raw / YI, 4),
+                "total_debt": round(total_debt_raw / YI, 4),
+                "current_assets": round(ca_raw / YI, 4),
+                "current_liabilities": round(cl_raw / YI, 4),
+            },
+            "fy_history": fy_history,
+        })
+    return checkpoints
+
+
+def merge_cn_hk_daily_bars(
+    *,
+    market: str,
+    yahoo_rows: list[dict[str, Any]],
+    splits_by_date: dict[str, float],
+    tk_bars: list[dict[str, Any]],
+    h00300_rows: list[dict[str, Any]],
+    cn10y_pts: list[tuple[str, float]],
+    cn3m_pts: Optional[list[tuple[str, float]]] = None,
+    fx_pts: Optional[list[tuple[str, float]]] = None,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Merge Tencent unadjusted close + Yahoo TR adj_close + H00300 + CN10Y + CN3M (+ HKDCNY FX for HK)."""
+    tk_map = {
+        str(b["date"])[:10]: float(b.get("last") or b.get("close") or 0.0)
+        for b in tk_bars
+        if b.get("date")
+    }
+    tr_map = {r["date"]: float(r["close"]) for r in h00300_rows}
+    sorted_splits = sorted(splits_by_date.items(), key=lambda x: x[0], reverse=True)
+
+    rf_idx = 0
+    rf_cur = cn10y_pts[0][1] if cn10y_pts else 0.03
+    cash_list = cn3m_pts or []
+    cash_idx = 0
+    cash_cur = cash_list[0][1] if cash_list else rf_cur
+    fx_list = fx_pts or []
+    fx_idx = 0
+    fx_cur = fx_list[0][1] if (market == "hk" and fx_list) else 1.0
+    tr_cur = None
+
+    merged: list[dict[str, Any]] = []
+    diffs: list[float] = []
+    tk_hits = 0
+    max_jmp = 0.0
+    prev_adj = None
+
+    for r in yahoo_rows:
+        d = r["date"]
+        if d > end_date:
+            continue
+        while rf_idx < len(cn10y_pts) and cn10y_pts[rf_idx][0] <= d:
+            rf_cur = cn10y_pts[rf_idx][1]
+            rf_idx += 1
+        if cash_list:
+            while cash_idx < len(cash_list) and cash_list[cash_idx][0] <= d:
+                cash_cur = cash_list[cash_idx][1]
+                cash_idx += 1
+        else:
+            cash_cur = rf_cur
+        if market == "hk" and fx_list:
+            while fx_idx < len(fx_list) and fx_list[fx_idx][0] <= d:
+                fx_cur = fx_list[fx_idx][1]
+                fx_idx += 1
+        if d in tr_map:
+            tr_cur = tr_map[d]
+        if tr_cur is None:
+            continue
+
+        fut_mult = 1.0
+        for sd, ratio in sorted_splits:
+            if sd > d:
+                fut_mult *= ratio
+            else:
+                break
+        y_unadj = r["y_close"] * fut_mult
+        t_px = tk_map.get(d)
+        if t_px and t_px > 0:
+            unadj = t_px
+            tk_hits += 1
+            if y_unadj > 0:
+                diffs.append(abs(t_px - y_unadj) / y_unadj)
+        else:
+            unadj = y_unadj
+
+        adj = r["adj_close"]
+        if prev_adj and prev_adj > 0:
+            jmp = abs(adj / prev_adj - 1.0)
+            if jmp > max_jmp:
+                max_jmp = jmp
+        prev_adj = adj
+
+        merged.append({
+            "date": d,
+            "unadj_close": unadj,
+            "adj_close": adj,
+            "split_ratio": float(splits_by_date.get(d, 1.0)),
+            "rf_10y": rf_cur,
+            "cash_rf": cash_cur,
+            "tier2_tr": tr_cur,
+            "fx_to_base": fx_cur if market == "hk" else 1.0,
+        })
+
+    diffs.sort()
+    med_diff = diffs[len(diffs) // 2] if diffs else None
+    audit = {
+        "bars": len(merged),
+        "source_hits": tk_hits,
+        "median_src_vs_yahoo_unadj_diff": round(med_diff, 5) if med_diff is not None else None,
+        "splits_count": len(splits_by_date),
+        "max_abs_daily_tr_move": round(max_jmp, 4),
+    }
+    return merged, audit
