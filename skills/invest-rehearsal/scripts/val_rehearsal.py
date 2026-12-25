@@ -753,10 +753,10 @@ def fetch_snapshots(
                     }
         fy_history = [fy_map[y] for y in sorted(fy_map.keys())][-7:]
 
-        ttm_ni, ni_filed = _extract_ttm_flow(inc_rows, "NetIncome")
-        ttm_rev, rev_filed = _extract_ttm_flow(inc_rows, "Revenue")
-        ttm_div, div_filed = _extract_ttm_flow(cf_rows, "DividendsPaid")
-        ttm_bb, bb_filed = _extract_ttm_flow(cf_rows, "ShareRepurchase")
+        ttm_ni, ni_filed = _extract_ttm_flow(inc_rows, "NetIncome", as_of=as_of, strict_latest=True)
+        ttm_rev, rev_filed = _extract_ttm_flow(inc_rows, "Revenue", as_of=as_of, strict_latest=True)
+        ttm_div, div_filed = _extract_ttm_flow(cf_rows, "DividendsPaid", as_of=as_of)
+        ttm_bb, bb_filed = _extract_ttm_flow(cf_rows, "ShareRepurchase", as_of=as_of)
 
         # Balance sheet: latest substantive balance sheet row (ignore cover-page-only share rows)
         bs_row = next(
@@ -766,10 +766,10 @@ def fetch_snapshots(
         bs_end = str(bs_row.get("_date") or "")[:10]
         bs_filed = str(bs_row.get("filed") or "")
 
-        cash_val, cash_tag, _ = _pick_winning_tag_value(filtered_facts, bal_tags["CashEquivalents"], bs_end)
-        st_val, st_tag, _ = _pick_winning_tag_value(filtered_facts, bal_tags["ShortTermInvestments"], bs_end)
+        cash_val, cash_tag, _ = _pick_winning_tag_value(filtered_facts, bal_tags["CashEquivalents"], bs_end, as_of=as_of)
+        st_val, st_tag, _ = _pick_winning_tag_value(filtered_facts, bal_tags["ShortTermInvestments"], bs_end, as_of=as_of)
         lt_sec_val, lt_sec_tag, _ = _pick_winning_tag_value(
-            filtered_facts, bal_tags["LongTermMarketableSecurities"], bs_end
+            filtered_facts, bal_tags["LongTermMarketableSecurities"], bs_end, as_of=as_of
         )
         # Note: treat CashCashEquivalentsAndShortTermInvestments as already including ST investments
         cash_includes_st = cash_tag == "CashCashEquivalentsAndShortTermInvestments"
