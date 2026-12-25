@@ -725,7 +725,7 @@ def fetch_snapshots(
         env = sec_provider.fetch(
             "financials",
             sym,
-            companyfacts_file=str(xp),
+            companyfacts_payload=raw_payload,
             as_of=as_of,
             years=12,
         )

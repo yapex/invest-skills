@@ -49,7 +49,7 @@ from schema import resolve_ai_desk_url, resolve_work_root  # noqa: E402
 
 YI = 1e8
 TOTAL_BULLETS = 8
-CHECKPOINT_SCHEMA_VERSION = 2
+CHECKPOINT_SCHEMA_VERSION = 3
 DEFAULT_REGISTRY = SKILL_DIR / "cases" / "buffett_backtest_us_v1.json"
 DEFAULT_SELL_LADDER: tuple[float, ...] = (1.00, 1.15, 1.30, 1.45)
 GROUP_LABELS = {
@@ -305,6 +305,7 @@ def simulate_single_stock(
             "fair_buys": 0,
             "heavy_buys": 0,
             "max_deployed_pct": 0.0,
+            "max_equity_weight_pct": 0.0,
             "first_buy_date": None,
             "first_full_date": None,
             "filings_to_full": None,
@@ -409,7 +410,7 @@ def simulate_single_stock(
                 lines = compute_valuation_lines(
                     cp_eval, stock_meta, rf_override=rf_today, certainty_override=cert_override
                 )
-                if lines is None or pe is None or not (2.0 <= pe <= 200.0):
+                if lines is None or pe is None:
                     skipped_neg_ni += 1
                     st_a["sell_anchor_s0"] = None
                     st_b["sell_anchor_s0"] = None
@@ -430,6 +431,7 @@ def simulate_single_stock(
                     ]
                     peak_3y_ni = max(recent_nis) if recent_nis else 0.0
                     earnings_trough = peak_3y_ni > 0 and ni_yi < 0.50 * peak_3y_ni
+                    anomalous_low_pe = pe < 2.0
                     st_a["sell_anchor_s0"] = lines["sell_line"]
                     if earnings_trough:
                         st_b["sell_anchor_s0"] = None
@@ -439,7 +441,9 @@ def simulate_single_stock(
 
                     zone_tag = "HOLD"
                     add_req = 0.0
-                    if unadj <= lines["heavy_buy_line"]:
+                    if anomalous_low_pe:
+                        zone_tag = "SKIP_LOW_PE"
+                    elif unadj <= lines["heavy_buy_line"]:
                         zone_tag = "HEAVY"
                         add_req = 2.0
                     elif unadj <= lines["fair_buy_line"]:
@@ -542,6 +546,9 @@ def simulate_single_stock(
             dep_pct = (st["bullets_used"] / TOTAL_BULLETS) * 100.0
             if dep_pct > st["max_deployed_pct"]:
                 st["max_deployed_pct"] = dep_pct
+            eq_wt = (st["stock_val"] / nav) * 100.0 if nav > 0 else 0.0
+            if eq_wt > st["max_equity_weight_pct"]:
+                st["max_equity_weight_pct"] = eq_wt
         tier1_navs.append(tier1_nav)
         tier2_navs.append(sp_today / sp0 if sp0 > 0 else 1.0)
         bh_navs.append(adj / adj0 if adj0 > 0 else 1.0)
@@ -581,6 +588,8 @@ def simulate_single_stock(
             "excess_vs_tier1_nav": round(final_nav - tier1_final, 4),
             "excess_vs_tier2_nav": round(final_nav - tier2_final, 4),
             "max_deployed_pct": round(st["max_deployed_pct"], 2),
+            "final_bullets_pct": round((st["bullets_used"] / TOTAL_BULLETS) * 100.0, 2),
+            "max_equity_weight_pct": round(st["max_equity_weight_pct"], 2),
             "final_deployed_pct": round((st["stock_val"] / final_nav) * 100.0 if final_nav > 0 else 0.0, 2),
             "buy_events": st["buy_events"],
             "fair_buys": st["fair_buys"],
@@ -801,9 +810,13 @@ def _discover_filing_dates(facts: dict[str, Any], start_date: str, end_date: str
     dedup: list[tuple[str, str]] = []
     for pe, fl in raw:
         if dedup:
+            prev_pe = date.fromisoformat(dedup[-1][0])
+            cur_pe = date.fromisoformat(pe)
             prev_fl = date.fromisoformat(dedup[-1][1])
             cur_fl = date.fromisoformat(fl)
-            if (cur_fl - prev_fl).days < 40:
+            # Collapse only near-duplicate filings for the same period (or filed within 20 days);
+            # preserve distinct quarterly/annual reports (e.g. late 10-K + Q1 10-Q 35-45 days apart).
+            if (cur_fl - prev_fl).days < 20 or abs((cur_pe - prev_pe).days) < 45:
                 if pe > dedup[-1][0]:
                     dedup[-1] = (pe, fl)
                 continue
@@ -837,7 +850,7 @@ def _extract_checkpoints_for_symbol(
 
         filtered_facts = filter_companyfacts_as_of(facts_all, filed_date)
         env = sec_provider.fetch(
-            "financials", sym, companyfacts_file=str(xbrl_path), as_of=filed_date, years=10
+            "financials", sym, companyfacts_payload=raw_payload, as_of=filed_date, years=10
         )
         tables = env.data or {}
         inc_rows = tables.get("income") or []
@@ -862,10 +875,10 @@ def _extract_checkpoints_for_symbol(
                     }
         fy_history = [fy_map[y] for y in sorted(fy_map.keys())][-7:]
 
-        ttm_ni, ni_filed = pit_us_data.extract_ttm_flow(inc_rows, "NetIncome")
-        ttm_rev, rev_filed = pit_us_data.extract_ttm_flow(inc_rows, "Revenue")
-        ttm_div, div_filed = pit_us_data.extract_ttm_flow(cf_rows, "DividendsPaid")
-        ttm_bb, bb_filed = pit_us_data.extract_ttm_flow(cf_rows, "ShareRepurchase")
+        ttm_ni, ni_filed = pit_us_data.extract_ttm_flow(inc_rows, "NetIncome", as_of=filed_date, strict_latest=True)
+        ttm_rev, rev_filed = pit_us_data.extract_ttm_flow(inc_rows, "Revenue", as_of=filed_date, strict_latest=True)
+        ttm_div, div_filed = pit_us_data.extract_ttm_flow(cf_rows, "DividendsPaid", as_of=filed_date)
+        ttm_bb, bb_filed = pit_us_data.extract_ttm_flow(cf_rows, "ShareRepurchase", as_of=filed_date)
 
         bs_row = next(
             (r for r in bal_rows if r.get("TotalAssets") is not None or r.get("TotalCurrentAssets") is not None),
@@ -874,10 +887,14 @@ def _extract_checkpoints_for_symbol(
         bs_end = str(bs_row.get("_date") or "")[:10]
         bs_filed = str(bs_row.get("filed") or "")
 
-        cash_val, cash_tag, _ = pit_us_data.pick_winning_tag_value(filtered_facts, bal_tags["CashEquivalents"], bs_end)
-        st_val, st_tag, _ = pit_us_data.pick_winning_tag_value(filtered_facts, bal_tags["ShortTermInvestments"], bs_end)
+        cash_val, cash_tag, _ = pit_us_data.pick_winning_tag_value(
+            filtered_facts, bal_tags["CashEquivalents"], bs_end, as_of=filed_date
+        )
+        st_val, st_tag, _ = pit_us_data.pick_winning_tag_value(
+            filtered_facts, bal_tags["ShortTermInvestments"], bs_end, as_of=filed_date
+        )
         lt_sec_val, lt_sec_tag, _ = pit_us_data.pick_winning_tag_value(
-            filtered_facts, bal_tags["LongTermMarketableSecurities"], bs_end
+            filtered_facts, bal_tags["LongTermMarketableSecurities"], bs_end, as_of=filed_date
         )
         cash_includes_st = cash_tag == "CashCashEquivalentsAndShortTermInvestments"
         cash_eq_raw = float(cash_val if cash_val is not None else (bs_row.get("CashEquivalents") or 0.0))
@@ -942,8 +959,16 @@ def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Pa
     sina = SinaUsKline()
     bal_tags = {name: tags for name, _uk, tags in BALANCE_SPECS}
 
-    us10y_pts = _load_us10y_map(list(range(2012, 2026)), root / "treasury_csv", cal_root / "treasury_csv")
-    sp_raw = _fetch_yahoo_chart("^SP500TR", root / "yahoo_cache" / "SP500TR.json")
+    end_dt = date.fromisoformat(end_date[:10])
+    min_start_yr = min(int(str(r["start_date"])[:4]) for r in reg["universe"])
+    p1_ts = int(datetime(min_start_yr - 1, 1, 1, tzinfo=timezone.utc).timestamp())
+    p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    sina_fresh_cutoff = date.fromordinal(end_dt.toordinal() - 5).isoformat()
+
+    us10y_pts = _load_us10y_map(
+        list(range(min_start_yr - 1, end_dt.year + 1)), root / "treasury_csv", cal_root / "treasury_csv"
+    )
+    sp_raw = _fetch_yahoo_chart("^SP500TR", root / "yahoo_cache" / "SP500TR.json", p1=p1_ts, p2=p2_ts)
     sp_rows, _ = _parse_yahoo_series(sp_raw)
 
     summary_rows: list[dict[str, Any]] = []
@@ -979,11 +1004,11 @@ def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Pa
         for kp in (cal_kp, bt_kp):
             if kp.is_file() and kp.stat().st_size > 100:
                 cand = json.loads(kp.read_text(encoding="utf-8"))
-                if cand and str(cand[-1].get("date") or "") >= "2025-12-30":
+                if cand and str(cand[-1].get("date") or "") >= sina_fresh_cutoff:
                     sina_bars = cand
                     break
         if not sina_bars:
-            env = sina.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
+            env = sina.fetch("kline", sym, start=f"{min_start_yr - 1}-01-01", end=end_date, fq="none")
             sina_bars = sorted(
                 [dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")],
                 key=lambda x: str(x["date"]),
@@ -991,7 +1016,7 @@ def fetch_backtest_data(*, registry_path: Path = DEFAULT_REGISTRY, work_root: Pa
             bt_kp.write_text(json.dumps(sina_bars, ensure_ascii=False), encoding="utf-8")
 
         # 3. Yahoo chart (total return adjclose + splits)
-        y_raw = _fetch_yahoo_chart(ticker, root / "yahoo_cache" / f"{ticker}.json")
+        y_raw = _fetch_yahoo_chart(ticker, root / "yahoo_cache" / f"{ticker}.json", p1=p1_ts, p2=p2_ts)
         y_rows, splits = _parse_yahoo_series(y_raw)
 
         # 4. Merge daily bars

@@ -619,3 +619,35 @@ def test_sec_xbrl_drops_partial_subsegment_cost_of_services_but_keeps_pure_servi
     svc_rows, _ = sec_xbrl_mod._extract_table(pure_svc_facts, sec_xbrl_mod.INCOME_SPECS, "usACN", is_instant=False)
     assert len(svc_rows) == 1
     assert svc_rows[0]["CostOfRevenue"] == pytest.approx(20400e6)
+
+
+def test_sec_xbrl_fetch_accepts_preparsed_companyfacts_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_cfg(tmp_path)
+    provider = SecXbrlProvider(config=cfg)
+    payload = {
+        "cik": 320193,
+        "entityName": "TestCo",
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            _fact("2023-01-01", "2023-12-31", 100e9, form="10-K", fy=2023, fp="FY", filed="2024-02-01"),
+                            _fact("2024-01-01", "2024-12-31", 120e9, form="10-K", fy=2024, fp="FY", filed="2025-02-01"),
+                        ]
+                    }
+                },
+            }
+        },
+    }
+
+    def forbid_http(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("http_get should not be called when companyfacts_payload is supplied")
+
+    monkeypatch.setattr(sec_xbrl_mod, "http_get", forbid_http)
+    env = provider.fetch("financials", "usTEST", companyfacts_payload=payload, as_of="2024-06-01", years=5)
+    inc = env.data["income"]
+    assert len(inc) == 1
+    assert inc[0]["_date"] == "2023-12-31"
+    assert inc[0]["Revenue"] == pytest.approx(100e9)
+

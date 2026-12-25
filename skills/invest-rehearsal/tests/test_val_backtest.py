@@ -411,3 +411,67 @@ def test_ablation_runner_b0_vs_b2():
     assert "B1" not in md
 
 
+def test_extreme_bubble_pe_over_200_still_triggers_mode_b_sell():
+    probe = _make_checkpoint("2022-01-03", ni_yi=100.0, shares_yi=10.0, rf_10y=0.02)
+    lines = val_backtest.compute_valuation_lines(probe, _stock_meta("core", "high"))
+    heavy_px = lines["heavy_buy_line"] * 0.85
+    # EPS = 10.0, so price = 2500.0 => PE = 250x (>200) while earnings are healthy (not trough)
+    bubble_px = 2500.0
+
+    def px(i: int) -> float:
+        return heavy_px if i < 20 else bubble_px
+
+    bars = _make_daily_bars("2022-01-03", 60, unadj_fn=px, adj_fn=px, rf=0.02)
+    cps = [
+        _make_checkpoint(bars[0]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02),
+        _make_checkpoint(bars[25]["date"], ni_yi=100.0, shares_yi=10.0, rf_10y=0.02),
+    ]
+    res = val_backtest.simulate_single_stock(_stock_meta("core", "high"), bars, cps)
+    assert res["skipped_neg_ni_filings"] == 0
+    assert res["valid_filings"] == 2
+    assert res["mode_b"]["sell_events"] == 4
+    assert res["mode_b"]["final_deployed_pct"] == 0.0
+
+
+def test_deployed_pct_metrics_track_both_bullets_and_equity_weight():
+    probe = _make_checkpoint("2022-01-03", rf_10y=0.02)
+    lines = val_backtest.compute_valuation_lines(probe, _stock_meta("core", "high"))
+    heavy_px = lines["heavy_buy_line"] * 0.85
+
+    # Buy 2 bullets (25% of cash), then stock 4x -> equity weight rises to ~57% while bullets stay 25%
+    def px(i: int) -> float:
+        return heavy_px if i < 10 else heavy_px * 4.0
+
+    bars = _make_daily_bars("2022-01-03", 40, unadj_fn=px, adj_fn=px, rf=0.02)
+    cps = [_make_checkpoint(bars[0]["date"], rf_10y=0.02)]
+    res = val_backtest.simulate_single_stock(_stock_meta("core", "high"), bars, cps)
+    ma = res["mode_a"]
+    assert math.isclose(ma["max_deployed_pct"], 25.0, abs_tol=1e-3)
+    assert math.isclose(ma["final_bullets_pct"], 25.0, abs_tol=1e-3)
+    assert ma["max_equity_weight_pct"] >= ma["final_deployed_pct"]
+    assert ma["max_equity_weight_pct"] > 50.0
+
+
+def test_discover_filing_dates_preserves_late_10k_and_q1_10q_37_days_apart():
+    facts = {
+        "us-gaap": {
+            "NetIncomeLoss": {
+                "units": {
+                    "USD": [
+                        {"form": "10-K", "end": "2023-12-31", "filed": "2024-03-25", "val": 100.0},
+                        {"form": "10-Q", "end": "2024-03-31", "filed": "2024-05-01", "val": 30.0},
+                        # Duplicate amendment/restatement for same period_end within 15 days should collapse
+                        {"form": "10-Q", "end": "2024-06-30", "filed": "2024-08-01", "val": 60.0},
+                        {"form": "10-Q", "end": "2024-06-29", "filed": "2024-08-10", "val": 61.0},
+                    ]
+                }
+            }
+        }
+    }
+    pairs = val_backtest._discover_filing_dates(facts, "2024-01-01", "2024-12-31")
+    period_ends = [pe for pe, _ in pairs]
+    assert "2023-12-31" in period_ends
+    assert "2024-03-31" in period_ends
+    assert len(pairs) == 3
+
+

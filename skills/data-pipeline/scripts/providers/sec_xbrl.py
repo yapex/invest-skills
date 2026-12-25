@@ -1045,11 +1045,16 @@ class SecXbrlProvider:
                 f"sec_xbrl does not support domain={domain!r}, symbol={canon!r}"
             )
 
+        companyfacts_payload = params.get("companyfacts_payload")
         companyfacts_file = params.get("companyfacts_file")
         as_of_filter = str(params.get("as_of") or "").strip()[:10]
-        if companyfacts_file:
+        if isinstance(companyfacts_payload, dict):
+            payload = companyfacts_payload
+            cik10 = str(payload.get("cik") or "").zfill(10)
+        elif companyfacts_file:
             raw_text = Path(companyfacts_file).read_text(encoding="utf-8")
-            cik10 = str(json.loads(raw_text).get("cik") or "").zfill(10)
+            payload = json.loads(raw_text)
+            cik10 = str(payload.get("cik") or "").zfill(10)
         else:
             cik10 = self.resolve_cik(canon)
             raw_text = http_get(
@@ -1059,7 +1064,7 @@ class SecXbrlProvider:
                 use_proxy=bool(self.config.proxy),
                 proxy=self.config.proxy,
             )
-        payload = json.loads(raw_text)
+            payload = json.loads(raw_text)
         facts = payload.get("facts")
         if not isinstance(facts, dict):
             raise RuntimeError(f"sec_xbrl: missing 'facts' in companyfacts for {canon} (CIK {cik10})")
