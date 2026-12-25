@@ -65,7 +65,7 @@ ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
     "window_deep_cap_bullets": 3.0,
     "deep_min_step_down_ratio": 0.92,
     "min_buy_cooldown_days": 10,
-    "step_down_ratio": 0.95,
+    "step_down_ratio": 1.0,
     "stabilize_close": False,
     "max_anchor_age_days": 0,
     "allow_post_trim_reentry": True,
