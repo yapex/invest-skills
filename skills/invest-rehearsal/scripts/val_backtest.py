@@ -70,6 +70,9 @@ ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
     "max_anchor_age_days": 0,
     "allow_post_trim_reentry": True,
     "intra_quarter_fortress_only": True,
+    "persistent_fortress_min_years": 1.0,
+    "persistent_fortress_stride_days": 1,
+    "persistent_fortress_mid_cap_bullets": 1.5,
     "sell_cooldown_days": 63,
     "sell_ladder_mults": [1.0, 1.15, 1.3, 1.45],
 }
@@ -2130,6 +2133,9 @@ def simulate_single_stock_v2(
     max_anchor_age = max(0, int(cfg.get("max_anchor_age_days") or 0))
     allow_post_trim = bool(cfg.get("allow_post_trim_reentry", True))
     iq_fortress_only = bool(cfg.get("intra_quarter_fortress_only", False))
+    persist_min_years = max(0.0, float(cfg.get("persistent_fortress_min_years") or 0.0))
+    persist_stride = max(0, int(cfg.get("persistent_fortress_stride_days") or 0))
+    persist_mid_cap = max(0.0, float(cfg.get("persistent_fortress_mid_cap_bullets") or 0.0))
     sell_cooldown = max(0, int(cfg.get("sell_cooldown_days") or 0))
 
     dates = [str(b["date"])[:10] for b in daily_bars]
@@ -2197,6 +2203,8 @@ def simulate_single_stock_v2(
     red_flag_counts: dict[str, int] = {}
     last_eval: dict[str, Any] = {}
     cur_anchor: Optional[dict[str, Any]] = None
+    fortress_streak = 0
+    persist_req = max(1, int(round(filings_per_year * persist_min_years))) if persist_min_years > 0.0 else 0
     active_core_frac = 0.0
     n_steps = len(sell_ladder_mults)
     prev_date = d_start
@@ -2265,6 +2273,7 @@ def simulate_single_stock_v2(
                 watch_filings += 1
 
             if ev["moat_status"] == "BROKEN":
+                fortress_streak = 0
                 active_core_frac = 0.0
                 cur_anchor = None
                 st_a["sell_anchor_s0"] = None
@@ -2296,6 +2305,10 @@ def simulate_single_stock_v2(
                 if did_exit:
                     moat_broken_exits += 1
             else:
+                if ev["qualified"] and ev["moat_status"] == "INTACT" and ev["quality_tier"] == "FORTRESS":
+                    fortress_streak += 1
+                else:
+                    fortress_streak = 0
                 active_core_frac = 0.50 if ev["quality_tier"] == "FORTRESS" else 0.0
                 sell_line = ev.get("sell_line")
                 heavy_line = ev.get("heavy_buy_line")
@@ -2319,14 +2332,21 @@ def simulate_single_stock_v2(
                         st["window_start_idx"] = i
 
         # Buy execution: either on filing T+1 OR on intra-quarter check days while anchor stays valid
+        is_persistent_fortress = (
+            stride_days > 0
+            and persist_req > 0
+            and fortress_streak >= persist_req
+        )
+        eff_stride = persist_stride if (is_persistent_fortress and persist_stride > 0) else stride_days
+        eff_mid_cap = persist_mid_cap if (is_persistent_fortress and persist_mid_cap > 0.0) else mid_cap
         check_buy_today = False
         if cur_anchor is not None and cur_anchor["qualified"] and cur_anchor["moat_status"] == "INTACT":
             if cur_anchor["heavy_line"] is not None and cur_anchor["fair_line"] is not None:
                 if is_filing_day:
                     check_buy_today = True
-                elif stride_days > 0 and ((not iq_fortress_only) or cur_anchor["quality_tier"] == "FORTRESS"):
+                elif eff_stride > 0 and ((not iq_fortress_only) or cur_anchor["quality_tier"] == "FORTRESS"):
                     age = i - int(cur_anchor["anchor_bar_idx"])
-                    if age > 0 and (age % stride_days == 0) and (max_anchor_age == 0 or age <= max_anchor_age):
+                    if age > 0 and (age % eff_stride == 0) and (max_anchor_age == 0 or age <= max_anchor_age):
                         check_buy_today = True
 
         if check_buy_today and cur_anchor is not None:
@@ -2358,9 +2378,9 @@ def simulate_single_stock_v2(
                 elif unadj <= heavy_f:
                     zone_tag = "HEAVY"
                     zone_cap = heavy_cap * unit_bullet
-                elif mid_cap > 0.0 and unadj <= 0.5 * (fair_f + heavy_f):
+                elif eff_mid_cap > 0.0 and unadj <= 0.5 * (fair_f + heavy_f):
                     zone_tag = "FAIR"
-                    zone_cap = mid_cap * unit_bullet
+                    zone_cap = eff_mid_cap * unit_bullet
                 elif unadj <= fair_f:
                     zone_tag = "FAIR"
                     zone_cap = fair_cap * unit_bullet
