@@ -74,7 +74,7 @@ ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
     "persistent_fortress_stride_days": 1,
     "persistent_fortress_mid_cap_bullets": 1.5,
     "sell_cooldown_days": 126,
-    "sell_ladder_mults": [1.0, 1.15, 1.3, 1.45],
+    "sell_ladder_mults": [1.0, 1.2, 1.4, 1.6],
 }
 SELL_ABLATION_ARMS: tuple[dict[str, Any], ...] = (
     {"name": "S0_base", "ladder": (1.00, 1.15, 1.30, 1.45), "core_pct": 0.0, "trough_ni_ratio": 0.50},
