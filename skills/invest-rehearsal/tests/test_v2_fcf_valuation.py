@@ -641,3 +641,46 @@ def test_hk_missing_purcapitalassents_falls_back_to_negative_cfi():
     assert fy14["ttm_fcf"] == pytest.approx(120.0)
     assert fy15["ttm_capex"] == pytest.approx(110.0)
     assert fy15["ttm_fcf"] == pytest.approx(30.0)
+
+
+def test_v2_intra_quarter_limit_buy_and_mid_quarter_split_scaling():
+    hist = _make_fy_history(8, rev_start=100.0, rev_growth=0.08, ni_margin=0.20, ocf_to_ni=1.15, capex_to_ocf=0.12)
+    probe_cp = _make_v2_checkpoint("2022-01-03", fy_history=hist)
+    ev0 = v2_fcf_valuation.evaluate_v2_checkpoint(probe_cp)
+    fair_px = ev0["fair_buy_line"]
+    heavy_px = ev0["heavy_buy_line"]
+
+    # Day 0 (T+1): above fair -> skip; Day 5: drops into FAIR -> buys 1 bullet;
+    # Day 10: 2:1 split keeps post-split price ABOVE post-split heavy_line -> NO fake heavy buy!
+    # Day 15: drops strictly below post-split heavy_line -> upgrades to 2nd bullet (total 2 bullets = 25%)!
+    def _px(i: int) -> float:
+        if i < 5:
+            return fair_px * 1.10
+        if i < 10:
+            return 0.5 * (fair_px + heavy_px)
+        if i < 15:
+            return (0.5 * (fair_px + heavy_px)) / 2.0  # exact 2:1 split, economically unchanged
+        return (heavy_px * 0.90) / 2.0
+
+    bars = _make_daily_bars("2022-01-03", 30, px_fn=_px)
+    bars[10]["split_ratio"] = 2.0
+    for j in range(10, len(bars)):
+        bars[j]["adj_close"] = bars[j]["unadj_close"] * 2.0
+    cps = [_make_v2_checkpoint(bars[0]["date"], fy_history=hist)]
+    meta = {
+        "symbol": "usIQB",
+        "company": "IntraQ Co",
+        "group": "A_quality",
+        "risk_tier": "core",
+        "certainty_tier": "high",
+        "market": "us",
+        "filings_per_year": 4,
+    }
+    res_base = val_backtest.simulate_single_stock_v2(meta, bars, cps, exec_cfg={"buy_check_stride_days": 0})
+    assert res_base["mode_a"]["buy_events"] == 0
+
+    res_iq = val_backtest.simulate_single_stock_v2(meta, bars, cps, exec_cfg={"buy_check_stride_days": 5})
+    assert res_iq["mode_a"]["buy_events"] == 2
+    assert res_iq["mode_a"]["fair_buys"] == 1
+    assert res_iq["mode_a"]["heavy_buys"] == 1
+    assert res_iq["mode_a"]["max_deployed_pct"] == pytest.approx(25.0, abs=1e-2)

@@ -55,6 +55,23 @@ TOTAL_BULLETS = 8
 CHECKPOINT_SCHEMA_VERSION = 5
 DEFAULT_REGISTRY = SKILL_DIR / "cases" / "buffett_backtest_us_v1.json"
 DEFAULT_SELL_LADDER: tuple[float, ...] = (1.00, 1.15, 1.30, 1.45)
+ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
+    "buy_check_stride_days": 0,       # 0 = filing T+1 only; 21/10/5/1 = intra-quarter check stride
+    "window_trading_days": 0,         # 0 = reset quota per filing; 63 = reset quota every 63 trading days
+    "window_fair_cap_bullets": 1.0,   # max bullets per window in FAIR zone (scaled by unit_bullet)
+    "window_mid_cap_bullets": 0.0,    # optional mid-zone 0.5*(fair+heavy) cap; 0.0 = disabled
+    "window_heavy_cap_bullets": 2.0,  # max bullets per window in HEAVY zone
+    "deep_heavy_ratio": 0.0,          # optional deep-panic line = ratio * heavy_line; 0.0 = disabled
+    "window_deep_cap_bullets": 2.0,   # max bullets per window in deep-panic zone
+    "deep_min_step_down_ratio": 0.92, # panic extra bullet requires unadj <= last_buy_unadj * ratio
+    "min_buy_cooldown_days": 0,       # min trading days between intra-window buys
+    "step_down_ratio": 1.0,           # optional non-HEAVY discount vs last_buy_unadj once >= 2 bullets held
+    "stabilize_close": False,         # intra-quarter non-T+1 buy requires unadj >= prev_unadj
+    "max_anchor_age_days": 0,         # 0 = whole quarter; >0 = stop intra-quarter buys after N trading days
+    "allow_post_trim_reentry": True,  # whether Mode B allows buying after a prior sell ladder trim
+    "sell_cooldown_days": 0,          # min trading days between Mode B sell ladder steps
+    "sell_ladder_mults": list(DEFAULT_SELL_LADDER),
+}
 SELL_ABLATION_ARMS: tuple[dict[str, Any], ...] = (
     {"name": "S0_base", "ladder": (1.00, 1.15, 1.30, 1.45), "core_pct": 0.0, "trough_ni_ratio": 0.50},
     {"name": "S1_wide", "ladder": (1.00, 1.25, 1.50, 1.75), "core_pct": 0.0, "trough_ni_ratio": 0.50},
@@ -2085,12 +2102,34 @@ def simulate_single_stock_v2(
     daily_bars: list[dict[str, Any]],
     checkpoints: list[dict[str, Any]],
     *,
-    sell_ladder_mults: tuple[float, ...] = DEFAULT_SELL_LADDER,
+    sell_ladder_mults: Optional[tuple[float, ...]] = None,
     v2_mode: str = "dcf",
+    exec_cfg: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run endogenous V2 FCF-first three-tier backtest (`dcf` or `combs_15x`; ignores static labels)."""
     if not daily_bars:
         raise ValueError(f"{stock_meta.get('symbol')}: empty daily_bars")
+    cfg = dict(ACTIVE_V2_EXEC_CFG)
+    if exec_cfg:
+        cfg.update(exec_cfg)
+    if sell_ladder_mults is None:
+        raw_lad = cfg.get("sell_ladder_mults") or DEFAULT_SELL_LADDER
+        sell_ladder_mults = tuple(float(x) for x in raw_lad)
+    stride_days = max(0, int(cfg.get("buy_check_stride_days") or 0))
+    window_td = max(0, int(cfg.get("window_trading_days") or 0))
+    fair_cap = float(cfg.get("window_fair_cap_bullets", 1.0))
+    mid_cap = float(cfg.get("window_mid_cap_bullets", 0.0))
+    heavy_cap = float(cfg.get("window_heavy_cap_bullets", 2.0))
+    deep_ratio = float(cfg.get("deep_heavy_ratio", 0.0))
+    deep_cap = float(cfg.get("window_deep_cap_bullets", heavy_cap))
+    deep_step_down = float(cfg.get("deep_min_step_down_ratio", 0.92))
+    buy_cooldown = max(0, int(cfg.get("min_buy_cooldown_days") or 0))
+    step_down_ratio = float(cfg.get("step_down_ratio", 1.0))
+    stabilize_close = bool(cfg.get("stabilize_close", False))
+    max_anchor_age = max(0, int(cfg.get("max_anchor_age_days") or 0))
+    allow_post_trim = bool(cfg.get("allow_post_trim_reentry", True))
+    sell_cooldown = max(0, int(cfg.get("sell_cooldown_days") or 0))
+
     dates = [str(b["date"])[:10] for b in daily_bars]
     split_prefix = _build_split_prefix(daily_bars)
     by_idx, data_leaks = _map_filing_decision_dates(dates, checkpoints)
@@ -2112,6 +2151,11 @@ def simulate_single_stock_v2(
             "bullets_used": 0.0,
             "ladder_step_done": 0,
             "sell_anchor_s0": None,
+            "window_used": 0.0,
+            "window_start_idx": start_idx,
+            "last_buy_bar_idx": None,
+            "last_buy_unadj": None,
+            "last_sell_bar_idx": None,
             "navs": [],
             "buy_events": 0,
             "sell_events": 0,
@@ -2134,6 +2178,7 @@ def simulate_single_stock_v2(
     tbill_nav = 1.0
     filings_per_year = max(1, int(stock_meta.get("filings_per_year") or 4))
     bullet_scale = 4.0 / filings_per_year
+    unit_bullet = 1.0 if window_td > 0 else bullet_scale
     t2_0 = float(daily_bars[start_idx].get("tier2_tr") or daily_bars[start_idx].get("sp500tr") or 1.0)
     adj0 = float(daily_bars[start_idx]["adj_close"])
     fx0 = float(daily_bars[start_idx].get("fx_to_base") or 1.0)
@@ -2149,9 +2194,11 @@ def simulate_single_stock_v2(
     moat_broken_exits = 0
     red_flag_counts: dict[str, int] = {}
     last_eval: dict[str, Any] = {}
+    cur_anchor: Optional[dict[str, Any]] = None
     active_core_frac = 0.0
     n_steps = len(sell_ladder_mults)
     prev_date = d_start
+    prev_unadj = float(daily_bars[start_idx]["unadj_close"])
     prev_adj = adj0
     prev_fx = fx0
     prev_rf = float(daily_bars[start_idx].get("rf_10y") or 0.0)
@@ -2171,6 +2218,7 @@ def simulate_single_stock_v2(
         cash_rf_today = float(raw_cash_rf if raw_cash_rf is not None else rf_today)
         t2_today = float(bar.get("tier2_tr") or bar.get("sp500tr") or t2_0)
 
+        is_split_day = False
         if i > start_idx:
             cal_days = max(0, (cur_date - prev_date).days)
             rf_mult = (1.0 + max(0.0, prev_rf)) ** (cal_days / 365.25)
@@ -2180,14 +2228,23 @@ def simulate_single_stock_v2(
             stk_mult = local_stk_mult * fx_mult
             tier1_nav *= rf_mult
             tbill_nav *= cash_rf_mult
+            is_split_day = split_ratio > 0 and abs(split_ratio - 1.0) > 1e-6
+            if is_split_day and cur_anchor is not None:
+                for ak in ("heavy_line", "fair_line", "sell_line"):
+                    if cur_anchor.get(ak) is not None:
+                        cur_anchor[ak] = float(cur_anchor[ak]) / split_ratio
             for st in (st_a, st_b):
                 st["cash"] *= cash_rf_mult
                 st["stock_val"] *= stk_mult
-                if split_ratio > 0 and abs(split_ratio - 1.0) > 1e-6 and st["sell_anchor_s0"] is not None:
-                    st["sell_anchor_s0"] /= split_ratio
+                if is_split_day:
+                    if st["sell_anchor_s0"] is not None:
+                        st["sell_anchor_s0"] /= split_ratio
+                    if st["last_buy_unadj"] is not None:
+                        st["last_buy_unadj"] /= split_ratio
 
         bought_b_today = False
-        if i in by_idx:
+        is_filing_day = i in by_idx
+        if is_filing_day:
             cp = by_idx[i]
             filed_str = str(cp["filed_date"])[:10]
             split_since_filed = _split_mult_between(dates, split_prefix, filed_str, i)
@@ -2207,10 +2264,16 @@ def simulate_single_stock_v2(
 
             if ev["moat_status"] == "BROKEN":
                 active_core_frac = 0.0
+                cur_anchor = None
                 st_a["sell_anchor_s0"] = None
                 st_b["sell_anchor_s0"] = None
                 did_exit = False
                 for st in (st_a, st_b):
+                    st["window_used"] = 0.0
+                    st["window_start_idx"] = i
+                    st["last_buy_bar_idx"] = None
+                    st["last_buy_unadj"] = None
+                    st["last_sell_bar_idx"] = None
                     if st["stock_val"] > 1e-12:
                         proceeds = st["stock_val"]
                         st["cash"] += proceeds
@@ -2237,60 +2300,129 @@ def simulate_single_stock_v2(
                 fair_line = ev.get("fair_buy_line")
                 st_a["sell_anchor_s0"] = float(sell_line) if sell_line is not None else None
                 st_b["sell_anchor_s0"] = float(sell_line) if sell_line is not None else None
-
-                add_req = 0.0
-                zone_tag = "HOLD"
-                if (
-                    ev["qualified"]
-                    and ev["moat_status"] == "INTACT"
-                    and heavy_line is not None
-                    and fair_line is not None
-                ):
-                    if unadj <= float(heavy_line):
-                        zone_tag = "HEAVY"
-                        add_req = 2.0 * bullet_scale
-                    elif unadj <= float(fair_line):
-                        zone_tag = "FAIR"
-                        add_req = 1.0 * bullet_scale
-
-                for is_b, st in ((False, st_a), (True, st_b)):
+                cur_anchor = {
+                    "qualified": bool(ev["qualified"]),
+                    "moat_status": str(ev["moat_status"]),
+                    "quality_tier": str(ev["quality_tier"]),
+                    "heavy_line": float(heavy_line) if heavy_line is not None else None,
+                    "fair_line": float(fair_line) if fair_line is not None else None,
+                    "sell_line": float(sell_line) if sell_line is not None else None,
+                    "anchor_bar_idx": i,
+                }
+                for st in (st_a, st_b):
                     if st["bullets_used"] < TOTAL_BULLETS - 1e-9:
                         st["filings_since_cycle"] += 1
-                    if add_req > 0 and st["bullets_used"] < TOTAL_BULLETS - 1e-9 and st["cash"] > 1e-12:
-                        rem = TOTAL_BULLETS - st["bullets_used"]
-                        use_b = min(add_req, rem)
-                        buy_amt = st["cash"] * (use_b / rem)
-                        st["cash"] -= buy_amt
-                        st["bullets_used"] += use_b
-                        if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 or st["cash"] < 1e-12:
-                            buy_amt += st["cash"]
-                            st["cash"] = 0.0
-                            st["bullets_used"] = float(TOTAL_BULLETS)
-                        st["stock_val"] += buy_amt
-                        if adj > 0:
-                            st["adj_units"] += buy_amt / adj
-                        st["cost_basis_val"] += buy_amt
-                        st["buy_events"] += 1
-                        if zone_tag == "HEAVY":
-                            st["heavy_buys"] += 1
-                        else:
-                            st["fair_buys"] += 1
-                        if st["first_buy_date"] is None:
-                            st["first_buy_date"] = cur_date_str
-                        if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 and st["first_full_date"] is None:
-                            st["first_full_date"] = cur_date_str
-                            st["filings_to_full"] = st["filings_since_cycle"]
-                        st["cashflows"].append((cur_date, -buy_amt))
-                        st["trades"].append({
-                            "date": cur_date_str, "side": f"BUY_{zone_tag}", "price": round(unadj, 2),
-                            "bullets": round(use_b, 4), "amt": round(buy_amt, 4),
-                        })
-                        if is_b:
-                            bought_b_today = True
-                            st["ladder_step_done"] = 0
+                    if window_td == 0:
+                        st["window_used"] = 0.0
+                        st["window_start_idx"] = i
+
+        # Buy execution: either on filing T+1 OR on intra-quarter check days while anchor stays valid
+        check_buy_today = False
+        if cur_anchor is not None and cur_anchor["qualified"] and cur_anchor["moat_status"] == "INTACT":
+            if cur_anchor["heavy_line"] is not None and cur_anchor["fair_line"] is not None:
+                if is_filing_day:
+                    check_buy_today = True
+                elif stride_days > 0:
+                    age = i - int(cur_anchor["anchor_bar_idx"])
+                    if age > 0 and (age % stride_days == 0) and (max_anchor_age == 0 or age <= max_anchor_age):
+                        check_buy_today = True
+
+        if check_buy_today and cur_anchor is not None:
+            heavy_f = float(cur_anchor["heavy_line"])
+            fair_f = float(cur_anchor["fair_line"])
+            prev_unadj_adj_basis = (prev_unadj / split_ratio) if is_split_day else prev_unadj
+            stabilized_ok = (not stabilize_close) or is_filing_day or (unadj >= prev_unadj_adj_basis)
+
+            for is_b, st in ((False, st_a), (True, st_b)):
+                if window_td > 0 and (i - int(st["window_start_idx"])) >= window_td:
+                    st["window_used"] = 0.0
+                    st["window_start_idx"] = i
+                if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 or st["cash"] <= 1e-12:
+                    continue
+                if not stabilized_ok:
+                    continue
+                if is_b and (not allow_post_trim) and st["ladder_step_done"] > 0:
+                    continue
+
+                zone_tag = "HOLD"
+                zone_cap = 0.0
+                if (
+                    deep_ratio > 0.0
+                    and unadj <= deep_ratio * heavy_f
+                    and (st["window_used"] <= 1e-9 or st["last_buy_unadj"] is None or unadj <= float(st["last_buy_unadj"]) * deep_step_down)
+                ):
+                    zone_tag = "HEAVY"
+                    zone_cap = deep_cap * unit_bullet
+                elif unadj <= heavy_f:
+                    zone_tag = "HEAVY"
+                    zone_cap = heavy_cap * unit_bullet
+                elif mid_cap > 0.0 and unadj <= 0.5 * (fair_f + heavy_f):
+                    zone_tag = "FAIR"
+                    zone_cap = mid_cap * unit_bullet
+                elif unadj <= fair_f:
+                    zone_tag = "FAIR"
+                    zone_cap = fair_cap * unit_bullet
+
+                if zone_cap <= 0.0:
+                    continue
+                if (not is_filing_day) and buy_cooldown > 0 and st["window_used"] > 1e-9:
+                    if st["last_buy_bar_idx"] is not None and (i - int(st["last_buy_bar_idx"])) < buy_cooldown:
+                        continue
+                if (
+                    (not is_filing_day)
+                    and step_down_ratio < 1.0
+                    and zone_tag != "HEAVY"
+                    and st["bullets_used"] >= 2.0 - 1e-9
+                    and st["last_buy_unadj"] is not None
+                    and unadj > float(st["last_buy_unadj"]) * step_down_ratio
+                ):
+                    continue
+
+                add_req = zone_cap - st["window_used"]
+                if add_req <= 1e-9:
+                    continue
+                rem = TOTAL_BULLETS - st["bullets_used"]
+                use_b = min(add_req, rem)
+                buy_amt = st["cash"] * (use_b / rem)
+                st["cash"] -= buy_amt
+                st["bullets_used"] += use_b
+                st["window_used"] += use_b
+                st["last_buy_bar_idx"] = i
+                st["last_buy_unadj"] = unadj
+                if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 or st["cash"] < 1e-12:
+                    buy_amt += st["cash"]
+                    st["cash"] = 0.0
+                    st["bullets_used"] = float(TOTAL_BULLETS)
+                st["stock_val"] += buy_amt
+                if adj > 0:
+                    st["adj_units"] += buy_amt / adj
+                st["cost_basis_val"] += buy_amt
+                st["buy_events"] += 1
+                if zone_tag == "HEAVY":
+                    st["heavy_buys"] += 1
+                else:
+                    st["fair_buys"] += 1
+                if st["first_buy_date"] is None:
+                    st["first_buy_date"] = cur_date_str
+                if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 and st["first_full_date"] is None:
+                    st["first_full_date"] = cur_date_str
+                    st["filings_to_full"] = st["filings_since_cycle"]
+                st["cashflows"].append((cur_date, -buy_amt))
+                st["trades"].append({
+                    "date": cur_date_str, "side": f"BUY_{zone_tag}", "price": round(unadj, 2),
+                    "bullets": round(use_b, 4), "amt": round(buy_amt, 4),
+                })
+                if is_b:
+                    bought_b_today = True
+                    st["ladder_step_done"] = 0
 
         # Mode B euphoria trim ladder (FORTRESS retains 50% core floor; STANDARD exits to 0%)
-        if not bought_b_today and st_b["stock_val"] > 1e-12 and st_b["sell_anchor_s0"] is not None:
+        sell_cd_ok = (
+            sell_cooldown == 0
+            or st_b["last_sell_bar_idx"] is None
+            or (i - int(st_b["last_sell_bar_idx"])) >= sell_cooldown
+        )
+        if not bought_b_today and sell_cd_ok and st_b["stock_val"] > 1e-12 and st_b["sell_anchor_s0"] is not None:
             s0 = float(st_b["sell_anchor_s0"])
             avg_cost_adj = (st_b["cost_basis_val"] / st_b["adj_units"]) if st_b["adj_units"] > 1e-12 else 0.0
             if s0 > 0 and adj >= avg_cost_adj:
@@ -2308,6 +2440,7 @@ def simulate_single_stock_v2(
                     st_b["cost_basis_val"] = max(0.0, st_b["cost_basis_val"] * (1.0 - sell_frac))
                     st_b["bullets_used"] = max(0.0, st_b["bullets_used"] * (1.0 - sell_frac))
                     st_b["ladder_step_done"] = hit_level
+                    st_b["last_sell_bar_idx"] = i
                     st_b["sell_events"] += steps_to_sell
                     st_b["cashflows"].append((cur_date, proceeds))
                     st_b["trades"].append({
@@ -2342,6 +2475,7 @@ def simulate_single_stock_v2(
         bh_navs.append((adj / adj0) * (fx_today / fx0) if (adj0 > 0 and fx0 > 0) else 1.0)
 
         prev_date = cur_date
+        prev_unadj = unadj
         prev_adj = adj
         prev_fx = fx_today
         prev_rf = rf_today
