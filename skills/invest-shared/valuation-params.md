@@ -1,6 +1,6 @@
 # invest 域估值参数共享规范（invest-shared/valuation-params.md）
 
-> **唯一权威版**。买卖区间参数（DCF/折扣/卖出三线/席勒/P1–P4）以此为准；修改须同步核对消费者（`skills/3r-framework/SKILL.md`、`adapters/heavy-asset-g3.md`、`references/archive/external-valuation-crosscheck.md`、`references/archive/a-share-case-fenzhong.md` 等）。
+> **唯一权威版**。买卖区间参数（DCF/折扣/卖出三线/席勒/P1–P4）以此为准；修改须同步核对消费者（`skills/valuation/SKILL.md`、`skills/3r-framework/SKILL.md`、`adapters/heavy-asset-g3.md`、`references/archive/external-valuation-crosscheck.md`、`references/archive/a-share-case-fenzhong.md` 等）。
 > 关键数字出报告前须回财报原文（L1）抽验，结构化源缺科目即回原文补。
 
 ## 一、买入区间生成（锚点派 DCF）

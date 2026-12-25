@@ -29,7 +29,7 @@ jobs:
 
       - name: Check doc path pointers (--all-docs)
         run: |
-          for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
+          for s in valuation earnings-teardown risk-scan 3r-framework data-pipeline; do
             echo "=== check_paths: $s ==="
             uv run --isolated --no-project --python 3.12 \
               python "skills/$s/scripts/check_paths.py" --all-docs
@@ -58,12 +58,13 @@ jobs:
             python skills/3r-framework/scripts/gold_content.py \
             skills/3r-framework/examples/sample-bundle.json
 
-      - name: Run core 5-skill tests
+      - name: Run core 6-skill tests
         run: |
           uv run --isolated --no-project --python 3.12 \
             --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
             python -m pytest \
             skills/invest-shared \
+            skills/valuation \
             skills/earnings-teardown \
             skills/risk-scan \
             skills/3r-framework \

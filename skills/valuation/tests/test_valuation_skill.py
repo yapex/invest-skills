@@ -1,0 +1,153 @@
+"""Tests for standalone skills/valuation/ and transparent 3r-framework compatibility shims."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+VAL_SKILL = Path(__file__).resolve().parents[1]
+VAL_SCRIPTS = VAL_SKILL / "scripts"
+R3_SCRIPTS = VAL_SKILL.parent / "3r-framework" / "scripts"
+SAMPLE_BUNDLE = VAL_SKILL.parent / "3r-framework" / "examples" / "sample-bundle.json"
+
+NAMES = ("dcf_scenario", "implied_growth_revalue", "g3_valuation", "pe_percentile")
+
+
+def _load_fresh(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def test_valuation_scripts_direct_and_shim_identity():
+    for name in NAMES:
+        val_mod = _load_fresh(VAL_SCRIPTS / f"{name}.py", f"_valuation_skill_{name}")
+        shim_mod = _load_fresh(R3_SCRIPTS / f"{name}.py", f"_test_shim_{name}")
+        assert shim_mod is val_mod, f"{name} shim did not resolve to identical module object"
+
+
+def test_valuation_dcf_r1_r4_rules_and_cli_parity():
+    dcf = _load_fresh(VAL_SCRIPTS / "dcf_scenario.py", "_valuation_skill_dcf_scenario")
+    assert dcf.TIER_PREMIUM == {
+        "utility": (0.040, 0.075),
+        "core": (0.050, 0.085),
+        "volatile": (0.060, 0.105),
+    }
+    assert dcf.STD_DISCOUNT == {"high": 0.20, "normal": 0.30}
+    assert dcf.DEEP_DISCOUNT == {"high": 0.30, "normal": 0.35}
+    assert dcf.SELL_FLOOR_MULT == {"high": 1.35, "normal": 1.25}
+    assert dcf.DEFAULT_CASH_HAIRCUT == 0.85
+
+    args = ["820", "--shares", "12.5008", "--certainty", "high", "--rf", "0.02", "--payout", "0.5"]
+    p_val = subprocess.run([sys.executable, str(VAL_SCRIPTS / "dcf_scenario.py"), *args], capture_output=True, text=True)
+    p_r3 = subprocess.run([sys.executable, str(R3_SCRIPTS / "dcf_scenario.py"), *args], capture_output=True, text=True)
+    assert p_val.returncode == 0, p_val.stderr
+    assert p_r3.returncode == 0, p_r3.stderr
+    assert p_val.stdout == p_r3.stdout
+
+
+def test_valuation_all_four_clis_run():
+    p_dcf = subprocess.run([sys.executable, str(VAL_SCRIPTS / "dcf_scenario.py"), "100", "--shares", "10"], capture_output=True, text=True)
+    assert p_dcf.returncode == 0, p_dcf.stderr
+    p_igr = subprocess.run(
+        [sys.executable, str(VAL_SCRIPTS / "implied_growth_revalue.py"), "--price", "20", "--shares", "10", "--ni-fwd", "10"],
+        capture_output=True, text=True,
+    )
+    assert p_igr.returncode == 0, p_igr.stderr
+    p_pe = subprocess.run([sys.executable, str(VAL_SCRIPTS / "pe_percentile.py"), str(SAMPLE_BUNDLE)], capture_output=True, text=True)
+    assert p_pe.returncode == 0, p_pe.stderr
+    p_g3 = subprocess.run([sys.executable, str(VAL_SCRIPTS / "g3_valuation.py"), "--help"], capture_output=True, text=True)
+    assert p_g3.returncode == 0, p_g3.stderr
+
+
+def test_valuation_no_reverse_dependency_on_3r_framework():
+    for py_name in ("_val_common.py", "dcf_scenario.py", "implied_growth_revalue.py", "g3_valuation.py", "pe_percentile.py"):
+        src = (VAL_SCRIPTS / py_name).read_text(encoding="utf-8")
+        assert "3r-framework" not in src, f"{py_name} unexpectedly references 3r-framework"
+    skill_md = (VAL_SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert "严禁直接作为买入依据" in skill_md
+    assert "certainty normal" in skill_md
+
+
+def test_valuation_check_paths_all_docs():
+    proc = subprocess.run(
+        [sys.executable, str(VAL_SCRIPTS / "check_paths.py"), "--all-docs"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "MISS=0" in proc.stdout
+
+
+def test_valuation_deterministic_net_cash_and_g1_helpers():
+    dcf = _load_fresh(VAL_SCRIPTS / "dcf_scenario.py", "_valuation_skill_dcf_scenario")
+
+    # Rich cash company (separate ST investments)
+    nc = dcf.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=204.84,
+        short_term_investments=466.71,
+        long_term_marketable_securities=1704.30,
+        cash_includes_st=False,
+        short_term_debt=116.05,
+        long_term_debt=754.27,
+        total_debt=870.32,
+        current_assets=1068.69,
+        current_liabilities=790.06,
+        revenue=2156.39,
+        rf_10y=0.0183,
+    )
+    assert nc["broad_cash"] == pytest.approx(2375.85, abs=1e-4)
+    assert nc["excess_gross"] == pytest.approx(1228.66, abs=1e-2)
+    assert nc["excess_conserv"] == pytest.approx(nc["excess_gross"] * 0.85, abs=1e-4)
+
+    # Merged cash tag must NOT double-count short_term_investments
+    nc_merged = dcf.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=671.55,
+        short_term_investments=466.71,
+        long_term_marketable_securities=1704.30,
+        cash_includes_st=True,
+        short_term_debt=116.05,
+        long_term_debt=754.27,
+        total_debt=870.32,
+        current_assets=1068.69,
+        current_liabilities=790.06,
+        revenue=2156.39,
+        rf_10y=0.0183,
+    )
+    assert nc_merged["broad_cash"] == pytest.approx(nc["broad_cash"], abs=1e-4)
+
+    # Net-debt company -> 0 excess cash
+    nc_debt = dcf.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=15.0,
+        total_debt=100.0,
+        revenue=400.0,
+        rf_10y=0.02,
+    )
+    assert nc_debt["excess_gross"] == 0.0
+    assert nc_debt["excess_conserv"] == 0.0
+    assert nc_debt["interest_deduction"] == 0.0
+
+    # Conservative g1 derivation
+    stagnant = [
+        {"fy": 2021, "revenue": 100.0, "net_income": 20.0},
+        {"fy": 2022, "revenue": 102.0, "net_income": 19.8},
+        {"fy": 2023, "revenue": 104.0, "net_income": 19.5},
+        {"fy": 2024, "revenue": 105.0, "net_income": 19.4},
+    ]
+    assert dcf.derive_conservative_g1(stagnant) == [0.02, 0.04, 0.07]
+
+    fast = [
+        {"fy": 2019, "revenue": 100.0, "net_income": 10.0},
+        {"fy": 2020, "revenue": 130.0, "net_income": 14.0},
+        {"fy": 2021, "revenue": 170.0, "net_income": 20.0},
+        {"fy": 2022, "revenue": 220.0, "net_income": 28.0},
+        {"fy": 2023, "revenue": 290.0, "net_income": 40.0},
+        {"fy": 2024, "revenue": 380.0, "net_income": 55.0},
+    ]
+    assert dcf.derive_conservative_g1(fast) == [0.09, 0.12, 0.15]
+
