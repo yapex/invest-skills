@@ -56,7 +56,7 @@ CHECKPOINT_SCHEMA_VERSION = 5
 DEFAULT_REGISTRY = SKILL_DIR / "cases" / "buffett_backtest_us_v1.json"
 DEFAULT_SELL_LADDER: tuple[float, ...] = (1.00, 1.15, 1.30, 1.45)
 ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
-    "buy_check_stride_days": 0,       # 0 = filing T+1 only; 21/10/5/1 = intra-quarter check stride
+    "buy_check_stride_days": 21,      # 0 = filing T+1 only; 21/10/5/1 = intra-quarter check stride
     "window_trading_days": 0,         # 0 = reset quota per filing; 63 = reset quota every 63 trading days
     "window_fair_cap_bullets": 1.0,   # max bullets per window in FAIR zone (scaled by unit_bullet)
     "window_mid_cap_bullets": 0.0,    # optional mid-zone 0.5*(fair+heavy) cap; 0.0 = disabled
@@ -69,7 +69,8 @@ ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
     "stabilize_close": False,         # intra-quarter non-T+1 buy requires unadj >= prev_unadj
     "max_anchor_age_days": 0,         # 0 = whole quarter; >0 = stop intra-quarter buys after N trading days
     "allow_post_trim_reentry": True,  # whether Mode B allows buying after a prior sell ladder trim
-    "sell_cooldown_days": 0,          # min trading days between Mode B sell ladder steps
+    "intra_quarter_fortress_only": True,  # restrict non-T+1 intra-quarter buys to FORTRESS quality tier
+    "sell_cooldown_days": 63,         # min trading days between Mode B sell ladder steps
     "sell_ladder_mults": list(DEFAULT_SELL_LADDER),
 }
 SELL_ABLATION_ARMS: tuple[dict[str, Any], ...] = (
@@ -2128,6 +2129,7 @@ def simulate_single_stock_v2(
     stabilize_close = bool(cfg.get("stabilize_close", False))
     max_anchor_age = max(0, int(cfg.get("max_anchor_age_days") or 0))
     allow_post_trim = bool(cfg.get("allow_post_trim_reentry", True))
+    iq_fortress_only = bool(cfg.get("intra_quarter_fortress_only", False))
     sell_cooldown = max(0, int(cfg.get("sell_cooldown_days") or 0))
 
     dates = [str(b["date"])[:10] for b in daily_bars]
@@ -2322,7 +2324,7 @@ def simulate_single_stock_v2(
             if cur_anchor["heavy_line"] is not None and cur_anchor["fair_line"] is not None:
                 if is_filing_day:
                     check_buy_today = True
-                elif stride_days > 0:
+                elif stride_days > 0 and ((not iq_fortress_only) or cur_anchor["quality_tier"] == "FORTRESS"):
                     age = i - int(cur_anchor["anchor_bar_idx"])
                     if age > 0 and (age % stride_days == 0) and (max_anchor_age == 0 or age <= max_anchor_age):
                         check_buy_today = True
