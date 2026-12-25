@@ -83,3 +83,8 @@ class DockerPackagingTest(unittest.TestCase):
                 if BANNED_ASSET_RE.search(line):
                     hits.append(f"{rel}:{lineno}: {line.strip()}")
         self.assertEqual(hits, [], "\n".join(hits))
+
+    def test_entrypoint_test_covers_valuation_skill(self):
+        ep = (REPO_ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn("/app/skills/valuation", ep)
+        self.assertIn("for s in valuation ", ep)

@@ -6,7 +6,7 @@ triggers:
   - 时光机测试
   - invest-rehearsal
   - 价值投资自我迭代
-version: 1.0.0
+version: 1.1.0
 ---
 
 # invest-rehearsal — 价值投资刻意练习与框架自迭代工作台
@@ -37,6 +37,14 @@ python3 $S/eval_rehearsal.py --runs-map <runs_map.json> --out-dir <eval_out>
 # 4) 记录基线 / 裁决候选（keep / discard）
 python3 $S/autoresearch_loop.py record-baseline --eval-json <eval_out>/eval_summary.json --label baseline_v1
 python3 $S/autoresearch_loop.py evaluate-candidate --baseline-json <base.json> --candidate-json <cand.json> --label cand_01 --hypothesis "<单条改动>"
+
+# 5) 巴菲特确定性估值校准台（R1–R4，Train/Holdout 公司级隔离）
+python3 $S/val_rehearsal.py fetch-snapshots
+python3 $S/val_rehearsal.py compare --base v3_r3_rate_anchor --cand v4_r4_sell_line --record-tsv
+
+# 6) 美股单票季度财报净值回溯引擎（严格 Point-in-Time，慢买 × 快卖阶梯 vs US10Y / S&P 500 TR）
+python3 $S/val_backtest.py fetch
+python3 $S/val_backtest.py run --label us_phase1_v1
 ```
 
-评分口径见 [scoring-rubric.md](references/scoring-rubric.md)，12 案例注册表见 [cases_v1.json](cases/cases_v1.json)。
+评分口径见 [scoring-rubric.md](references/scoring-rubric.md)，护城河 12 案例注册表见 [cases_v1.json](cases/cases_v1.json)，巴菲特估值校准与回溯注册表见 [buffett_val_v1.json](cases/buffett_val_v1.json) 与 [buffett_backtest_us_v1.json](cases/buffett_backtest_us_v1.json)。

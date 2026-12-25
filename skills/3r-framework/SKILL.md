@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.2.2
+version: 3.3.0
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。

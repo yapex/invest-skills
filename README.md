@@ -1,10 +1,11 @@
 # invest-skills
 
-投资分析 **agent skill** 仓库。六个 skill，一套数据契约（4 个轻量可移植的分析/基础 skill + 1 个联网数据生产者 + 1 个时空胶囊刻意练习工作台）：
+投资分析 **agent skill** 仓库。七个 skill，一套数据契约（5 个轻量可移植的分析/估值/基础 skill + 1 个联网数据生产者 + 1 个时空胶囊刻意练习与回溯工作台）：
 
 | skill | 做什么 | 运行环境 | 需求单（必需 / 可选字段） | `market_series` 行情序列 |
 |---|---|---|---|---|
 | [`skills/invest-shared`](skills/invest-shared/SKILL.md) | **基础层**：标准字段字典、数据包契约与校验器（含 `market_series` 日 / 周 / 月序列段）、判断准则、估值口径。纯 Python 标准库 | 通用（Python 3.10+，轻量依赖） | —（定义契约） | 定义契约 |
+| [`skills/valuation`](skills/valuation/SKILL.md) | **独立估值引擎（v1.0.1）**：R1–R4 校准版 DCF + Reverse DCF + G3 三分式防守底座 + 历史 PE 分位唯一生产事实源（`3r-framework` 通过同级薄代理复用） | 通用（Python 3.10+，纯标准库） | —（复用 `bundle.json` / CLI 参数） | PE 分位用 `pe_ttm` |
 | [`skills/earnings-teardown`](skills/earnings-teardown/SKILL.md) | **财报拆解（v4.0.0）**：议题优先级推进（核心结论→核心议题拆解→基本盘核查→论文式附录 3.1–3.3）+ 动态分析透镜 + 三层滚动窗口（1Q/TTM/2Y）+ 五恒等式硬闸/比率桥穿透、`adapters/` 硬触发器、L1.5 原文对账与 Q1–Q3/W1/W2（STE 100%）验收 | 通用（Python 3.10+，轻量依赖） | 35 / 25 | 不要求（只要 `as_of` 时点 `close`） |
 | [`skills/risk-scan`](skills/risk-scan/SKILL.md) | **财报排雷（v2.0.2）**：统一自洽规则体系（Layer 0 硬伤+公告全量扫描 / M1–M5 五模块定量红旗+C1–C7 组合预警 / Layer 2 深度穿透 / 排险偿债），8 段 `run_bundle.py` 自动体检、`adapters/` 按需插件、结论前置 6 节骨架与 Q1–Q2/S2 实质门 | 通用（Python 3.10+，轻量依赖） | 42 / 36 | `close` ≥60 点，日 / 周 |
 | [`skills/3r-framework`](skills/3r-framework/SKILL.md) | **3R v3.0 穿透与估值**：M0 + B1–B6（含 `pricing_power.py` B3 提价权检验）+ P1–P2 + V1（DCF + Reverse DCF）十年序列判卷，输出买入区间 + 卖出三线 + H1–H5 证伪表；行业/场景插件在 `adapters/`（含按需触发的 G3 `scripts/g3_valuation.py`）+ **可选离线出图**（`templates/charts/render_charts.py`，matplotlib） | 通用（Python 3.10+，轻量依赖） | 22 / 33 | `close` + `pe_ttm` 各 ≥60 点，日 / 周 / 月 |
@@ -124,7 +125,7 @@ docker rmi invest-skills:local   # 验证或用完无需保留镜像时随时删
 
 ### 标准本机安装方式（不走 Docker）
 
-**必须满足的目录契约**：`invest-shared`、`earnings-teardown`、`risk-scan`、`3r-framework`（及可选 `data-pipeline`）默认**保持同级兄弟关系**，业务 skill 通过 `../invest-shared/…` 引用基础层；若 `invest-shared` 必须放在其他位置，运行前设置环境变量 `INVEST_SHARED_HOME=<path/to/invest-shared>`。
+**必须满足的目录契约**：`invest-shared`、`valuation`、`earnings-teardown`、`risk-scan`、`3r-framework`（及可选 `data-pipeline`、`invest-rehearsal`）默认**保持同级兄弟关系**，业务 skill 通过 `../invest-shared/…` 引用基础层（`3r-framework` 的估值脚本通过薄代理指向同级 `../valuation/scripts/`）；若 `invest-shared` 必须放在其他位置，运行前设置环境变量 `INVEST_SHARED_HOME=<path/to/invest-shared>`。
 
 任选以下一种方式挂载本仓：
 
@@ -141,7 +142,7 @@ git clone https://github.com/yapex/invest-skills.git <repo-root>
 # 注：Hermes 会递归扫描所有含 SKILL.md 的目录（invest-shared/analysis-principles/ 也会作为独立 skill 加载，属预期行为）。
 
 # 方式 C：手动复制或软链到宿主 Agent 的 skills 目录（如 ~/.agents/skills/、.claude/skills/）
-# 必须将 skills/invest-shared、earnings-teardown、risk-scan、3r-framework 作为同级兄弟目录一起放入；
+# 必须将 skills/invest-shared、valuation、earnings-teardown、risk-scan、3r-framework 作为同级兄弟目录一起放入；
 # 本机需要自动取数/核验原文时，一并放入 skills/data-pipeline。
 ```
 

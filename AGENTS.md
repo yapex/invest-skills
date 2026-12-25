@@ -10,9 +10,11 @@
 ```
 skills/
 ├── invest-shared/       字段字典、数据包契约、校验器、判断准则（基础层，纯标准库，必须与其余 skill 同级安装）
+├── valuation/           独立生产估值引擎（R1–R4 DCF / Reverse DCF / G3 / PE 分位唯一事实源，必须与 3r-framework 同级安装）
 ├── earnings-teardown/   财报拆解 v4.0（议题优先级推进 + 动态分析透镜 + 4 段论文式骨架 + 1Q/4Q TTM/2Y 三层滚动引擎 + adapters/ 硬触发器 + Q1–Q3/W1/W2(STE 100%) 验收，纯标准库）
 ├── risk-scan/           财报排雷 v2.0（统一自洽规则 + 8 段 run_bundle + 结论前置 6 节骨架 + adapters/ 插件，纯标准库兼容）
-├── 3r-framework/        3R v3.0 十项核心 + B3 提价权检验 + adapters/ 触发插件（标准库 + 可选 matplotlib）
+├── 3r-framework/        3R v3.0 十项核心 + B3 提价权检验 + adapters/ 触发插件（标准库 + 可选 matplotlib；估值脚本代理至同级 valuation/）
+├── invest-rehearsal/    刻意练习、巴菲特估值校准台与美股单票净值回溯工作台
 └── data-pipeline/       联网数据生产者（V2 Filings-First：L1 财报核心 → L1.5 电话会 → L2 兜底与行情；独立 pyproject.toml + uv 管理第三方依赖，零 acorn 依赖）
 ```
 
@@ -24,7 +26,7 @@ skills/
 - **遵循 Agent Skills 标准发现机制**：每个可加载目录含 `SKILL.md`（`name` / `description` frontmatter）。支持三种标准装法：
   1. `npx skills add yapex/invest-skills -g`（通用 CLI，装入 `~/.agents/skills/`）；
   2. 将仓库根加入宿主配置扫描路径（如 Hermes `<hermes-home>/config.yaml` 的 `skills.external_dirs`，会连同 `invest-shared/analysis-principles/` 一起扫描）；
-  3. 手动将 `skills/{invest-shared,earnings-teardown,risk-scan,3r-framework}`（需要自动联网取数时加 `data-pipeline`）**保持同级兄弟关系**放入宿主 `skills/` 目录。
+  3. 手动将 `skills/{invest-shared,valuation,earnings-teardown,risk-scan,3r-framework}`（需要自动联网取数时加 `data-pipeline`，需要刻意练习/回溯时加 `invest-rehearsal`）**保持同级兄弟关系**放入宿主 `skills/` 目录（`3r-framework` 的估值脚本通过薄代理转发至同级 `valuation/`）。
 - **异地底座与冲突排查**：若 `invest-shared` 未放在业务 skill 同级目录，必须显式设置 `INVEST_SHARED_HOME` 指向 `invest-shared`（或 `invest-shared/scripts/`）；若已有同级旧目录（旧版 `earnings-teardown` / `risk-scan` / `3r-framework` / `g3-valuation` / `data-pipeline` / `shared`），先备份再删除，防止同级扫描同名冲突。
 - **通用运行流程**：
   1. 联网备包初始化：`uv sync --project skills/data-pipeline --locked`，再用 `data_pipeline.py doctor` 自检；
@@ -59,10 +61,10 @@ python3 skills/invest-shared/scripts/check_env.py            # 按需手工审�
 如需在无 `pyproject.toml` 环境中独立运行核心测试（与 CI 一致）：
 
 ```bash
-# 核心 5 skill（Python 3.12）
+# 核心 6 skill（Python 3.12）
 uv run --isolated --no-project --python 3.12 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
-  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
+  python -m pytest skills/invest-shared skills/valuation skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
 ```
 
 ### 已知坑：裸 `uv run --isolated` 不算完全隔离
@@ -94,11 +96,11 @@ uv run --isolated --no-project --python 3.12 \
 
 ```bash
 # 示例包：三个业务 skill 各自 0 ERROR / 0 WARN / 0 缺口
-# 路径指针：check_paths.py --all-docs 四个 skill（含 data-pipeline）均 MISS=0
-# 核心 5 skill 测试（Python 3.12）
+# 路径指针：check_paths.py --all-docs 五个 skill（含 valuation、data-pipeline）均 MISS=0
+# 核心 6 skill 测试（Python 3.12）
 uv run --isolated --no-project --python 3.12 \
   --with pytest --with pandas --with numpy --with matplotlib --with openpyxl \
-  python -m pytest skills/invest-shared skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
+  python -m pytest skills/invest-shared skills/valuation skills/earnings-teardown skills/risk-scan skills/3r-framework skills/invest-rehearsal -q
 # data-pipeline 本机测试（独立 uv 项目）
 uv run --project skills/data-pipeline pytest skills/data-pipeline/tests/ -q
 ```

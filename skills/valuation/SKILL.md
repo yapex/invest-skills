@@ -1,6 +1,6 @@
 ---
 name: valuation
-version: 1.0.0
+version: 1.0.1
 license: MIT
 description: >
   独立生产估值引擎（R1–R4 校准版 DCF + Reverse DCF + G3 三分式防守底座 + 历史 PE 分位）。

@@ -128,7 +128,7 @@ case "$cmd" in
     ;;
   test)
     set -e
-    for s in earnings-teardown risk-scan 3r-framework data-pipeline; do
+    for s in valuation earnings-teardown risk-scan 3r-framework data-pipeline; do
       echo "=== check_paths: $s ==="
       "$CORE_PYTHON" "/app/skills/$s/scripts/check_paths.py" --all-docs | tail -1
     done
@@ -141,6 +141,7 @@ case "$cmd" in
     "$CORE_PYTHON" -m pytest \
       -o "cache_dir=${DATA_PIPELINE_CACHE_DIR:-/data/cache}/pytest-core" \
       /app/skills/invest-shared \
+      /app/skills/valuation \
       /app/skills/earnings-teardown \
       /app/skills/risk-scan \
       /app/skills/3r-framework \
