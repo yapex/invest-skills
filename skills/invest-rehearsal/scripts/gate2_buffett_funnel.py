@@ -309,9 +309,9 @@ def slice_t0_business_and_risk_excerpt(
 
     chunks: list[str] = []
     if market == "us":
-        i_b = _find_body_heading(norm, (r"ITEM\s+1\.\s*BUSINESS", r"PART\s+I\s*\n\s*ITEM\s+1"), min_offset=4000)
-        i_r = _find_body_heading(norm, (r"ITEM\s+1A\.\s*RISK\s+FACTORS",), min_offset=6000)
-        i_m = _find_body_heading(norm, (r"ITEM\s+7\.\s*MANAGEMENT['’]?S\s+DISCUSSION",), min_offset=10000)
+        i_b = _find_body_heading(norm, (r"ITEM\s+1\\?\.\s*(?:\|\s*)?BUSINESS", r"PART\s+I\s*(?:\n|\s|\|)+\s*ITEM\s+1\b"), min_offset=3500)
+        i_r = _find_body_heading(norm, (r"ITEM\s+1A\\?\.\s*(?:\|\s*)?RISK\s+FACTORS",), min_offset=5000)
+        i_m = _find_body_heading(norm, (r"ITEM\s+7\\?\.\s*(?:\|\s*)?MANAGEMENT['’]?S\s+DISCUSSION",), min_offset=9000)
         if i_b >= 0:
             chunks.append("[SECTION: BUSINESS]\n" + norm[i_b : i_b + 8500])
         if i_r >= 0:
@@ -516,35 +516,45 @@ def _fetch_hk_t0(ep: Mapping[str, Any], gate2_ir: Path, hk_prov: Any) -> tuple[s
     ar_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
     res_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
-    chosen: list[tuple[str, str, str]] = []
-    if res_cands and (not ar_cands or res_cands[0][0] > ar_cands[0][0]):
-        chosen.append((res_cands[0][0], res_cands[0][2], res_cands[0][3]))
-    if ar_cands:
-        chosen.append((ar_cands[0][0], ar_cands[0][2], ar_cands[0][3]))
-    elif not chosen and res_cands:
-        chosen.append((res_cands[0][0], res_cands[0][2], res_cands[0][3]))
-    if not chosen:
-        raise RuntimeError(f"No HKEX annual report/results <= {t0} for {sym}")
+    def _is_real_hk_report(txt: str) -> bool:
+        head = (txt or "")[:1500]
+        if len(txt) < 12000:
+            return False
+        if ("NOTIFICATION LETTER" in head.upper() or "通 知 信 函" in head or "通知信函" in head) and len(txt) < 25000:
+            return False
+        return True
 
-    comp_dir = gate2_ir / sym
-    comp_dir.mkdir(parents=True, exist_ok=True)
+    def _download_first_real(cands: list[tuple[str, int, str, str]], tag: str) -> Optional[tuple[str, str, str]]:
+        comp_dir = gate2_ir / sym
+        comp_dir.mkdir(parents=True, exist_ok=True)
+        for adate, _zr, title, link in cands:
+            safe_h = str(abs(hash(link)) % 100000)
+            pdf_p = comp_dir / f"{sym}_{adate}_{tag}_{safe_h}.pdf"
+            txt_p = pdf_p.with_suffix(".txt")
+            if not (txt_p.is_file() and txt_p.stat().st_size > 10000):
+                url = link if link.startswith("http") else f"https://www1.hkexnews.hk{link}"
+                b = http_get_bytes(url, headers=_HKEX_HEADERS, timeout=180.0, **hk_prov._proxy_kwargs())
+                if not b.startswith(b"%PDF"):
+                    continue
+                pdf_p.write_bytes(b)
+                txt = _pdf_to_text_fast(pdf_p)
+                if not _is_real_hk_report(txt):
+                    continue
+                txt_p.write_text(txt, encoding="utf-8")
+            txt_val = txt_p.read_text(encoding="utf-8", errors="ignore")
+            if _is_real_hk_report(txt_val):
+                return adate, title, txt_val
+        return None
+
     texts: list[str] = []
     titles: list[str] = []
     max_date = ""
-    for adate, title, link in chosen:
-        tag = "res" if ("業績" in title or "业绩" in title or "Results" in title) else "ar"
-        pdf_p = comp_dir / f"{sym}_{adate}_{tag}.pdf"
-        txt_p = pdf_p.with_suffix(".txt")
-        if not (txt_p.is_file() and txt_p.stat().st_size > 4000):
-            url = link if link.startswith("http") else f"https://www1.hkexnews.hk{link}"
-            b = http_get_bytes(url, headers=_HKEX_HEADERS, timeout=180.0, **hk_prov._proxy_kwargs())
-            if not b.startswith(b"%PDF"):
-                continue
-            pdf_p.write_bytes(b)
-            txt = _pdf_to_text_fast(pdf_p)
-            txt_p.write_text(txt, encoding="utf-8")
-        if txt_p.is_file() and txt_p.stat().st_size > 2000:
-            texts.append(f"=== {title} (filed={adate}) ===\n" + txt_p.read_text(encoding="utf-8", errors="ignore"))
+    ar_hit = _download_first_real(ar_cands, "ar")
+    res_hit = _download_first_real(res_cands, "res") if (res_cands and (not ar_hit or res_cands[0][0] > ar_hit[0])) else None
+    for hit in (res_hit, ar_hit):
+        if hit is not None:
+            adate, title, txt_val = hit
+            texts.append(f"=== {title} (filed={adate}) ===\n" + txt_val)
             titles.append(f"{title} ({adate})")
             if adate > max_date:
                 max_date = adate
