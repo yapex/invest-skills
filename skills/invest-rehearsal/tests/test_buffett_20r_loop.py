@@ -785,3 +785,48 @@ def test_standalone_path_resolution_outside_skills_tree(tmp_path: Path):
     val_fb, dp_fb, sh_fb = bl._resolve_sibling_scripts_dirs(standalone_dir, env_root="")
     assert val_fb.is_dir() and dp_fb.is_dir() and sh_fb.is_dir()
 
+
+def test_render_step1_report_generates_ste_clean_comparison(tmp_path: Path):
+    loop_dir, frozen_py = _build_trap_camping_loop(tmp_path)
+    inc_py = _write_cand(loop_dir / "champion_ratchet_v2_combs15x.py", mode="base")
+    cand_py = _write_cand(loop_dir / "candidate_step1_v27_discarded.py", mode="better")
+
+    # Add a synthetic blind split so blind_all and oos_all are populated
+    reg = json.loads((loop_dir / "pool_registry.json").read_text(encoding="utf-8"))
+    bars_long = _make_bars_series("2013-01-01", 3400, base_px=100.0)
+    for sym, tag, f5, sp in (("SYN_B1", "qual", 16.0, "blind_gen_13"), ("SYN_B2", "trap", 7.0, "blind_gen_13")):
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_long), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(
+            json.dumps(_make_quarterly_pair_cps(tag=tag, fcf0=10.0, fcf5=f5, n_qtrs=4)),
+            encoding="utf-8",
+        )
+        reg["stocks"].append({
+            "symbol": sym, "company": sym, "market": "us", "group": "A_quality" if tag == "qual" else "C_value_trap",
+            "cohort": "current", "split": sp, "generation": 13,
+            "filings_per_year": 4, "delisted": False, "delisted_residual_ratio": 1.0,
+        })
+    reg["split_counts"] = {"train": 4, "blind_gen_13": 2}
+    bl.el._save_registry(loop_dir, reg)
+    bl.el._compile_master_panel(loop_dir, reg)
+
+    out = bl.cmd_render_step1_report(argparse.Namespace(
+        work_root=str(tmp_path),
+        loop_dir=str(loop_dir),
+        frozen_baseline=str(frozen_py),
+        incumbent_champion=str(inc_py),
+        step1_candidate=str(cand_py),
+        verdict_json="",
+    ))
+    js_p = loop_dir / "experiments" / "report_step1_precision_evolution.json"
+    md_p = loop_dir / "experiments" / "report_step1_precision_evolution.md"
+    assert js_p.is_file() and md_p.is_file()
+    data = json.loads(js_p.read_text(encoding="utf-8"))
+    for p_key in ("train", "blind_all", "oos_all", "all"):
+        assert p_key in data["pools"]
+        m = data["pools"][p_key]["step1_cand_v27"]["fcf"]
+        assert "company_equal_post_5y_up" in m
+        assert "episode_post_5y_up" in m
+        assert "clean_compounder_buy_cps" in m
+    assert out["ste_lint"].get("violation_count", -1) == 0
+
+
