@@ -1,0 +1,274 @@
+"""Offline TDD tests for gate2_buffett_funnel.py (episode extraction, zero-leak capsules, funnel eval, anti-cheat audit)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+TESTS_DIR = Path(__file__).resolve().parent
+SKILL_DIR = TESTS_DIR.parent
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import buffett_20r_loop as bl  # noqa: E402
+import gate2_buffett_funnel as g2  # noqa: E402
+
+
+def _make_bars_series(start: str, n_days: int, *, base_px: float = 100.0) -> list[dict]:
+    cur = date.fromisoformat(start)
+    out: list[dict] = []
+    while len(out) < n_days:
+        if cur.weekday() < 5:
+            out.append({
+                "date": cur.isoformat(),
+                "unadj_close": base_px,
+                "adj_close": base_px,
+                "split_ratio": 1.0,
+                "rf_10y": 0.03,
+                "cash_rf": 0.02,
+                "tier2_tr": 100.0,
+                "fx_to_base": 1.0,
+            })
+        cur += timedelta(days=1)
+    return out
+
+
+def _make_annual_history(end_yr: int, fcf_val: float = 10.0, rev_val: float = 100.0) -> list[dict]:
+    return [
+        {
+            "fy": end_yr - 8 + j,
+            "period_end": f"{end_yr - 8 + j}-12-31",
+            "filed": f"{end_yr - 7 + j}-03-01",
+            "revenue": rev_val,
+            "operating_profit": fcf_val * 1.25,
+            "net_income": fcf_val,
+            "ocf": fcf_val * 1.1,
+            "capex": fcf_val * 0.1,
+            "fcf": fcf_val,
+            "equity": 50.0,
+            "total_debt": 0.0,
+            "broad_cash": 20.0,
+            "shares_norm": 1.0,
+        }
+        for j in range(9)
+    ]
+
+
+def _make_cp(filed: str, *, ttm_fcf: float, end_yr: int, tag: str) -> dict:
+    return {
+        "filed_date": filed,
+        "period_end": f"{end_yr}-12-31",
+        "max_filed": filed,
+        "rf_10y": 0.03,
+        "financials": {
+            "ttm_revenue": 100.0,
+            "ttm_operating_profit": ttm_fcf * 1.2,
+            "ttm_net_income": ttm_fcf,
+            "ttm_ocf": ttm_fcf * 1.1,
+            "ttm_capex": abs(ttm_fcf) * 0.1,
+            "ttm_fcf": ttm_fcf,
+            "total_shares": 1.0,
+            "cash_and_equivalents": 20.0,
+            "short_term_investments": 0.0,
+            "long_term_marketable_securities": 0.0,
+            "long_term_investments": 0.0,
+            "cash_includes_st": False,
+            "short_term_debt": 0.0,
+            "long_term_debt": 0.0,
+            "total_debt": 0.0,
+            "current_assets": 30.0,
+            "current_liabilities": 10.0,
+            "total_assets": 100.0,
+            "total_liabilities": 20.0,
+            "total_equity": 80.0,
+            "goodwill": 0.0,
+            "intangibles": 0.0,
+            "group_tag": tag,
+        },
+        "fy_history": _make_annual_history(end_yr, fcf_val=max(1.0, abs(ttm_fcf))),
+    }
+
+
+def _make_pair_cps(*, tag: str, fcf0: float, fcf5: float, n_qtrs: int, gap_after: int | None = None) -> list[dict]:
+    cps: list[dict] = []
+    d_start = date(2014, 3, 15)
+    for i in range(n_qtrs):
+        extra = 460 if (gap_after is not None and i >= gap_after) else 0
+        d0 = d_start + timedelta(days=i * 91 + extra)
+        d5 = d0 + timedelta(days=1826)
+        cps.append(_make_cp(d0.isoformat(), ttm_fcf=fcf0, end_yr=d0.year - 1, tag=tag))
+        cps.append(_make_cp(d5.isoformat(), ttm_fcf=fcf5, end_yr=d5.year - 1, tag=tag))
+    cps.sort(key=lambda x: x["filed_date"])
+    return cps
+
+
+def _write_gate1_stub(path: Path) -> Path:
+    code = (
+        "def evaluate_v2_checkpoint(cp, *, rf_10y=None, mode='combs_15x'):\n"
+        "    tag = cp['financials'].get('group_tag', 'qual')\n"
+        "    if tag == 'reject_g1':\n"
+        "        return {'qualified': False, 'red_flags': ['RED_G1'], 'moat_status': 'BROKEN', 'quality_tier': 'REJECT', 'fair_buy_line': None, 'metrics': {}}\n"
+        "    return {'qualified': True, 'red_flags': [], 'moat_status': 'INTACT', 'quality_tier': 'FORTRESS', 'fair_buy_line': 200.0, 'metrics': {'median_fcf_roic': 0.25, 'fcf_to_ni': 1.0, 'capex_to_ocf': 0.1}}\n"
+    )
+    path.write_text(code, encoding="utf-8")
+    return path
+
+
+def _build_syn_gate2_loop(tmp_path: Path) -> tuple[Path, Path]:
+    loop_dir = tmp_path / "syn_g2"
+    for d in ("bars_store", "checkpoints_store", "gate2_sealed", "gate2_blind_capsules", "experiments"):
+        (loop_dir / d).mkdir(parents=True)
+    bars_long = _make_bars_series("2013-01-01", 3900, base_px=100.0)
+    specs = [
+        ("SYN_WIN_TR", "Alpha Win Corp", "us", "train", _make_pair_cps(tag="qual", fcf0=10.0, fcf5=17.0, n_qtrs=2)),
+        ("SYN_TRAP_TR", "Beta Trap Corp", "cn", "train", _make_pair_cps(tag="trap", fcf0=10.0, fcf5=6.0, n_qtrs=4)),
+        ("SYN_WIN_BL", "Gamma Moat Ltd", "us", "blind_gen_13", _make_pair_cps(tag="qual", fcf0=10.0, fcf5=18.0, n_qtrs=3, gap_after=2)),
+        ("SYN_TRAP_BL", "Delta Fad Inc", "hk", "blind_gen_13", _make_pair_cps(tag="trap", fcf0=10.0, fcf5=5.0, n_qtrs=3)),
+    ]
+    stocks = []
+    for sym, comp, mkt, sp, cps in specs:
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_long), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(json.dumps(cps), encoding="utf-8")
+        stocks.append({
+            "symbol": sym, "company": comp, "market": mkt, "group": "INDEX_POOL",
+            "cohort": "current", "split": sp, "generation": 13 if sp != "train" else 1,
+            "filings_per_year": 4, "delisted": False, "delisted_residual_ratio": 1.0,
+        })
+    reg = {"version": "1.0", "current_generation": 13, "stocks": stocks, "split_counts": {"train": 2, "blind_gen_13": 2}}
+    bl.el._save_registry(loop_dir, reg)
+    bl.el._compile_master_panel(loop_dir, reg)
+    v2_path = _write_gate1_stub(loop_dir / "champion_ratchet_v2_combs15x.py")
+    return loop_dir, v2_path
+
+
+def test_extract_survivor_episodes_and_zero_leak_capsule_builder(tmp_path: Path):
+    loop_dir, v2_path = _build_syn_gate2_loop(tmp_path)
+    idx_out = g2.cmd_extract_episodes(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+    ))
+    # SYN_WIN_TR (1 ep) + SYN_TRAP_TR (1 ep) + SYN_WIN_BL (2 eps due to gap_after=2) + SYN_TRAP_BL (1 ep) = 5 episodes
+    assert idx_out["episode_count"] == 5
+    panel = bl.pb.load_panel_npz(loop_dir / "panel_master.npz")
+    mod = bl.el._load_v2_module(v2_path)
+    ev_all = bl.evaluate_buffett_panel(panel, mod, {"train", "blind_gen_13"}, mode="combs_15x", include_samples=False)
+    assert idx_out["episode_count"] == ev_all["fcf_primary"]["buy_episodes"]
+
+    # Leak detector must fail closed on calendar years, Chinese years, currency/geo tokens, company/brand names
+    for bad_text in (
+        "Revenue rose in 2018.",
+        "二零一八年销量增长",
+        "二〇二〇年恢复",
+        "2019年毛利",
+        "主要面向香港零售客流",
+        "以美元计价结算",
+        "Alpha Win Corp flagship product",
+        "SecretBrandXYZ dominates shelves",
+    ):
+        with pytest.raises(ValueError):
+            g2.assert_zero_capsule_leak(bad_text, forbidden_tokens=("Alpha Win Corp", "SecretBrandXYZ"))
+
+    # Clean de-identified facts succeed and produce shuffled CAP_001..CAP_005 with key stored strictly outside capsules dir
+    ep_data = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    facts = {}
+    for ep in ep_data["episodes"]:
+        facts[ep["ep_key"]] = {
+            "product_and_revenue_model": "高毛利消费耐用品与经常性配件销售。",
+            "customer_and_channel_structure": "分散终端家庭客户，直营与线上双渠道并行。",
+            "competition_and_substitution_exposure": "行业集中度高，暂未披露颠覆性技术替代。",
+            "pricing_power_and_recurrence": "具备持续品牌提价与复购能力。",
+            "growth_driver_and_capital_allocation": "自然增长驱动，现金流主要用于分红与小额回购。",
+            "top3_disclosed_operating_risks": "原材料波动、渠道库存管理、行业价格竞争。",
+        }
+    facts_p = loop_dir / "gate2_sealed" / "deidentified_facts.json"
+    facts_p.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    cap_res = g2.cmd_build_blind_capsules(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        facts_json=str(facts_p),
+        shuffle_seed=20261226,
+    ))
+    assert cap_res["count"] == 5
+    assert cap_res["zero_leak_verified"] is True
+    cap_dir = loop_dir / "gate2_blind_capsules"
+    assert sorted(p.name for p in cap_dir.glob("CAP_*.md")) == [f"CAP_{i:03d}.md" for i in range(1, 6)]
+    assert not any("key" in p.name.lower() for p in cap_dir.iterdir())
+    assert (loop_dir / "gate2_sealed" / "gate2_sealed_key.json").is_file()
+    sample_md = (cap_dir / "CAP_001.md").read_text(encoding="utf-8")
+    assert "脱敏业务与风险事实" in sample_md
+
+
+def test_evaluate_gate2_funnel_blocks_rejected_episodes_and_audits_transcripts(tmp_path: Path):
+    loop_dir, v2_path = _build_syn_gate2_loop(tmp_path)
+    g2.cmd_extract_episodes(argparse.Namespace(loop_dir=str(loop_dir), v2_path=str(v2_path)))
+    ep_data = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    facts = {
+        ep["ep_key"]: {
+            "product_and_revenue_model": "通用主营产品与服务。",
+            "customer_and_channel_structure": "分散客户群体。",
+            "competition_and_substitution_exposure": "常规市场竞争。",
+            "pricing_power_and_recurrence": "中等复购。",
+            "growth_driver_and_capital_allocation": "自然经营驱动。",
+            "top3_disclosed_operating_risks": "需求周期波动风险。",
+        }
+        for ep in ep_data["episodes"]
+    }
+    facts_p = loop_dir / "gate2_sealed" / "deidentified_facts.json"
+    facts_p.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    g2.cmd_build_blind_capsules(argparse.Namespace(
+        loop_dir=str(loop_dir), v2_path=str(v2_path), facts_json=str(facts_p), shuffle_seed=20261226,
+    ))
+
+    sealed_key = json.loads((loop_dir / "gate2_sealed" / "gate2_sealed_key.json").read_text(encoding="utf-8"))
+    verdicts = []
+    for k in sealed_key["keys"]:
+        is_trap = "TRAP" in k["symbol"]
+        verdicts.append({
+            "capsule_id": k["capsule_id"],
+            "verdict": "REJECT_QUALITATIVE" if is_trap else "PASS_HIGH_CONVICTION",
+            "confidence": 0.85,
+            "archetype": "fragile_channel" if is_trap else "moat_compounder",
+            "reasons": ["渠道脆弱"] if is_trap else ["高复购与净现金护城河"],
+        })
+    v_p = loop_dir / "experiments" / "gate2_raw_verdicts.json"
+    v_p.write_text(json.dumps(verdicts, ensure_ascii=False), encoding="utf-8")
+
+    # Clean zero-tool transcript passes
+    clean_tr = tmp_path / "clean_transcript.jsonl"
+    clean_tr.write_text(json.dumps({"role": "assistant", "content": "已完成盲评并输出JSON。"}) + "\n", encoding="utf-8")
+
+    res = g2.cmd_evaluate_gate2_funnel(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        verdicts_json=str(v_p),
+        sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
+        transcripts=str(clean_tr),
+    ))
+    assert res["anti_cheat_audit"]["passed"] is True
+    assert res["anti_cheat_audit"]["total_tool_calls"] == 0
+    oos_g1 = res["pools"]["oos_all"]["gate1_v262_only"]["fcf"]
+    oos_g2 = res["pools"]["oos_all"]["funnel_gate2_pass_all"]["fcf"]
+    assert oos_g1["post_5y_up"] < 1.0
+    assert oos_g2["post_5y_up"] == 1.0
+    assert oos_g2["post_5y_7pct"] == 1.0
+    assert oos_g2["cheap_trap_cp_excl_rate"] == 1.0
+    assert res["ste_lint"]["violation_count"] == 0
+    assert res["w1_lint"] == []
+
+    # Dirty transcript with a tool call MUST fail closed (raise ValueError / SystemExit-free nonzero)
+    bad_tr = tmp_path / "bad_transcript.jsonl"
+    bad_tr.write_text(json.dumps({"type": "tool_call", "name": "read_file", "args": {}}) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="audit failed"):
+        g2.cmd_evaluate_gate2_funnel(argparse.Namespace(
+            loop_dir=str(loop_dir),
+            v2_path=str(v2_path),
+            verdicts_json=str(v_p),
+            sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
+            transcripts=str(bad_tr),
+        ))

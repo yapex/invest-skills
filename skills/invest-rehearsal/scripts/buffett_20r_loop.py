@@ -827,6 +827,7 @@ def evaluate_buffett_panel(
     mode: str = "combs_15x",
     allow_symbols: Optional[set[str]] = None,
     include_samples: bool = True,
+    blocked_buy_checkpoints: Optional[set[tuple[str, str]]] = None,
 ) -> dict[str, Any]:
     """Evaluate split-invariant Buffett 3-criteria exclusion stats with frozen independent truth."""
     fcf_all = _empty_metric_bucket()
@@ -1000,6 +1001,8 @@ def evaluate_buffett_panel(
                         buy_bar = t_loc
                         buy_px_norm = px_n
                         break
+            if blocked_buy_checkpoints and (sym, str(cp.get("filed_date") or "")) in blocked_buy_checkpoints:
+                buy_ok = False
 
             ev_fcf_buy: Optional[float] = None
             gaap_pe_buy: Optional[float] = None
