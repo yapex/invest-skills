@@ -60,7 +60,7 @@ CASES_DIR = SKILL_DIR / "cases"
 VAL_SCRIPTS, DP_SCRIPTS, SHARED_SCRIPTS = _resolve_sibling_scripts_dirs(SCRIPTS_DIR)
 REHEARSAL_SCRIPTS = VAL_SCRIPTS.parent.parent / "invest-rehearsal" / "scripts"
 
-for _p in (str(SCRIPTS_DIR), str(REHEARSAL_SCRIPTS), str(VAL_SCRIPTS), str(DP_SCRIPTS)):
+for _p in reversed((str(SCRIPTS_DIR), str(REHEARSAL_SCRIPTS), str(VAL_SCRIPTS), str(DP_SCRIPTS))):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
