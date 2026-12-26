@@ -16,6 +16,7 @@ from bundle_io import (  # noqa: E402
     canonical_period,
     parse_period,
     period_key,
+    period_parts,
     prev_year,
     resolve_period,
     revenue_for_ratios,
@@ -396,4 +397,236 @@ def _print_quality_checks(bundle, period):
             sig = f"  [转固信号：{r['signal_note']}]" if r["transfer_signal"] else ""
             print(f"  {r['period']}: 固定资产={fmt(r['fixed_assets'])}(环比 {fa_chg}) "
                   f"在建工程={fmt(r['construction_in_progress'])}(环比 {cip_chg}){sig}")
+
+
+def _ct_cagr(start_v, end_v, years):
+    if years <= 0 or start_v is None or end_v is None or start_v <= 0 or end_v <= 0:
+        return None
+    return (end_v / start_v) ** (1.0 / years) - 1.0
+
+
+def _ct_median(vals):
+    clean = sorted(v for v in vals if v is not None)
+    if not clean:
+        return None
+    n = len(clean)
+    return clean[n // 2] if n % 2 == 1 else (clean[n // 2 - 1] + clean[n // 2]) / 2.0
+
+
+def _ct_fy_map(bundle, field):
+    out = {}
+    for p in _periods(bundle, (field,)):
+        cp = canonical_period(p) or p
+        parts = period_parts(cp)
+        if parts and parts[1] == "FY":
+            v = _value(bundle, field, p)
+            if v is not None:
+                out[int(parts[0])] = float(v)
+    return out
+
+
+def _ct_ttm_val(bundle, field, target_period):
+    if not target_period:
+        return None
+    cp = canonical_period(target_period) or target_period
+    parts = period_parts(cp)
+    if not parts:
+        return None
+    yr, suf = int(parts[0]), parts[1]
+    if suf == "FY":
+        return _value(bundle, field, cp)
+    prev_p = canonical_period(prev_year(cp) or "")
+    prev_fy = f"FY{yr - 1}"
+    cur_v = _value(bundle, field, cp)
+    prev_v = _value(bundle, field, prev_p) if prev_p else None
+    pfy_v = _value(bundle, field, prev_fy)
+    if cur_v is not None and prev_v is not None and pfy_v is not None:
+        return float(pfy_v) + float(cur_v) - float(prev_v)
+    return None
+
+
+def calc_compounding_track(bundle, period=None, anchor_period=None):
+    """5 年每股自由现金流复利轨与护城河状态量化核验（对接前环假设体检）。"""
+    import statistics as _stats
+
+    meta = (bundle or {}).get("meta") or {}
+    eff_p = canonical_period(period or meta.get("data_through") or "") or (period or meta.get("data_through"))
+    market = market_specs.normalize_market(meta.get("market"))
+    rev_field = "operating_revenue" if market == "cn" else "total_revenue"
+    rev_fy = _ct_fy_map(bundle, rev_field)
+    if not rev_fy:
+        rev_field = "total_revenue" if rev_field == "operating_revenue" else "operating_revenue"
+        rev_fy = _ct_fy_map(bundle, rev_field)
+    op_fy = _ct_fy_map(bundle, "operating_profit")
+    ni_fy = _ct_fy_map(bundle, "parent_net_profit")
+    if not ni_fy:
+        ni_fy = _ct_fy_map(bundle, "net_profit")
+    ocf_fy = _ct_fy_map(bundle, "operating_cash_flow")
+    cap_fy = _ct_fy_map(bundle, "capital_expenditure")
+    fcf_fy = {y: ocf_fy[y] - abs(cap_fy[y]) for y in ocf_fy if y in cap_fy}
+    sh_fy = _ct_fy_map(bundle, "total_shares")
+    eq_fy = _ct_fy_map(bundle, "total_equity")
+    cash_fy = _ct_fy_map(bundle, "cash_and_equivalents")
+    ibd_fy = _ct_fy_map(bundle, "interest_bearing_debt")
+    bb_fy = _ct_fy_map(bundle, "buyback_paid")
+
+    years = sorted(set(rev_fy) | set(fcf_fy))
+    if anchor_period:
+        ap_c = canonical_period(anchor_period) or anchor_period
+        ap_parts = period_parts(ap_c)
+        if ap_parts:
+            anchor_yr = int(ap_parts[0])
+            years = [y for y in years if y >= anchor_yr]
+    win = years[-10:]
+
+    rev_pts = [(y, rev_fy[y]) for y in win if y in rev_fy and rev_fy[y] > 0]
+    fcf_pts = [(y, fcf_fy[y]) for y in win if y in fcf_fy]
+    rev_cagr = _ct_cagr(rev_pts[0][1], rev_pts[-1][1], rev_pts[-1][0] - rev_pts[0][0]) if len(rev_pts) >= 2 and rev_pts[-1][0] > rev_pts[0][0] else None
+    fcf_cagr = _ct_cagr(fcf_pts[0][1], fcf_pts[-1][1], fcf_pts[-1][0] - fcf_pts[0][0]) if len(fcf_pts) >= 2 and fcf_pts[-1][0] > fcf_pts[0][0] and fcf_pts[0][1] > 0 and fcf_pts[-1][1] > 0 else None
+
+    sh_pts = [(y, sh_fy[y]) for y in win if y in sh_fy and sh_fy[y] > 0]
+    share_shrink_cagr = 0.0
+    share_shrink_clean = False
+    if len(sh_pts) >= 2 and sh_pts[-1][0] > sh_pts[0][0]:
+        steps_clean = all(0.70 <= (sh_pts[k][1] / sh_pts[k - 1][1]) <= 1.40 for k in range(1, len(sh_pts)))
+        if steps_clean:
+            share_shrink_clean = True
+            raw_ss = (sh_pts[0][1] / sh_pts[-1][1]) ** (1.0 / (sh_pts[-1][0] - sh_pts[0][0])) - 1.0
+            share_shrink_cagr = max(-0.10, min(0.08, raw_ss))
+
+    if rev_cagr is not None and fcf_cagr is not None:
+        total_org_cagr = min(fcf_cagr, max(rev_cagr * 1.15, rev_cagr + 0.02))
+    elif rev_cagr is not None:
+        total_org_cagr = rev_cagr
+    elif fcf_cagr is not None:
+        total_org_cagr = fcf_cagr
+    else:
+        total_org_cagr = None
+
+    fcf_ps_cagr = (total_org_cagr + share_shrink_cagr) if total_org_cagr is not None else None
+    effective_ps_cagr = fcf_ps_cagr
+
+    # Determine TTM or latest FY values for moat health
+    ttm_rev = _ct_ttm_val(bundle, rev_field, eff_p)
+    if ttm_rev is None and win and win[-1] in rev_fy:
+        ttm_rev = rev_fy[win[-1]]
+    ttm_op = _ct_ttm_val(bundle, "operating_profit", eff_p)
+    if ttm_op is None and win and win[-1] in op_fy:
+        ttm_op = op_fy[win[-1]]
+    ttm_ni = _ct_ttm_val(bundle, "parent_net_profit", eff_p) or _ct_ttm_val(bundle, "net_profit", eff_p)
+    if ttm_ni is None and win and win[-1] in ni_fy:
+        ttm_ni = ni_fy[win[-1]]
+    ttm_ocf = _ct_ttm_val(bundle, "operating_cash_flow", eff_p)
+    ttm_cap = _ct_ttm_val(bundle, "capital_expenditure", eff_p)
+    if ttm_ocf is not None and ttm_cap is not None:
+        ttm_fcf = float(ttm_ocf) - abs(float(ttm_cap))
+    elif win and win[-1] in fcf_fy:
+        ttm_fcf = fcf_fy[win[-1]]
+    else:
+        ttm_fcf = None
+
+    latest_yr = win[-1] if win else None
+    last_ibd = ibd_fy.get(latest_yr, 0.0) if latest_yr is not None else 0.0
+    last_cash = cash_fy.get(latest_yr, 0.0) if latest_yr is not None else 0.0
+    net_debt = max(0.0, last_ibd - last_cash)
+    fcf_3y = _ct_median([fcf_fy[y] for y in win[-3:] if y in fcf_fy])
+    fcf_power_samples = [fcf_fy[y] for y in win[-2:] if y in fcf_fy]
+    if ttm_fcf is not None:
+        fcf_power_samples.append(ttm_fcf)
+    cur_fcf_power = _ct_median(fcf_power_samples)
+    peak_5y_rev = max((rev_fy[y] for y in win[-5:] if y in rev_fy), default=0.0)
+    peak_5y_fcf = max((fcf_fy[y] for y in win[-5:] if y in fcf_fy), default=0.0)
+
+    op_rec_nc = (
+        net_debt <= 0.0
+        and ttm_fcf is not None and ttm_fcf > 0.0
+        and len(win) >= 2 and win[-2] in op_fy and win[-2] in rev_fy
+        and op_fy[win[-2]] > 0.0
+        and ttm_op is not None and ttm_op >= op_fy[win[-2]]
+        and ttm_rev is not None and ttm_rev >= 0.95 * rev_fy[win[-2]]
+    )
+    broken_shrink = (
+        peak_5y_rev > 0.0 and ttm_rev is not None and ttm_rev < 0.85 * peak_5y_rev
+        and peak_5y_fcf > 0.0 and cur_fcf_power is not None and cur_fcf_power < 0.78 * peak_5y_fcf
+        and not op_rec_nc
+    )
+    broken_debt = net_debt > 0.0 and (fcf_3y is None or fcf_3y <= 0.0 or (net_debt / fcf_3y) > 4.5)
+    broken_neg_fcf = (
+        ttm_fcf is not None and ttm_fcf <= 0.0
+        and latest_yr is not None and latest_yr in fcf_fy and fcf_fy[latest_yr] <= 0.0
+    )
+    wc_timing_only = (
+        net_debt <= 0.0 and ttm_fcf is not None and ttm_fcf > 0.0
+        and latest_yr is not None and latest_yr in rev_fy and latest_yr in ni_fy
+        and ttm_rev is not None and ttm_rev >= 0.98 * rev_fy[latest_yr]
+        and ttm_ni is not None and ttm_ni >= 0.95 * ni_fy[latest_yr]
+    )
+    rev_3y_down = (
+        len(win) >= 3 and all(y in rev_fy for y in win[-3:])
+        and rev_fy[win[-1]] < rev_fy[win[-2]] < rev_fy[win[-3]]
+    )
+    fcf_drop_watch = (
+        fcf_3y is not None and fcf_3y > 0.0 and ttm_fcf is not None
+        and ttm_fcf < 0.70 * fcf_3y and not wc_timing_only
+    )
+
+    if broken_shrink or broken_debt or broken_neg_fcf:
+        moat_status = "BROKEN"
+        tracker_hint = "triggered"
+    elif rev_3y_down or fcf_drop_watch:
+        moat_status = "WATCH"
+        tracker_hint = "leading"
+    else:
+        moat_status = "INTACT"
+        tracker_hint = "healthy"
+
+    on_5y_higher = None
+    if len(fcf_pts) >= 5:
+        m_first3 = _stats.median([v for _, v in fcf_pts[:3]])
+        m_last3 = _stats.median([v for _, v in fcf_pts[-3:]])
+        if m_first3 > 0:
+            on_5y_higher = bool(m_last3 >= 0.95 * m_first3)
+    elif len(fcf_pts) >= 2 and fcf_pts[0][1] > 0:
+        on_5y_higher = bool(fcf_pts[-1][1] >= 0.95 * fcf_pts[0][1])
+
+    on_7pct = (effective_ps_cagr >= 0.07) if effective_ps_cagr is not None else None
+
+    return {
+        "period": eff_p,
+        "anchor_period": canonical_period(anchor_period) if anchor_period else None,
+        "fy_span": [win[0], win[-1]] if len(win) >= 2 else win,
+        "rev_cagr": round(rev_cagr, 4) if rev_cagr is not None else None,
+        "fcf_cagr": round(fcf_cagr, 4) if fcf_cagr is not None else None,
+        "share_shrink_cagr": round(share_shrink_cagr, 4),
+        "share_shrink_clean": share_shrink_clean,
+        "fcf_per_share_cagr": round(fcf_ps_cagr, 4) if fcf_ps_cagr is not None else None,
+        "effective_ps_cagr": round(effective_ps_cagr, 4) if effective_ps_cagr is not None else None,
+        "on_5y_higher_track": on_5y_higher,
+        "on_7pct_cagr_track": on_7pct,
+        "moat_status": moat_status,
+        "tracker_assumption_hint": tracker_hint,
+        "flags": {
+            "broken_shrink": broken_shrink,
+            "broken_debt": broken_debt,
+            "broken_neg_fcf": broken_neg_fcf,
+            "rev_3y_down": rev_3y_down,
+            "fcf_drop_watch": fcf_drop_watch,
+        },
+    }
+
+
+def _print_compounding_track(track):
+    """打印 5 年每股自由现金流复利轨与护城河状态段（位于会计恒等式硬闸之前）。"""
+    print("\n== 复利轨与护城河状态（前环假设量化对账） ==")
+    fp = lambda v: f"{v * 100.0:+.2f}%" if isinstance(v, (int, float)) else "N/A"
+    span = track.get("fy_span") or []
+    span_s = f"FY{span[0]}→FY{span[-1]}" if len(span) == 2 else "不足 2 年"
+    print(
+        f"  区间={span_s} | 营收年化={fp(track.get('rev_cagr'))} | FCF年化={fp(track.get('fcf_cagr'))} | "
+        f"缩股年化={fp(track.get('share_shrink_cagr'))} | 每股FCF年化={fp(track.get('fcf_per_share_cagr'))}"
+    )
+    print(
+        f"  五年更高轨道={track.get('on_5y_higher_track')} | 7%复合增速轨道={track.get('on_7pct_cagr_track')} | "
+        f"护城河状态={track.get('moat_status')} | 跟踪状态建议={track.get('tracker_assumption_hint')}"
+    )
 

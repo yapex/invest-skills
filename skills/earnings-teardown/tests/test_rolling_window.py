@@ -36,6 +36,7 @@ def _make_bundle(market, currency, periods_data, data_through, fiscal_year_end="
         "accounts_receivable", "inventory", "contract_liab", "deferred_revenue",
         "fixed_assets", "construction_in_progress", "total_assets", "parent_equity",
         "total_equity", "minority_interest_equity", "cash_and_equivalents",
+        "interest_bearing_debt", "total_shares",
     }
     fields = {}
     for p, row in periods_data.items():
@@ -43,7 +44,7 @@ def _make_bundle(market, currency, periods_data, data_through, fiscal_year_end="
             if fname == "period_end":
                 continue
             f = fields.setdefault(fname, {
-                "unit": unit,
+                "unit": ("shares_mn" if fname == "total_shares" else unit),
                 "cumulative": fname not in balance_fields,
                 "values": {},
             })
@@ -338,4 +339,88 @@ def test_hk_pure_semiannual_fy_computes_h2_instead_of_forcing_q4():
     assert s["single_quarter"]["values"]["revenue"] == pytest.approx(40.0e8, rel=1e-6)
     # 2024H2 = 65 - 30 = 35 -> YoY = (40-35)/35 = +14.2857%
     assert s["single_quarter"]["yoy"]["revenue"] == pytest.approx((40.0 - 35.0) / 35.0 * 100.0, abs=1e-3)
+
+
+def test_compounding_track_split_safe_share_shrink_moat_states_and_compile_ring(tmp_path: Path):
+    """Phase 3.1: 5Y per-share FCF compounding track + INTACT/WATCH/BROKEN + compile_ring STE integration."""
+    mod = _load_calc_verify()
+    assert hasattr(mod, "calc_compounding_track")
+
+    # 1) Clean INTACT compounder with modest share buyback shrinkage
+    b_intact = _make_bundle("cn", "CNY", {
+        "FY2020": {"operating_revenue": 100, "operating_cost": 50, "parent_net_profit": 20, "operating_cash_flow": 22, "capital_expenditure": 4, "total_shares": 10.0, "total_equity": 80, "cash_and_equivalents": 30, "interest_bearing_debt": 5},
+        "FY2021": {"operating_revenue": 110, "operating_cost": 55, "parent_net_profit": 22, "operating_cash_flow": 24, "capital_expenditure": 4, "total_shares": 9.8, "total_equity": 90, "cash_and_equivalents": 35, "interest_bearing_debt": 5},
+        "FY2022": {"operating_revenue": 121, "operating_cost": 60, "parent_net_profit": 24, "operating_cash_flow": 27, "capital_expenditure": 4.5, "total_shares": 9.6, "total_equity": 100, "cash_and_equivalents": 40, "interest_bearing_debt": 5},
+        "FY2023": {"operating_revenue": 133, "operating_cost": 66, "parent_net_profit": 26.5, "operating_cash_flow": 30, "capital_expenditure": 5, "total_shares": 9.4, "total_equity": 110, "cash_and_equivalents": 46, "interest_bearing_debt": 5},
+        "FY2024": {"operating_revenue": 146, "operating_cost": 72, "parent_net_profit": 29, "operating_cash_flow": 33, "capital_expenditure": 5.5, "total_shares": 9.2, "total_equity": 120, "cash_and_equivalents": 52, "interest_bearing_debt": 5},
+        "FY2025": {"operating_revenue": 161, "operating_cost": 79, "parent_net_profit": 32, "operating_cash_flow": 36.5, "capital_expenditure": 6, "total_shares": 9.0, "total_equity": 132, "cash_and_equivalents": 58, "interest_bearing_debt": 5},
+        "FY2025Q3": {"operating_revenue": 118, "operating_cost": 58, "parent_net_profit": 23.5, "operating_cash_flow": 27, "capital_expenditure": 4.5},
+        "FY2026Q3": {"operating_revenue": 130, "operating_cost": 63, "parent_net_profit": 26, "operating_cash_flow": 30, "capital_expenditure": 4.8, "total_shares": 8.9, "total_equity": 142, "cash_and_equivalents": 65, "interest_bearing_debt": 5},
+    }, data_through="FY2026Q3")
+    ct = mod.calc_compounding_track(b_intact, period="FY2026Q3")
+    assert ct["rev_cagr"] > 0.08
+    assert ct["fcf_cagr"] > 0.08
+    assert ct["share_shrink_cagr"] > 0.015
+    assert ct["fcf_per_share_cagr"] > ct["fcf_cagr"]
+    assert ct["on_5y_higher_track"] is True
+    assert ct["on_7pct_cagr_track"] is True
+    assert ct["moat_status"] == "INTACT"
+    assert ct["tracker_assumption_hint"] == "healthy"
+
+    # 2) Unadjusted 2-for-1 share split must zero out share_shrink_cagr (reject jumps outside [0.70, 1.40])
+    b_split = _make_bundle("us", "USD", {
+        "FY2021": {"total_revenue": 100, "operating_cost": 50, "parent_net_profit": 20, "operating_cash_flow": 24, "capital_expenditure": 4, "total_shares": 10.0},
+        "FY2022": {"total_revenue": 108, "operating_cost": 54, "parent_net_profit": 22, "operating_cash_flow": 26, "capital_expenditure": 4, "total_shares": 20.0},
+        "FY2023": {"total_revenue": 116, "operating_cost": 58, "parent_net_profit": 24, "operating_cash_flow": 28, "capital_expenditure": 4, "total_shares": 20.0},
+    }, data_through="FY2023")
+    ct_sp = mod.calc_compounding_track(b_split, period="FY2023")
+    assert ct_sp["share_shrink_cagr"] == 0.0
+
+    # 3) BROKEN moat (revenue drop >15% below 5Y peak AND FCF power drop >22% below 5Y peak)
+    b_brk = _make_bundle("cn", "CNY", {
+        "FY2021": {"operating_revenue": 100, "operating_cost": 50, "parent_net_profit": 20, "operating_cash_flow": 25, "capital_expenditure": 5},
+        "FY2022": {"operating_revenue": 120, "operating_cost": 60, "parent_net_profit": 25, "operating_cash_flow": 30, "capital_expenditure": 5},
+        "FY2023": {"operating_revenue": 110, "operating_cost": 60, "parent_net_profit": 18, "operating_cash_flow": 22, "capital_expenditure": 5},
+        "FY2024": {"operating_revenue": 95, "operating_cost": 58, "parent_net_profit": 10, "operating_cash_flow": 14, "capital_expenditure": 5},
+        "FY2025": {"operating_revenue": 88, "operating_cost": 55, "parent_net_profit": 8, "operating_cash_flow": 11, "capital_expenditure": 5},
+    }, data_through="FY2025")
+    ct_brk = mod.calc_compounding_track(b_brk, period="FY2025")
+    assert ct_brk["moat_status"] == "BROKEN"
+    assert ct_brk["tracker_assumption_hint"] == "triggered"
+
+    # 4) CLI JSON & text ordering (compounding track printed BEFORE identities)
+    bp = tmp_path / "intact.json"
+    bp.write_text(json.dumps(b_intact, ensure_ascii=False), encoding="utf-8")
+    p_json = subprocess.run([sys.executable, str(SCRIPTS / "calc_verify.py"), str(bp), "--period", "FY2026Q3", "--json"], capture_output=True, text=True)
+    assert p_json.returncode == 0, p_json.stderr
+    pay = json.loads(p_json.stdout)
+    assert "compounding_track" in pay and pay["compounding_track"]["moat_status"] == "INTACT"
+
+    p_txt = subprocess.run([sys.executable, str(SCRIPTS / "calc_verify.py"), str(bp), "--period", "FY2026Q3"], capture_output=True, text=True)
+    assert p_txt.returncode == 0, p_txt.stderr
+    pos_ct = p_txt.stdout.find("== 复利轨与护城河状态（前环假设量化对账） ==")
+    pos_id = p_txt.stdout.find("== 会计恒等式硬闸")
+    assert pos_ct >= 0
+    if pos_id >= 0:
+        assert pos_ct < pos_id
+
+    # 5) compile_ring includes compounding_track in summary & brief_teardown.md
+    shared_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import dossier_core
+    out_dir = tmp_path / "td_compiled"
+    out_dir.mkdir()
+    d_path = out_dir / "dossier.json"
+    d_path.write_text(json.dumps(dossier_core.build_shared_dossier(bp, period="FY2026Q3"), ensure_ascii=False), encoding="utf-8")
+    c_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "compile_ring.py"), "--bundle", str(bp), "--dossier", str(d_path), "--out-dir", str(out_dir), "--period", "FY2026Q3", "--json"],
+        capture_output=True, text=True,
+    )
+    assert c_proc.returncode == 0, c_proc.stderr
+    td_sum = json.loads((out_dir / "precalc" / "teardown_summary.json").read_text(encoding="utf-8"))
+    assert td_sum["compounding_track"]["moat_status"] == "INTACT"
+    brief_txt = (out_dir / "brief_teardown.md").read_text(encoding="utf-8")
+    assert "复利轨与护城河状态" in brief_txt
+
 

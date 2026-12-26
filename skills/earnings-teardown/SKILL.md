@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 4.2.1
+version: 4.3.0
 license: MIT
 description: >
   财报拆解/季报拆解 v4.0：以议题优先级推进（核心结论→核心议题拆解→基本盘与财务状况核查→论文式研究附录）
@@ -11,7 +11,7 @@ description: >
   （初步概览/护城河与买入区间归 3r-framework；纯财务排雷归 risk-scan；单查电话会归 earnings-call-transcript。）
 ---
 
-# 财报拆解（earnings-teardown）v4.2.1
+# 财报拆解（earnings-teardown）v4.3.0
 
 > **路径约定**：相对本目录（`scripts/…`、`references/…`、`adapters/…`、`data-requirements.md`）；基础层 `../invest-shared/…`（默认同级，异地用 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
 > **核心原则**：① **开工必并行加载 `../invest-shared/analysis-principles/SKILL.md`**（来源分级、证据先行、不预设嫌疑人、反向检验、四类沉默、2×2 分栏、STE 100% 表达规范）；② **动态分析透镜 + 议题优先级驱动**（按当期财报结构确立分析重点与可比对手，在后台完成 Q0/Q1/Q2 筛题，按对护城河与长期商业价值重要度降序推进 2–4 个核心议题）；③ **三阶核查路径 + 三层滚动窗口**（1Q 单季重边际、4Q TTM 定年化水位、前两年年报定趋势，法定 YTD 退居底层硬闸；从本期财报与电话会→历史纵深→全球可比龙头/上游 L1/产业链逐层检验竞争性假设）；④ **程序与表达分离 + 中文 STE 100% 规范**（先跑脚本算齐与五恒等式校验，再写论文式 4 段报告；数据表格仅作论证证据，长句 `≤5%`、主动句去「被」字与弱动词、零黑话比喻、引用集中 `### 3.3`）；⑤ **主干极简、特例插件化**（`adapters/` 仅保留硬会计与行业防坑触发器，不写死公司档案或固定对手名单）。
@@ -40,7 +40,7 @@ description: >
    ```bash
    python3 scripts/calc_verify.py <工作目录>/bundle.json [--period FY2026Q3] [--json]
    ```
-   模块化引擎（`_calc_core` / `_raw_inputs` / `_identities` / `_quality_checks` / `_rolling_window`）统一完成：**五条会计恒等式硬闸**（锁定法定原值，任一 FAIL 即 `exit 1` 不出报告）、**三层滚动窗口**（全科单季/半年度及单季比率桥、锁定 `YTD+FY₋₁−YTD_prev` 的 TTM 及 TTM 比率桥/DSO/截面隔离、`FY₋₂→FY₋₁→TTM/FY` 三年整年对照）与质量穿透（归属切割/转固监测）。
+   模块化引擎（`_calc_core` / `_raw_inputs` / `_identities` / `_quality_checks` / `_rolling_window`）统一完成：**五条会计恒等式硬闸**（锁定法定原值，任一 FAIL 即 `exit 1` 不出报告）、**三层滚动窗口**（全科单季/半年度及单季比率桥、锁定 `YTD+FY₋₁−YTD_prev` 的 TTM 及 TTM 比率桥/DSO/截面隔离、`FY₋₂→FY₋₁→TTM/FY` 三年整年对照）、质量穿透（归属切割/转固监测）与**复利轨及护城河状态核验**（营收/自由现金流/防拆股缩股率/每股自由现金流年化增速与 `INTACT/WATCH/BROKEN` 跟踪状态建议，可选 `--anchor-period` 对账前环假设）。
 3. **Step 3 异常筛题与优先级排序（后台筛选）**：按 `references/rules-methodology.md` §一先锚定 3–5 根基本盘支柱与 `FY₋₂→FY₋₁→TTM` 斜率，再以 `Q0 长期检验 → Q1 稳定性 / Q2 护城河` 在后台筛出 2–4 个进主场的核心议题并按重要度降序排列；无异常的常规业务与单季噪音降级收口至正文第二节（`## 二、基本盘与财务状况核查`）。重仓深度分阶段交互按需加载 `adapters/deep-interactive.md`。
 4. **Step 4 三阶核查与竞争性假设检验**：用 `scripts/filing_extract.py` 通读本期财报与临时公告时间线，并按 `references/rules-methodology.md` §二执行「**一阶本期财报+电话会 L1.5 对账 → 二阶历史数据与口径回溯 → 三阶全球可比龙头/本土对手/混业大盘侧证（反数据易得性偏差）/上游上市 L1 财报/下游/前向推演（一手不够可纳交叉核实二手并显式标 `【L3-核】`）**」；逐个议题按「`异动起点 → 核查路径与假设检验（已排除/已证实/方向成立/披露缺口） → 分层判断与护城河含义 → 延伸关注点`」展开，存在披露缺口时禁止打包单因归因并严格隔离 L1 实锤与 L3 推论，缺稿显式声明。
 5. **Step 5 论文式 4 段骨架与 STE 100% 成文**：按 `templates/report-template.md` 四段结构与 `references/report-narrative.md` 九条表达铁律成文（正文以「核心结论 → 一、核心议题拆解 → 二、基本盘与财务状况核查」推进，证伪/沉默登记与完整底表放「三、研究附录」，全部精确出处与自算记录集中文末 `### 3.3`；英文缩写首现附中文释义，全篇遵循中文 STE 100% 短句主动无黑话规范），并按会计/行业触发特征按需加载下表 `adapters/` 插件。
@@ -80,7 +80,7 @@ description: >
 ## 验收清单与版本记录
 
 - **报告阻断门与告警门**（`lint_report.py` / `accept_report.py`）：`H1` 结论置顶（兼容 `## 核心结论` 与 `## 结论`）· `H3` 带数关键判断/议题（v4 核心结论 ≥2 条且 ≥2 条定量；v3 `## 结论` ≥3 条）· `H4` 未答之问 / 核心未决事项 · `H5` 禁重复评分表与自我修正过程语 · `H7` 证伪表行数齐备（不计同节沉默表）且含可观测量化阈值与验证时点 · `H8` 电话会转写留档 · `Q1` 三层滚动定量实质门（1Q/H1/FY + 经营 TTM + 同比/前两年对照；反估值倍数绕过）· `Q2` 一手溯源集中后置文末 `### 3.3`/`## 六、`（正文及 3.1/3.2 禁裸文件名/行号/`[call]`）· `Q3` 沉默与未答闭环 · `W1` 术语首现告警 · `W2` 中文 STE 100% 简洁主动表达告警（`lint_report.py --html` 同步扫 `W1-HTML` / `W2-HTML`）· `F3` 自算留痕（`F2` 仅显式传 `--charts` 缺失时阻断）。
-- **版本记录**：当前版本见 frontmatter `version`（v4.2.1），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
+- **版本记录**：当前版本见 frontmatter `version`（v4.3.0），三处必须一致；演进历史见 `references/CHANGELOG.md` 与 git log。
 
 ---
 

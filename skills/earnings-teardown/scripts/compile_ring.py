@@ -371,6 +371,16 @@ def _build_brief_teardown(
         _summarize_teardown_verify(calc_txt),
         "```",
     ])
+    ct = summary.get("compounding_track") or {}
+    if ct:
+        def _fcp(v: Any) -> str:
+            return f"{float(v) * 100.0:+.2f}%" if isinstance(v, (int, float)) else "暂无"
+        lines.extend([
+            "",
+            "## 复利轨与护城河状态（前环假设量化对账）",
+            f"- 营收年化增速：{_fcp(ct.get('rev_cagr'))}；自由现金流（FCF）年化增速：{_fcp(ct.get('fcf_cagr'))}；回购缩股年化：{_fcp(ct.get('share_shrink_cagr'))}；每股自由现金流年化：{_fcp(ct.get('fcf_per_share_cagr'))}。",
+            f"- 五年更高轨道：{ct.get('on_5y_higher_track')}；七个百分点增速轨道：{ct.get('on_7pct_cagr_track')}；护城河状态：{ct.get('moat_status')}；跟踪状态建议：{ct.get('tracker_assumption_hint')}。",
+        ])
 
     peers = dossier.get("peer_summaries") or []
     if peers:
@@ -754,6 +764,7 @@ def compile_ring(
         },
         "bs_5q": _build_bs_5q(bundle, eff_period, dossier=dossier),
         "quality_checks": calc_json.get("quality_checks") or {},
+        "compounding_track": calc_json.get("compounding_track") or {},
         "identities": calc_json.get("identities") or [],
         "triggered_adapters": _detect_adapters(bundle),
     }

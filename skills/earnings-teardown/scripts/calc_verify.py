@@ -118,10 +118,12 @@ from _quality_checks import (  # noqa: E402
     _BRIDGE_ABSENT_MAP,
     _BRIDGE_ITEMS,
     _BRIDGE_SIGN_CHECK_FIELDS,
+    _print_compounding_track,
     _print_quality_checks,
     bundle_series_summary,
     calc_attribution_check,
     calc_capex_asset_check,
+    calc_compounding_track,
     calc_margin_bridge,
 )
 from _raw_inputs import (  # noqa: E402
@@ -230,6 +232,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("json", nargs="?", default=None, help="数据包 bundle.json（可选，传了输出序列/单季倒算）")
     ap.add_argument("--period", default=None, help="本期期间键（如 2026Q3）：从 bundle.json 直接取本期与同比基期标量，缺省用 meta.data_through")
+    ap.add_argument("--anchor-period", dest="anchor_period", default=None, help="可选复利轨起始财年锚点（如 FY2021）")
     ap.add_argument("--rev", type=float, help="本期营收(亿)")
     ap.add_argument("--cost", type=float, help="本期营业成本(亿)")
     ap.add_argument("--np", type=float, help="本期归母(亿)")
@@ -357,6 +360,7 @@ def main():
                 }
                 if bundle else None
             ),
+            "compounding_track": calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period) if bundle else None,
             "identities": identities if not a.no_strict else [],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -448,6 +452,7 @@ def main():
         _print_bundle(bundle, show_financing=a.show_financing)
         _print_quality_checks(bundle, identity_period)
         print_rolling_summary(calc_rolling_summary(bundle, identity_period), bundle)
+        _print_compounding_track(calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period))
 
     if identities and not a.no_strict:
         print_identities(identities, identity_period)
