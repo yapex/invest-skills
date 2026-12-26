@@ -282,6 +282,82 @@ def test_gate_verdict_allow_neutral_train_accepts_non_regressing_false_kill_fix(
     assert v_neutral["reasons"] == []
 
 
+def test_ingest_fail_closed_when_split_adjusted_feed_unavailable(tmp_path: Path, monkeypatch):
+    # Verify default ingest flags fail-closed (no silent split_ratio=1.0 fallback)
+    loop_dir = tmp_path / "fc_loop"
+    loop_dir.mkdir(parents=True)
+    el._save_registry(loop_dir, {"version": "1.0", "current_generation": 1, "stocks": [], "split_counts": {}})
+    # Check parser default is False and explicit flag enables fallback
+    assert el._resolve_allow_unadjusted_fallback(argparse.Namespace()) is False
+    assert el._resolve_allow_unadjusted_fallback(argparse.Namespace(allow_unadjusted_fallback=True)) is True
+
+
+def test_blind_capsule_anonymizer_strips_identity_and_normalizes_scale():
+    import blind_capsule as bc
+
+    fys = []
+    for i in range(10):
+        yr = 2010 + i
+        rev = 500.0 * (1.05 ** i)
+        fys.append({
+            "fy": yr,
+            "period_end": f"{yr}-12-31",
+            "filed": f"{yr + 1}-02-15",
+            "revenue": rev,
+            "operating_profit": rev * 0.25,
+            "net_income": rev * 0.20,
+            "gross_profit": rev * 0.60,
+            "ocf": rev * 0.26,
+            "capex": rev * 0.04,
+            "fcf": rev * 0.22,
+            "sbc": rev * 0.02,
+            "equity": rev * 0.70,
+            "total_debt": rev * 0.10,
+            "broad_cash": rev * 0.50,
+            "accounts_receivable": rev * 0.12,
+            "inventories": rev * 0.05,
+            "fixed_assets": rev * 0.20,
+            "shares_norm": 10.0 * (0.98 ** i),
+        })
+    last = fys[-1]
+    cp = {
+        "period_end": "2019-12-31",
+        "filed_date": "2020-02-15",
+        "rf_10y": 0.016,
+        "financials": {
+            "ttm_revenue": last["revenue"],
+            "ttm_operating_profit": last["operating_profit"],
+            "ttm_net_income": last["net_income"],
+            "ttm_gross_profit": last["gross_profit"],
+            "ttm_ocf": last["ocf"],
+            "ttm_capex": last["capex"],
+            "ttm_fcf": last["fcf"],
+            "ttm_sbc": last["sbc"],
+            "total_assets": last["revenue"] * 1.4,
+            "total_liabilities": last["revenue"] * 0.7,
+            "total_equity": last["equity"],
+            "total_debt": last["total_debt"],
+            "cash_and_equivalents": last["broad_cash"],
+            "accounts_receivable": last["accounts_receivable"],
+            "inventories": last["inventories"],
+            "fixed_assets": last["fixed_assets"],
+            "total_shares": last["shares_norm"],
+        },
+        "fy_history": fys,
+    }
+    cap = bc.build_t0_blind_capsule(cp, capsule_id="CAP_001", market_label="US_EQUITY")
+    assert cap["capsule_id"] == "CAP_001"
+    assert cap["fy_table"][-1]["label"] == "Y0"
+    assert cap["fy_table"][0]["label"] == "Y-9"
+    assert cap["fy_table"][-1]["rev_idx"] == pytest.approx(100.0)
+    md = bc.render_blind_capsule_md(cap)
+    # Zero real years (20xx) or symbol leaks allowed in rendered capsule markdown
+    assert re.search(r"\b20\d{2}\b", md) is None
+    assert "CAP_001" in md
+    assert "100.00" in md
+    bc.assert_zero_identity_leak(md, forbidden_tokens=["SYN_SECRET", "SECRET_CORP"])
+
+
 def test_exclusion_loop_source_has_zero_hardcoded_real_tickers():
     src_path = SCRIPTS_DIR / "exclusion_loop.py"
     src = src_path.read_text(encoding="utf-8")

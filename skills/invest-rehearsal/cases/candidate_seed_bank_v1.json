@@ -1,6 +1,6 @@
 {
-  "version": "1.1",
-  "description": "External cross-market candidate seed bank (zero overlap and zero A/H duplicate with the initial 169-stock pool; v1.1 refines US C/D labels for long-history 10-K US-GAAP coverage).",
+  "version": "1.2",
+  "description": "External cross-market candidate seed bank (zero overlap and zero A/H duplicate with the initial 169-stock pool; v1.1 refines US C/D labels; v1.2 adds 12 2013-2016 historical broad-index constituents).",
   "hard_fraud_legacy_symbols": [
     "sh600518",
     "sz002024",
@@ -70,6 +70,19 @@
     {"symbol": "usUAA", "company": "Under Armour Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
     {"symbol": "usMAT", "company": "Mattel Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
     {"symbol": "usFOSL", "company": "Fossil Group Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
-    {"symbol": "usHTZ", "company": "Hertz Global Holdings", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4}
+    {"symbol": "usHTZ", "company": "Hertz Global Holdings", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+
+    {"symbol": "sh600406", "company": "国电南瑞", "market": "cn", "group": "A_quality", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "sh600050", "company": "中国联通", "market": "cn", "group": "C_value_trap", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "sz000063", "company": "中兴通讯", "market": "cn", "group": "C_value_trap", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "sh600588", "company": "用友网络", "market": "cn", "group": "C_value_trap", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "hk00006", "company": "电能实业", "market": "hk", "group": "A_quality", "filings_per_year": 2, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "hk00027", "company": "银河娱乐", "market": "hk", "group": "B_cyclical", "filings_per_year": 2, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "hk00016", "company": "新鸿基地产", "market": "hk", "group": "C_value_trap", "filings_per_year": 2, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "hk00017", "company": "新世界发展", "market": "hk", "group": "D_fraud_delist", "filings_per_year": 2, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "usUNP", "company": "Union Pacific Corp", "market": "us", "group": "A_quality", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "usFDX", "company": "FedEx Corp", "market": "us", "group": "B_cyclical", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "usDIS", "company": "Walt Disney Co", "market": "us", "group": "C_value_trap", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"},
+    {"symbol": "usBMY", "company": "Bristol-Myers Squibb", "market": "us", "group": "C_value_trap", "filings_per_year": 4, "cohort_tag": "hist_idx_2013_2016"}
   ]
 }

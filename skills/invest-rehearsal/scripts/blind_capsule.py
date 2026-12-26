@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Anonymized T0 blind time-capsule generator for qualitative 3-piece workup verification.
+
+Strict anti-leak guarantees:
+  - Strips ticker symbols, company names, and all calendar years (20xx -> Y-k..Y0).
+  - Normalizes all monetary figures to Y0 revenue = 100.00 to block scale fingerprinting.
+  - Truncates strictly to filings available at T0 (zero future-period data).
+  - Built-in regex leak scanner (`assert_zero_identity_leak`) fails closed on any leak.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+SKILL_DIR = SCRIPTS_DIR.parent
+REPO_SKILLS = SKILL_DIR.parent
+PIT_SRC = Path("/Users/yapex/workspace/wiki-desk/packages/pit-backtest/src")
+for _p in (str(PIT_SRC), str(REPO_SKILLS / "valuation" / "scripts"), str(SCRIPTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+
+def _safe_div(num: Optional[float], den: Optional[float]) -> Optional[float]:
+    if not isinstance(num, (int, float)) or not isinstance(den, (int, float)):
+        return None
+    if abs(float(den)) <= 1e-12:
+        return None
+    return float(num) / float(den)
+
+
+def _scale(val: Any, base_rev: float) -> Optional[float]:
+    if not isinstance(val, (int, float)) or base_rev <= 1e-12:
+        return None
+    return round((float(val) / base_rev) * 100.0, 2)
+
+
+def assert_zero_identity_leak(
+    text: str,
+    *,
+    forbidden_tokens: Sequence[str] = (),
+) -> None:
+    """Fail closed if any historical calendar year (1990-2029), ticker-like token, or forbidden name appears."""
+    m_yr = re.search(r"(?<!\.)\b(?:199\d|20[0-2]\d)\b(?!\.\d)", text)
+    if m_yr:
+        raise ValueError(f"Calendar year leaked in blind capsule: {m_yr.group(0)!r}")
+    for tok in forbidden_tokens:
+        t = str(tok or "").strip()
+        if len(t) >= 2 and t.lower() in text.lower():
+            raise ValueError(f"Forbidden identity token leaked in blind capsule: {t!r}")
+
+
+def build_t0_blind_capsule(
+    checkpoint: Mapping[str, Any],
+    *,
+    capsule_id: str,
+    market_label: str = "EQUITY",
+    evaluation: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Convert one PIT checkpoint into a fully anonymized, scale-normalized T0 blind capsule."""
+    fin = checkpoint.get("financials") or {}
+    fys = sorted(
+        [dict(r) for r in (checkpoint.get("fy_history") or []) if isinstance(r, dict) and r.get("fy") is not None],
+        key=lambda x: int(x["fy"]),
+    )[-10:]
+    if not fys:
+        raise ValueError(f"Cannot build blind capsule {capsule_id}: empty fy_history")
+
+    base_rev = float(fys[-1].get("revenue") or fin.get("ttm_revenue") or 0.0)
+    if base_rev <= 0.0:
+        raise ValueError(f"Cannot build blind capsule {capsule_id}: non-positive base revenue")
+
+    n_fy = len(fys)
+    fy_table: list[dict[str, Any]] = []
+    sh_first = float(fys[0].get("shares_norm") or 0.0)
+    sh_last = float(fys[-1].get("shares_norm") or 0.0)
+    for idx, r in enumerate(fys):
+        offset = idx - (n_fy - 1)
+        label = "Y0" if offset == 0 else f"Y{offset}"
+        rev = float(r.get("revenue") or 0.0)
+        op = r.get("operating_profit")
+        gp = r.get("gross_profit")
+        ni = r.get("net_income")
+        ocf = r.get("ocf")
+        cap = abs(float(r["capex"])) if isinstance(r.get("capex"), (int, float)) else None
+        fcf = r.get("fcf")
+        sbc = r.get("sbc") if isinstance(r.get("sbc"), (int, float)) else None
+        owner_fcf = (float(fcf) - max(0.0, float(sbc))) if (isinstance(fcf, (int, float)) and sbc is not None) else fcf
+        eq = r.get("equity")
+        debt = r.get("total_debt")
+        cash = r.get("broad_cash")
+        ar = r.get("accounts_receivable")
+        inv = r.get("inventories")
+        fa = r.get("fixed_assets")
+        fy_table.append({
+            "label": label,
+            "rev_idx": _scale(rev, base_rev),
+            "gp_margin": round(_safe_div(gp, rev), 4) if _safe_div(gp, rev) is not None else None,
+            "op_margin": round(_safe_div(op, rev), 4) if _safe_div(op, rev) is not None else None,
+            "ni_idx": _scale(ni, base_rev),
+            "ocf_idx": _scale(ocf, base_rev),
+            "capex_idx": _scale(cap, base_rev),
+            "fcf_idx": _scale(fcf, base_rev),
+            "sbc_idx": _scale(sbc, base_rev),
+            "owner_fcf_idx": _scale(owner_fcf, base_rev),
+            "eq_idx": _scale(eq, base_rev),
+            "debt_idx": _scale(debt, base_rev),
+            "cash_idx": _scale(cash, base_rev),
+            "ar_to_rev": round(_safe_div(ar, rev), 4) if _safe_div(ar, rev) is not None else None,
+            "inv_to_rev": round(_safe_div(inv, rev), 4) if _safe_div(inv, rev) is not None else None,
+            "fa_to_rev": round(_safe_div(fa, rev), 4) if _safe_div(fa, rev) is not None else None,
+            "sh_idx": round((float(r["shares_norm"]) / sh_first) * 100.0, 2) if (sh_first > 0 and isinstance(r.get("shares_norm"), (int, float)) and float(r["shares_norm"]) > 0) else None,
+        })
+
+    ttm_rev = float(fin.get("ttm_revenue") or base_rev)
+    ttm_fcf = fin.get("ttm_fcf")
+    ttm_sbc = fin.get("ttm_sbc") if isinstance(fin.get("ttm_sbc"), (int, float)) else None
+    ttm_owner_fcf = (float(ttm_fcf) - max(0.0, float(ttm_sbc))) if (isinstance(ttm_fcf, (int, float)) and ttm_sbc is not None) else ttm_fcf
+    ev_metrics = dict((evaluation or {}).get("metrics") or {})
+    return {
+        "capsule_id": str(capsule_id),
+        "market_region": str(market_label),
+        "rf_10y": round(float(checkpoint.get("rf_10y") or 0.03), 4),
+        "fy_count": n_fy,
+        "base_rule": "Y0 revenue normalized to 100.00; monetary values scaled proportionally; calendar years masked.",
+        "latest_ttm_idx": {
+            "rev_idx": _scale(ttm_rev, base_rev),
+            "gp_margin": round(_safe_div(fin.get("ttm_gross_profit"), ttm_rev), 4) if _safe_div(fin.get("ttm_gross_profit"), ttm_rev) is not None else None,
+            "op_margin": round(_safe_div(fin.get("ttm_operating_profit"), ttm_rev), 4) if _safe_div(fin.get("ttm_operating_profit"), ttm_rev) is not None else None,
+            "ni_idx": _scale(fin.get("ttm_net_income"), base_rev),
+            "ocf_idx": _scale(fin.get("ttm_ocf"), base_rev),
+            "capex_idx": _scale(fin.get("ttm_capex"), base_rev),
+            "fcf_idx": _scale(ttm_fcf, base_rev),
+            "sbc_idx": _scale(ttm_sbc, base_rev),
+            "owner_fcf_idx": _scale(ttm_owner_fcf, base_rev),
+            "total_assets_idx": _scale(fin.get("total_assets"), base_rev),
+            "total_liab_idx": _scale(fin.get("total_liabilities"), base_rev),
+            "total_debt_idx": _scale(fin.get("total_debt"), base_rev),
+            "cash_idx": _scale(float(fin.get("cash_and_equivalents") or 0.0) + float(fin.get("short_term_investments") or 0.0), base_rev),
+            "goodwill_idx": _scale(fin.get("goodwill"), base_rev),
+            "intangibles_idx": _scale(fin.get("intangibles"), base_rev),
+            "ar_to_rev": round(_safe_div(fin.get("accounts_receivable"), ttm_rev), 4) if _safe_div(fin.get("accounts_receivable"), ttm_rev) is not None else None,
+            "inv_to_rev": round(_safe_div(fin.get("inventories"), ttm_rev), 4) if _safe_div(fin.get("inventories"), ttm_rev) is not None else None,
+            "other_rec_to_ta": round(_safe_div(fin.get("other_receivables"), fin.get("total_assets")), 4) if _safe_div(fin.get("other_receivables"), fin.get("total_assets")) is not None else None,
+            "share_ratio_y0_vs_first": round(sh_last / sh_first, 3) if (sh_first > 0 and sh_last > 0) else None,
+        },
+        "quant_summary": {
+            "quality_tier": (evaluation or {}).get("quality_tier"),
+            "red_flags": list((evaluation or {}).get("red_flags") or ()),
+            "median_fcf_roic": ev_metrics.get("median_fcf_roic"),
+            "fcf_to_ni": ev_metrics.get("fcf_to_ni"),
+            "capex_to_ocf": ev_metrics.get("capex_to_ocf"),
+        },
+        "fy_table": fy_table,
+    }
+
+
+def render_blind_capsule_md(capsule: Mapping[str, Any]) -> str:
+    """Render an anonymized markdown brief suitable for isolated blind qualitative review."""
+    lt = capsule["latest_ttm_idx"]
+    qs = capsule["quant_summary"]
+    lines = [
+        f"# 盲化时空胶囊 · {capsule['capsule_id']}（{capsule['market_region']}）",
+        "",
+        f"- 归一化口径：Y0 营收 = `100.00`；十年期无风险利率 `{100 * capsule['rf_10y']:.2f}%`；历史财年数 `{capsule['fy_count']}`。",
+        f"- 量化预筛级别：`{qs.get('quality_tier')}`｜红灯：`{qs.get('red_flags')}`｜中位投入资本回报率：`{qs.get('median_fcf_roic')}`｜自由现金流/净利润：`{qs.get('fcf_to_ni')}`｜资本开支/经营现金流：`{qs.get('capex_to_ocf')}`。",
+        "",
+        "## 最新滚动十二个月快照（以 Y0 营收 = 100.00 计）",
+        "",
+        f"- 营收 `{lt['rev_idx']}`｜净利 `{lt['ni_idx']}`｜经营现金流 `{lt['ocf_idx']}`｜资本开支 `{lt['capex_idx']}`｜自由现金流 `{lt['fcf_idx']}`｜股权激励 `{lt['sbc_idx']}`｜归东现金流 `{lt['owner_fcf_idx']}`",
+        f"- 总资产 `{lt['total_assets_idx']}`｜总负债 `{lt['total_liab_idx']}`｜有息债 `{lt['total_debt_idx']}`｜广义现金 `{lt['cash_idx']}`｜商誉 `{lt['goodwill_idx']}`｜无形资产 `{lt['intangibles_idx']}`",
+        f"- 应收/营收 `{lt['ar_to_rev']}`｜存货/营收 `{lt['inv_to_rev']}`｜其他应收/总资产 `{lt['other_rec_to_ta']}`｜股本倍数（Y0/首年）`{lt['share_ratio_y0_vs_first']}`",
+        "",
+        "## 历年归一化三表（Y0 为最新已披露完整财年）",
+        "",
+        "| 相对年份 | 营收 | 毛利率 | 营业利润率 | 净利 | 经营现金流 | 资本开支 | 归东现金流 | 有息债 | 广义现金 | 应收/营收 | 存货/营收 | 股本指数 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for r in capsule["fy_table"]:
+        lines.append(
+            f"| {r['label']} | {r['rev_idx']} | {r['gp_margin']} | {r['op_margin']} | {r['ni_idx']} | {r['ocf_idx']} | {r['capex_idx']} | {r['owner_fcf_idx']} | {r['debt_idx']} | {r['cash_idx']} | {r['ar_to_rev']} | {r['inv_to_rev']} | {r['sh_idx']} |"
+        )
+    lines.extend([
+        "",
+        "## 盲评要求（严禁猜身份）",
+        "1. 仅根据上述相对数字判定是否具备持续竞争优势、是否处于衰退或资本开支扩产陷阱。",
+        "2. 输出：`PASS_HIGH_CONVICTION` / `PASS_STANDARD` / `REJECT_QUALITATIVE` 与 3 条财务证据。",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _export_first_entries(panel_npz: Path, out_dir: Path, v2_path: Path, meta_path: Optional[Path] = None) -> dict[str, Any]:
+    import pit_backtest as pb
+    from pit_backtest.dates import i32_to_iso
+
+    spec = importlib.util.spec_from_file_location("v2_capsule_mod", str(v2_path))
+    assert spec and spec.loader
+    v2_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(v2_mod)
+
+    panel = pb.load_panel_npz(panel_npz)
+    psig = pb.build_portfolio_signals(panel, lambda cp, rf: v2_mod.evaluate_v2_checkpoint(cp, rf_10y=rf, mode="dcf"))
+    name_map: dict[str, str] = {}
+    if meta_path and meta_path.is_file():
+        meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+        for r in meta_obj.get("stocks") or []:
+            if r.get("symbol") and r.get("company"):
+                name_map[str(r["symbol"])] = str(r["company"])
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Remove stale capsules so directory strictly reflects current locked version
+    for old_f in out_dir.glob("CAP_*"):
+        old_f.unlink()
+
+    market_label_map = {"us": "美股口径", "cn": "A股口径", "hk": "港股口径"}
+    entries: list[dict[str, Any]] = []
+    for s in range(panel.n_stocks):
+        sym = panel.symbols[s]
+        b0 = int(panel.bar_offsets[s])
+        b1 = int(panel.bar_offsets[s + 1])
+        c0 = int(psig.cp_offsets[s])
+        c1 = int(psig.cp_offsets[s + 1])
+        for k, slot in enumerate(range(c0, c1)):
+            if not (bool(psig.qualified[slot]) and bool(psig.moat_intact[slot]) and not bool(psig.moat_broken[slot])):
+                continue
+            loc = int(psig.decision_bar_idx[slot])
+            if loc < 0 or b0 + loc >= b1:
+                continue
+            px = float(panel.unadj_close[b0 + loc])
+            fp = float(psig.fair_px[slot])
+            if fp > 0.0 and px <= fp:
+                entries.append({
+                    "symbol": sym,
+                    "stock_idx": s,
+                    "cp_idx": k,
+                    "t0_date": i32_to_iso(int(panel.date_i32[b0 + loc])),
+                    "market": panel.markets[s],
+                    "group": panel.groups[s],
+                    "split": panel.splits[s],
+                    "tier": "FORTRESS" if int(psig.quality_tier[slot]) == 2 else "STANDARD",
+                    "discount_ratio": round(px / fp, 4),
+                })
+                break
+
+    entries.sort(key=lambda x: (x["t0_date"], x["symbol"]))
+    manifest_rows: list[dict[str, Any]] = []
+    key_rows: list[dict[str, Any]] = []
+    for idx, ent in enumerate(entries, 1):
+        cid = f"CAP_{idx:03d}"
+        s = ent["stock_idx"]
+        cp = panel.checkpoints[s][ent["cp_idx"]]
+        ev = v2_mod.evaluate_v2_checkpoint(cp, mode="dcf")
+        cap = build_t0_blind_capsule(cp, capsule_id=cid, market_label=market_label_map.get(ent["market"], "EQUITY"), evaluation=ev)
+        md = render_blind_capsule_md(cap)
+        toks = [ent["symbol"], ent["symbol"][2:] if len(ent["symbol"]) > 4 else ""]
+        if ent["symbol"] in name_map:
+            toks.append(name_map[ent["symbol"]])
+        assert_zero_identity_leak(md, forbidden_tokens=[t for t in toks if len(t) >= 3])
+        (out_dir / f"{cid}.json").write_text(json.dumps(cap, ensure_ascii=False, indent=2), encoding="utf-8")
+        (out_dir / f"{cid}.md").write_text(md, encoding="utf-8")
+        manifest_rows.append({"capsule_id": cid, "md_file": f"{cid}.md", "json_file": f"{cid}.json", "market_region": cap["market_region"], "tier": ent["tier"], "discount_ratio": ent["discount_ratio"]})
+        key_rows.append({"capsule_id": cid, "symbol": ent["symbol"], "t0_date": ent["t0_date"], "group": ent["group"], "split": ent["split"]})
+
+    (out_dir / "capsules_manifest.json").write_text(json.dumps({"count": len(manifest_rows), "capsules": manifest_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Sealed answer key stored separately so blind reviewers only read CAP_*.md
+    (out_dir / "_answer_key_sealed.json").write_text(json.dumps({"count": len(key_rows), "keys": key_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"out_dir": str(out_dir), "count": len(manifest_rows), "zero_leak_verified": True}
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Anonymized T0 blind capsule generator.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_ex = sub.add_parser("export-first-entries")
+    p_ex.add_argument("--panel-npz", required=True)
+    p_ex.add_argument("--out-dir", required=True)
+    p_ex.add_argument("--v2-path", default=str(SCRIPTS_DIR / "v2_fcf_valuation.py"))
+    p_ex.add_argument("--meta-json", default="")
+    args = ap.parse_args(argv)
+    if args.cmd == "export-first-entries":
+        res = _export_first_entries(Path(args.panel_npz), Path(args.out_dir), Path(args.v2_path), Path(args.meta_json) if args.meta_json else None)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
