@@ -1,0 +1,2141 @@
+#!/usr/bin/env python3
+"""Automated 20-round Buffett 3-criteria reverse-exclusion & autoresearch engine.
+
+Evaluates cross-market non-financial index constituents (S&P 500 + Hang Seng flagship ~100 + CSI 300)
+plus historical removed/delisted anti-survivorship samples under two parallel tracks:
+  - Track 1 (Frozen V2.6.1): zero rule changes, recording `combs_15x` (primary) and `dcf` (companion)
+  - Track 2 (Evolving Autoresearch): stratified one-way generation ratchet (`train` vs `blind_gen_<r>`),
+    physical blind isolation in `verify-buffett-train`, AST white-box zero-hardcoding guard,
+    recall floor against reject-all cheating, and single-unseal `TrialLedger` holdout budget lock.
+
+Zero hardcoded real company names, stock tickers, or 10-digit CIKs in executable code.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import math
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import numpy as np
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+SKILL_DIR = SCRIPTS_DIR.parent
+CASES_DIR = SKILL_DIR / "cases"
+VAL_SCRIPTS = SKILL_DIR.parent / "valuation" / "scripts"
+DP_SCRIPTS = SKILL_DIR.parent / "data-pipeline" / "scripts"
+SHARED_SCRIPTS = SKILL_DIR.parent / "invest-shared" / "scripts"
+
+for _p in (str(SCRIPTS_DIR), str(VAL_SCRIPTS), str(DP_SCRIPTS)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import dcf_scenario  # noqa: E402
+import exclusion_loop as el  # noqa: E402
+from pit_backtest.ledger import TrialLedger  # noqa: E402
+from pit_backtest.xbrl_index import CompanyFactsIndex, extract_us_pit_checkpoints  # noqa: E402
+from schema import resolve_work_root  # noqa: E402
+
+pb = el.pb
+DEFAULT_AH_MAP = CASES_DIR / "ah_dual_listings_v1.json"
+DEFAULT_SEED_BANK = CASES_DIR / "candidate_seed_bank_v1.json"
+DEFAULT_V2_PATH = SCRIPTS_DIR / "v2_fcf_valuation.py"
+DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; ai-desk-research/1.0)"
+
+CSINDEX_CSI300_XLS_URL = (
+    "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/000300cons.xls"
+)
+WIKI_EN_API = "https://en.wikipedia.org/w/api.php"
+WIKI_ZH_API = "https://zh.wikipedia.org/w/api.php"
+
+FIN_ZH_RE = re.compile(r"银行|銀行|保险|保險|证券|證券|金融|信托|信託|期货|期貨|人寿|人壽|太保|新华保|财险|產險|产险|金控")
+FIN_EN_RE = re.compile(
+    r"\b(?:bank|banks|banking|bancorp|insurance|assurance|insurer|reinsurance|securities|brokerage|financial|financials|exchange|trust|life)\b",
+    re.IGNORECASE,
+)
+FIN_SECTOR_RE = re.compile(r"\b(?:financials?|banking|insurance)\b", re.IGNORECASE)
+
+ZH_TRAD_MAP = str.maketrans({
+    "集": "集", "團": "团", "銀": "银", "證": "证", "國": "国", "際": "际", "企": "企", "業": "业",
+    "實": "实", "電": "电", "氣": "气", "鐵": "铁", "華": "华", "東": "东", "亞": "亚", "漢": "汉",
+    "廣": "广", "農": "农", "興": "兴", "寶": "宝", "網": "网", "訊": "讯", "聯": "联", "藥": "药",
+    "醫": "医", "車": "车", "產": "产", "龍": "龙", "匯": "汇", "豐": "丰", "創": "创", "維": "维",
+    "體": "体", "股": "股", "份": "份", "有": "有", "限": "限", "公": "公", "司": "司", "發": "发",
+    "長": "长", "萬": "万", "達": "达", "華": "华", "潤": "润", "煤": "煤", "礦": "矿", "鋼": "钢",
+    "鋁": "铝", "銅": "铜", "油": "油", "航": "航", "運": "运", "港": "港", "水": "水", "電": "电",
+    "能": "能", "源": "源", "建": "建", "工": "工", "資": "资", "險": "险", "壽": "寿", "券": "券",
+    "信": "信", "託": "托", "期": "期", "貨": "货", "創": "创", "科": "科", "技": "技", "軟": "软",
+    "件": "件", "數": "数", "碼": "码", "通": "通", "訊": "讯", "傳": "传", "媒": "媒", "酒": "酒",
+    "啤": "啤", "乳": "乳", "食": "食", "品": "品", "服": "服", "飾": "饰", "零": "零", "售": "售",
+    "地": "地", "產": "产", "環": "环", "境": "境", "風": "风", "光": "光", "核": "核", "動": "动",
+    "力": "力", "製": "制", "造": "造", "機": "机", "械": "械", "儀": "仪", "器": "器", "學": "学",
+    "生": "生", "物": "物", "化": "化", "纖": "纤", "紙": "纸", "玻": "玻", "璃": "璃", "泥": "泥",
+    "橋": "桥", "路": "路", "飛": "飞", "館": "馆", "飯": "饭", "店": "店", "遊": "游", "樂": "乐",
+})
+
+_SEC_LOCK = threading.Lock()
+_SEC_LAST_TS = [0.0]
+_YAHOO_LOCK = threading.Lock()
+_YAHOO_LAST_TS = [0.0]
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rate_wait(lock: threading.Lock, last_ref: list[float], min_gap: float = 0.22) -> None:
+    with lock:
+        now = time.monotonic()
+        wait = min_gap - (now - last_ref[0])
+        if wait > 0:
+            time.sleep(wait)
+        last_ref[0] = time.monotonic()
+
+
+def _http_get_bytes(url: str, timeout: int = 25, retries: int = 2) -> bytes:
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": DEFAULT_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.8 * (attempt + 1))
+    raise RuntimeError(f"GET failed {url}: {last_err}")
+
+
+# ---------------------------------------------------------------------------
+# Pure-Stdlib OLE2 + BIFF8 .xls Table Parser (for official CSIndex 000300cons.xls)
+# ---------------------------------------------------------------------------
+
+def parse_ole2_biff8_table(raw: bytes) -> list[list[str]]:
+    """Parse first worksheet string table from an OLE2/BIFF8 .xls file (drops header row 0)."""
+    if raw[:8] != b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1":
+        raise ValueError("Not a valid OLE2 compound document.")
+    sec_shift = struct.unpack_from("<H", raw, 30)[0]
+    sec_size = 1 << sec_shift
+    num_fat = struct.unpack_from("<I", raw, 44)[0]
+    first_dir = struct.unpack_from("<I", raw, 48)[0]
+    first_difat = struct.unpack_from("<I", raw, 68)[0]
+    num_difat = struct.unpack_from("<I", raw, 72)[0]
+
+    difat = [struct.unpack_from("<I", raw, 76 + 4 * i)[0] for i in range(109)]
+    cur_difat = first_difat
+    for _ in range(num_difat):
+        if cur_difat >= 0xFFFFFFFC:
+            break
+        off = 512 + cur_difat * sec_size
+        vals = struct.unpack_from(f"<{sec_size // 4}I", raw, off)
+        difat.extend(vals[:-1])
+        cur_difat = vals[-1]
+    difat = [s for s in difat if s < 0xFFFFFFFC]
+
+    fat: list[int] = []
+    for s in difat[:num_fat]:
+        off = 512 + s * sec_size
+        fat.extend(struct.unpack_from(f"<{sec_size // 4}I", raw, off))
+
+    def _read_chain(start_sec: int) -> bytes:
+        out = bytearray()
+        cur = start_sec
+        seen: set[int] = set()
+        while cur < 0xFFFFFFFC and cur not in seen:
+            seen.add(cur)
+            off = 512 + cur * sec_size
+            out.extend(raw[off : off + sec_size])
+            cur = fat[cur] if cur < len(fat) else 0xFFFFFFFE
+        return bytes(out)
+
+    dir_bytes = _read_chain(first_dir)
+    wb_stream = b""
+    for i in range(0, len(dir_bytes), 128):
+        entry = dir_bytes[i : i + 128]
+        if len(entry) < 128:
+            break
+        nlen = struct.unpack_from("<H", entry, 64)[0]
+        if nlen <= 2:
+            continue
+        name = entry[: nlen - 2].decode("utf-16le", errors="ignore").lower()
+        if name in ("workbook", "book"):
+            start_sec = struct.unpack_from("<I", entry, 116)[0]
+            sz = struct.unpack_from("<I", entry, 120)[0]
+            wb_stream = _read_chain(start_sec)[:sz]
+            break
+    if not wb_stream:
+        raise ValueError("Workbook stream missing in OLE2 document.")
+
+    p = 0
+    sst_chunks: list[bytes] = []
+    cells: dict[tuple[int, int], int] = {}
+    label_cells: dict[tuple[int, int], str] = {}
+    in_sst = False
+    while p + 4 <= len(wb_stream):
+        rt, rl = struct.unpack_from("<HH", wb_stream, p)
+        pay = wb_stream[p + 4 : p + 4 + rl]
+        p += 4 + rl
+        if rt == 0x00FC:  # SST
+            sst_chunks = [pay]
+            in_sst = True
+        elif rt == 0x003C and in_sst:  # CONTINUE
+            sst_chunks.append(pay)
+        else:
+            in_sst = False
+            if rt == 0x00FD and len(pay) >= 10:  # LABELSST
+                r_i, c_i, _xf, s_idx = struct.unpack_from("<HHHI", pay, 0)
+                cells[(r_i, c_i)] = s_idx
+            elif rt == 0x0204 and len(pay) >= 9:  # LABEL
+                r_i, c_i, _xf, cch = struct.unpack_from("<HHHH", pay, 0)
+                flags = pay[8]
+                is_16 = bool(flags & 0x01)
+                data = pay[9 : 9 + cch * (2 if is_16 else 1)]
+                label_cells[(r_i, c_i)] = data.decode("utf-16le" if is_16 else "latin1", errors="ignore")
+
+    sst: list[str] = []
+    if sst_chunks:
+        _cst_total, cst_unique = struct.unpack_from("<II", sst_chunks[0], 0)
+        ci, off = 0, 8
+        for _ in range(cst_unique):
+            while ci < len(sst_chunks) and off >= len(sst_chunks[ci]):
+                ci += 1
+                off = 0
+            if ci >= len(sst_chunks):
+                break
+            cch = struct.unpack_from("<H", sst_chunks[ci], off)[0]
+            off += 2
+            flags = sst_chunks[ci][off]
+            off += 1
+            f_high = bool(flags & 0x01)
+            rt_runs = struct.unpack_from("<H", sst_chunks[ci], off)[0] if (flags & 0x08) else 0
+            if flags & 0x08:
+                off += 2
+            ext_sz = struct.unpack_from("<I", sst_chunks[ci], off)[0] if (flags & 0x04) else 0
+            if flags & 0x04:
+                off += 4
+            chars: list[str] = []
+            rem = cch
+            while rem > 0:
+                if off >= len(sst_chunks[ci]):
+                    ci += 1
+                    off = 0
+                    f_high = bool(sst_chunks[ci][off] & 0x01)
+                    off += 1
+                avail = (len(sst_chunks[ci]) - off) // (2 if f_high else 1)
+                take = min(rem, avail)
+                b_take = take * (2 if f_high else 1)
+                chars.append(sst_chunks[ci][off : off + b_take].decode("utf-16le" if f_high else "latin1", errors="ignore"))
+                off += b_take
+                rem -= take
+            skip = 4 * rt_runs + ext_sz
+            while skip > 0:
+                if off >= len(sst_chunks[ci]):
+                    ci += 1
+                    off = 0
+                step = min(skip, len(sst_chunks[ci]) - off)
+                off += step
+                skip -= step
+            sst.append("".join(chars).strip())
+
+    all_coords = set(cells.keys()) | set(label_cells.keys())
+    if not all_coords:
+        return []
+    max_r = max(r for r, _c in all_coords)
+    max_c = max(c for _r, c in all_coords)
+    rows: list[list[str]] = []
+    for r_i in range(1, max_r + 1):
+        row_vals = []
+        for c_i in range(max_c + 1):
+            if (r_i, c_i) in cells:
+                si = cells[(r_i, c_i)]
+                row_vals.append(sst[si] if 0 <= si < len(sst) else "")
+            elif (r_i, c_i) in label_cells:
+                row_vals.append(label_cells[(r_i, c_i)].strip())
+            else:
+                row_vals.append("")
+        if any(row_vals):
+            rows.append(row_vals)
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Financial Filtering & Cross-Market A/H Deduplication
+# ---------------------------------------------------------------------------
+
+def is_financial_entity(*, name_zh: str = "", name_en: str = "", sector: str = "") -> bool:
+    if sector and FIN_SECTOR_RE.search(sector):
+        return True
+    if name_zh and FIN_ZH_RE.search(name_zh):
+        return True
+    if name_en and FIN_EN_RE.search(name_en):
+        return True
+    return False
+
+
+def _norm_zh_name(s: str) -> str:
+    t = s.translate(ZH_TRAD_MAP).strip()
+    t = re.sub(r"[（(](?:集团|股份|中国|A|H|B|HK)[)）]", "", t)
+    t = re.sub(r"(?:股份有限公司|有限责任公司|有限公司|集团|控股|股份)$", "", t)
+    t = re.sub(r"\s+", "", t)
+    t = re.sub(r"(?:集团|控股|股份)$", "", t)
+    return t
+
+
+def _norm_en_name(s: str) -> str:
+    t = s.lower()
+    t = re.sub(r"[^a-z0-9\s]", " ", t)
+    t = re.sub(
+        r"\b(?:co|ltd|limited|corp|corporation|inc|incorporated|plc|group|holdings|holding|company|sa|nv|ag|se|the|class\s+[abc])\b",
+        " ",
+        t,
+    )
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def deduplicate_universe_candidates(
+    items: Sequence[dict[str, Any]],
+    ah_map: dict[str, set[str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deduplicate by symbol, A/H equivalence map, and normalized CN/EN company names (prefers CN over HK)."""
+    mkt_rank = {"cn": 0, "us": 1, "hk": 2}
+    ordered = sorted(
+        items,
+        key=lambda x: (
+            0 if x.get("cohort") == "historical_removed" else 1,
+            mkt_rank.get(str(x.get("market", "")).lower(), 9),
+            str(x.get("symbol", "")),
+        ),
+    )
+    seen_syms: set[str] = set()
+    seen_zh: dict[str, str] = {}
+    seen_en: dict[str, str] = {}
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+
+    for raw in ordered:
+        sym = str(raw["symbol"]).strip()
+        aliases = el.expand_symbol_aliases(sym, ah_map)
+        hit = sorted(aliases & seen_syms)
+        if hit:
+            dropped.append({"symbol": sym, "reason": f"ah_or_dup:{hit[0]}"})
+            continue
+        zh_k = _norm_zh_name(str(raw.get("name_zh") or raw.get("company") or ""))
+        en_k = _norm_en_name(str(raw.get("name_en") or raw.get("company") or ""))
+        # Reject pure ASCII inside zh_k
+        if not re.search(r"[\u4e00-\u9fff]", zh_k) or len(zh_k) < 2:
+            zh_k = ""
+        if len(en_k) < 4:
+            en_k = ""
+        if zh_k and zh_k in seen_zh:
+            dropped.append({"symbol": sym, "reason": f"zh_name_dup:{seen_zh[zh_k]}:{zh_k}"})
+            continue
+        if en_k and en_k in seen_en:
+            dropped.append({"symbol": sym, "reason": f"en_name_dup:{seen_en[en_k]}:{en_k}"})
+            continue
+        seen_syms.add(sym)
+        if zh_k:
+            seen_zh[zh_k] = sym
+        if en_k:
+            seen_en[en_k] = sym
+        kept.append(dict(raw))
+    return kept, dropped
+
+
+# ---------------------------------------------------------------------------
+# HTML Table Parser (for Wikipedia S&P 500 constituents & historical changes)
+# ---------------------------------------------------------------------------
+
+class _HtmlTableExtractor(HTMLParser):
+    def __init__(self, target_id: str) -> None:
+        super().__init__()
+        self.target_id = target_id
+        self.in_table = False
+        self.depth = 0
+        self.in_row = False
+        self.in_cell = False
+        self.rows: list[list[str]] = []
+        self._cur_row: list[str] = []
+        self._cur_cell: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ad = dict(attrs)
+        if tag == "table":
+            if self.in_table:
+                self.depth += 1
+            elif ad.get("id") == self.target_id:
+                self.in_table = True
+                self.depth = 1
+        elif self.in_table and self.depth == 1:
+            if tag == "tr":
+                self.in_row = True
+                self._cur_row = []
+            elif tag in ("td", "th") and self.in_row:
+                self.in_cell = True
+                self._cur_cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table" and self.in_table:
+            self.depth -= 1
+            if self.depth == 0:
+                self.in_table = False
+        elif self.in_table and self.depth == 1:
+            if tag in ("td", "th") and self.in_cell:
+                self.in_cell = False
+                self._cur_row.append(re.sub(r"\s+", " ", "".join(self._cur_cell)).strip())
+            elif tag == "tr" and self.in_row:
+                self.in_row = False
+                if self._cur_row:
+                    self.rows.append(self._cur_row)
+
+    def handle_data(self, data: str) -> None:
+        if self.in_cell:
+            self._cur_cell.append(data)
+
+
+def _fetch_wiki_json(api_base: str, page: str, prop: str, cache_path: Path) -> dict[str, Any]:
+    if cache_path.is_file() and cache_path.stat().st_size > 200:
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+    url = (
+        f"{api_base}?action=parse&page={urllib.parse.quote(page)}"
+        f"&prop={prop}&format=json&redirects=1"
+    )
+    raw = _http_get_bytes(url, timeout=25)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_bytes(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 1: build-universe (SP500 + HS100 + CSI300 non-financial + removed)
+# ---------------------------------------------------------------------------
+
+def cmd_build_universe(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None)
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    uc = loop_dir / "universe_cache"
+    uc.mkdir(parents=True, exist_ok=True)
+
+    ah_map = el.load_ah_equiv_map(Path(args.ah_map or DEFAULT_AH_MAP))
+    raw_candidates: list[dict[str, Any]] = []
+
+    # 1) Load historical removed / negative anti-survivorship pool from existing exclusion_loop & seed bank (READ-ONLY)
+    ex_reg_p = work_root / "exclusion_loop" / "pool_registry.json"
+    if ex_reg_p.is_file():
+        ex_reg = json.loads(ex_reg_p.read_text(encoding="utf-8"))
+        for r in ex_reg.get("stocks") or []:
+            grp = str(r.get("group") or "")
+            comp = str(r.get("company") or r["symbol"])
+            if is_financial_entity(name_zh=comp, name_en=comp):
+                continue
+            if grp in el.NEG_GROUPS:
+                raw_candidates.append({
+                    "symbol": str(r["symbol"]).strip(),
+                    "market": str(r["market"]).strip().lower(),
+                    "source_index": {"us": "sp500_hist", "hk": "hs100_hist", "cn": "csi300_hist"}.get(str(r["market"]).lower(), "hist"),
+                    "cohort": "historical_removed",
+                    "legacy_group": grp,
+                    "name_zh": comp if re.search(r"[\u4e00-\u9fff]", comp) else "",
+                    "name_en": comp if not re.search(r"[\u4e00-\u9fff]", comp) else "",
+                    "company": comp,
+                    "filings_per_year": int(r.get("filings_per_year") or (2 if str(r["market"]).lower() == "hk" else 4)),
+                    "delisted": bool(r.get("delisted", False)),
+                })
+
+    seed_p = Path(args.seed_bank or DEFAULT_SEED_BANK)
+    if seed_p.is_file():
+        seed_cfg = json.loads(seed_p.read_text(encoding="utf-8"))
+        for r in seed_cfg.get("candidates") or []:
+            comp = str(r.get("company") or r["symbol"])
+            if is_financial_entity(name_zh=comp, name_en=comp):
+                continue
+            grp = str(r.get("group") or "")
+            if grp in el.NEG_GROUPS:
+                raw_candidates.append({
+                    "symbol": str(r["symbol"]).strip(),
+                    "market": str(r["market"]).strip().lower(),
+                    "source_index": {"us": "sp500_hist", "hk": "hs100_hist", "cn": "csi300_hist"}.get(str(r["market"]).lower(), "hist"),
+                    "cohort": "historical_removed",
+                    "legacy_group": grp,
+                    "name_zh": comp if re.search(r"[\u4e00-\u9fff]", comp) else "",
+                    "name_en": comp if not re.search(r"[\u4e00-\u9fff]", comp) else "",
+                    "company": comp,
+                    "filings_per_year": int(r.get("filings_per_year") or (2 if str(r["market"]).lower() == "hk" else 4)),
+                    "delisted": False,
+                })
+
+    # 2) SEC company_tickers lookup (read-only reuse if present)
+    sec_tk_map: dict[str, tuple[str, str]] = {}
+    tk_src = work_root / "val_backtest" / "neg_minefield_v1" / "sec_company_tickers.json"
+    tk_dst = uc / "sec_company_tickers.json"
+    if not tk_dst.is_file():
+        if tk_src.is_file():
+            shutil.copy2(tk_src, tk_dst)
+        else:
+            from core.config import load_config
+            from core.http_client import http_get
+            from providers.sec_xbrl import SecXbrlProvider
+            cfg = load_config()
+            sec = SecXbrlProvider(cfg)
+            txt = http_get(
+                "https://www.sec.gov/files/company_tickers.json",
+                headers=sec._sec_headers(),
+                timeout=20.0,
+                use_proxy=bool(cfg.proxy),
+                proxy=cfg.proxy,
+            )
+            tk_dst.write_text(txt, encoding="utf-8")
+    for v in json.loads(tk_dst.read_text(encoding="utf-8")).values():
+        sec_tk_map[str(v["ticker"]).upper().replace("-", ".")] = (str(v["cik_str"]).zfill(10), str(v["title"]))
+
+    # 3) S&P 500 constituents + historical changes (Wikipedia)
+    sp_data = _fetch_wiki_json(WIKI_EN_API, "List_of_S%26P_500_companies", "text", uc / "sp500_wiki.json")
+    sp_html = sp_data["parse"]["text"]["*"]
+    p_cur = _HtmlTableExtractor("constituents")
+    p_cur.feed(sp_html)
+    sp_cur_cnt = 0
+    for row in p_cur.rows[1:]:
+        if len(row) < 4:
+            continue
+        tk_raw, sec_name, gics_sector = row[0].strip(), row[1].strip(), row[2].strip()
+        if is_financial_entity(name_en=sec_name, sector=gics_sector):
+            continue
+        sym_key = tk_raw.upper().replace(".", "-")
+        sym = "us" + sym_key
+        cik_hit = sec_tk_map.get(tk_raw.upper()) or sec_tk_map.get(sym_key.replace("-", "."))
+        raw_candidates.append({
+            "symbol": sym,
+            "market": "us",
+            "source_index": "sp500",
+            "cohort": "current",
+            "sector": gics_sector,
+            "cik": cik_hit[0] if cik_hit else "",
+            "name_zh": "",
+            "name_en": sec_name,
+            "company": sec_name,
+            "filings_per_year": 4,
+            "delisted": False,
+        })
+        sp_cur_cnt += 1
+
+    p_chg = _HtmlTableExtractor("changes")
+    p_chg.feed(sp_html)
+    sp_rem_cnt = 0
+    for row in p_chg.rows[2:]:
+        if len(row) < 5:
+            continue
+        rem_tk, rem_name = row[3].strip(), row[4].strip()
+        if not rem_tk or not re.match(r"^[A-Z]{1,5}(?:[.-][A-Z])?$", rem_tk):
+            continue
+        if is_financial_entity(name_en=rem_name):
+            continue
+        cik_hit = sec_tk_map.get(rem_tk.upper()) or sec_tk_map.get(rem_tk.upper().replace("-", "."))
+        if not cik_hit:
+            continue
+        raw_candidates.append({
+            "symbol": "us" + rem_tk.upper().replace(".", "-"),
+            "market": "us",
+            "source_index": "sp500_removed",
+            "cohort": "historical_removed",
+            "cik": cik_hit[0],
+            "name_zh": "",
+            "name_en": rem_name,
+            "company": rem_name,
+            "filings_per_year": 4,
+            "delisted": False,
+        })
+        sp_rem_cnt += 1
+
+    # 4) Hang Seng Flagship (~100): HSI + HSCEI + HSTECH
+    hk_cnt = 0
+    hsi_data = _fetch_wiki_json(WIKI_EN_API, "Hang_Seng_Index", "wikitext", uc / "hsi_wiki.json")
+    hsi_wt = hsi_data["parse"]["wikitext"]["*"]
+    in_finance_sec = False
+    for line in hsi_wt.splitlines():
+        if re.match(r"^=+\s*.*?\b(Finance|Financial)\b", line, re.IGNORECASE):
+            in_finance_sec = True
+        elif re.match(r"^==\s*", line):
+            in_finance_sec = False
+        m_code = re.search(r"\{\{\s*SEHK\s*\|\s*0*(\d{1,5})\s*\}\}", line, re.IGNORECASE)
+        if m_code and not in_finance_sec:
+            code5 = m_code.group(1).zfill(5)
+            # Try extracting company name from wiki link on same line
+            m_nm = re.search(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", line)
+            nm_en = m_nm.group(1).strip() if m_nm else f"HK {code5}"
+            if not is_financial_entity(name_en=nm_en):
+                raw_candidates.append({
+                    "symbol": f"hk{code5}",
+                    "market": "hk",
+                    "source_index": "hsi",
+                    "cohort": "current",
+                    "name_zh": "",
+                    "name_en": nm_en,
+                    "company": nm_en,
+                    "filings_per_year": 2,
+                    "delisted": False,
+                })
+                hk_cnt += 1
+
+    hscei_data = _fetch_wiki_json(WIKI_EN_API, "Hang_Seng_China_Enterprises_Index", "wikitext", uc / "hscei_wiki.json")
+    hscei_wt = hscei_data["parse"]["wikitext"]["*"]
+    for line in hscei_wt.splitlines():
+        m_code = re.search(r"\{\{\s*SEHK\s*\|\s*0*(\d{1,5})\s*\}\}", line, re.IGNORECASE)
+        if not m_code:
+            continue
+        code5 = m_code.group(1).zfill(5)
+        m_nm = re.search(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", line)
+        nm_en = m_nm.group(1).strip() if m_nm else f"HK {code5}"
+        if not is_financial_entity(name_en=nm_en):
+            raw_candidates.append({
+                "symbol": f"hk{code5}",
+                "market": "hk",
+                "source_index": "hscei",
+                "cohort": "current",
+                "name_zh": "",
+                "name_en": nm_en,
+                "company": nm_en,
+                "filings_per_year": 2,
+                "delisted": False,
+            })
+            hk_cnt += 1
+
+    hstech_data = _fetch_wiki_json(WIKI_ZH_API, "恒生科技指數", "wikitext", uc / "hstech_zh_wiki.json")
+    hstech_wt = hstech_data["parse"]["wikitext"]["*"]
+    for line in hstech_wt.splitlines():
+        m = re.match(r"^\*\s*(\d{5})\s+\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", line.strip())
+        if not m:
+            continue
+        code5, nm_zh = m.group(1), m.group(2).strip()
+        if not is_financial_entity(name_zh=nm_zh):
+            raw_candidates.append({
+                "symbol": f"hk{code5}",
+                "market": "hk",
+                "source_index": "hstech",
+                "cohort": "current",
+                "name_zh": nm_zh,
+                "name_en": "",
+                "company": nm_zh,
+                "filings_per_year": 2,
+                "delisted": False,
+            })
+            hk_cnt += 1
+
+    # 5) CSI 300 constituents (official CSIndex OLE2/BIFF8 .xls)
+    csi_xls_p = uc / "000300cons.xls"
+    if not csi_xls_p.is_file() or csi_xls_p.stat().st_size < 10000:
+        csi_xls_p.write_bytes(_http_get_bytes(CSINDEX_CSI300_XLS_URL, timeout=25))
+    csi_rows = parse_ole2_biff8_table(csi_xls_p.read_bytes())
+    csi_cnt = 0
+    for row in csi_rows:
+        if len(row) < 8:
+            continue
+        code6 = row[4].strip().zfill(6)
+        nm_zh = row[5].strip()
+        nm_en = row[6].strip()
+        exch = row[7].strip()
+        if not re.match(r"^\d{6}$", code6):
+            continue
+        if is_financial_entity(name_zh=nm_zh, name_en=nm_en):
+            continue
+        prefix = "sh" if ("上海" in exch or "Shanghai" in exch) else "sz"
+        raw_candidates.append({
+            "symbol": f"{prefix}{code6}",
+            "market": "cn",
+            "source_index": "csi300",
+            "cohort": "current",
+            "name_zh": nm_zh,
+            "name_en": nm_en,
+            "company": nm_zh,
+            "filings_per_year": 4,
+            "delisted": False,
+        })
+        csi_cnt += 1
+
+    kept, dropped = deduplicate_universe_candidates(raw_candidates, ah_map)
+    by_mkt = dict(Counter(r["market"] for r in kept))
+    by_cohort = dict(Counter((r["market"], r["cohort"]) for r in kept))
+    payload = {
+        "created_at": _now_iso(),
+        "total_non_financial_deduped": len(kept),
+        "raw_counts": {"sp500_cur": sp_cur_cnt, "sp500_rem": sp_rem_cnt, "hk_raw": hk_cnt, "csi300_non_fin": csi_cnt},
+        "by_market": by_mkt,
+        "by_market_cohort": {f"{m}:{c}": v for (m, c), v in sorted(by_cohort.items())},
+        "dropped_duplicates": len(dropped),
+        "dropped_sample": dropped[:30],
+        "candidates": kept,
+    }
+    out_p = loop_dir / "universe_master.json"
+    out_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {k: v for k, v in payload.items() if k not in ("candidates", "dropped_sample")} | {"universe_path": str(out_p)}
+
+
+# ---------------------------------------------------------------------------
+# Frozen Split-Invariant Buffett 3-Criteria Evaluator (Anti-Gaming Truth Layer)
+# ---------------------------------------------------------------------------
+
+def _frozen_nfa_conserv(fin: dict[str, Any], rf_10y: float) -> float:
+    ttm_rev = float(fin.get("ttm_revenue") or 0.0)
+    nc = dcf_scenario.compute_excess_net_cash_from_balance(
+        cash_and_equivalents=float(fin.get("cash_and_equivalents") or 0.0),
+        short_term_investments=float(fin.get("short_term_investments") or 0.0),
+        long_term_marketable_securities=float(fin.get("long_term_marketable_securities") or 0.0),
+        cash_includes_st=bool(fin.get("cash_includes_st", False)),
+        short_term_debt=float(fin.get("short_term_debt") or 0.0),
+        long_term_debt=float(fin.get("long_term_debt") or 0.0),
+        total_debt=fin.get("total_debt"),
+        current_assets=float(fin.get("current_assets") or 0.0),
+        current_liabilities=float(fin.get("current_liabilities") or 0.0),
+        revenue=ttm_rev,
+        rf_10y=rf_10y,
+    )
+    lt_inv = 0.70 * max(0.0, float(fin.get("long_term_investments") or 0.0))
+    return float(nc["excess_conserv"]) + lt_inv
+
+
+def _align_split_shares(sh_base_0: float, sh_base_5: float, split_ratio_05: float) -> tuple[float, float, bool]:
+    """Fix 1-quarter filing lag when a split occurs between t0 and t5; fallback to totals if missing."""
+    if sh_base_0 <= 0.0 or sh_base_5 <= 0.0:
+        return 1.0, 1.0, False
+    if split_ratio_05 > 1.5 or split_ratio_05 < 0.67:
+        sh_ratio = sh_base_5 / sh_base_0
+        if 0.70 <= (sh_ratio / split_ratio_05) <= 1.40:
+            sh_base_5 /= split_ratio_05
+        elif 0.70 <= (sh_ratio * split_ratio_05) <= 1.40:
+            sh_base_5 *= split_ratio_05
+    return sh_base_0, sh_base_5, True
+
+
+def _empty_metric_bucket() -> dict[str, Any]:
+    return {
+        "matured_cps": 0,
+        "unqualified_cps": 0,
+        "unqualified_cp_excl": 0,
+        "cheap_trap_cps": 0,
+        "cheap_trap_cp_excl": 0,
+        "cheap_trap_fund_excl": 0,
+        "cheap_trap_val_excl": 0,
+        "cheap_15_trap_cps": 0,
+        "cheap_15_trap_cp_excl": 0,
+        "true_qual_cps": 0,
+        "true_qual_buy_cps": 0,
+        "matured_buys": 0,
+        "buy_fund_excl_cps": 0,
+        "buy_val_excl_cps": 0,
+        "posterior_5y_up_num": 0,
+        "posterior_5y_7pct_num": 0,
+        "posterior_le_15x_num": 0,
+        "posterior_le_16_5x_num": 0,
+        "posterior_disaster_num": 0,
+        "posterior_disaster_den": 0,
+        "eligible_enterprises": 0,
+        "unqualified_enterprises": 0,
+        "unqualified_ent_excl": 0,
+        "business_unqual_enterprises": 0,
+        "business_unqual_ent_excl": 0,
+        "cheap_trap_enterprises": 0,
+        "cheap_trap_ent_excl": 0,
+        "true_qualified_enterprises": 0,
+        "true_qualified_ent_bought": 0,
+    }
+
+
+def _finalize_bucket(b: dict[str, Any]) -> dict[str, Any]:
+    def _r(num: int, den: int) -> float:
+        return round(num / den, 6) if den > 0 else 0.0
+
+    out = dict(b)
+    out.update({
+        "unqualified_cp_excl_rate": _r(b["unqualified_cp_excl"], b["unqualified_cps"]),
+        "cheap_trap_cp_excl_rate": _r(b["cheap_trap_cp_excl"], b["cheap_trap_cps"]),
+        "cheap_15_trap_cp_excl_rate": _r(b["cheap_15_trap_cp_excl"], b["cheap_15_trap_cps"]),
+        "unqualified_ent_excl_rate": _r(b["unqualified_ent_excl"], b["unqualified_enterprises"]),
+        "business_unqual_ent_excl_rate": _r(b["business_unqual_ent_excl"], b["business_unqual_enterprises"]),
+        "cheap_trap_ent_excl_rate": _r(b["cheap_trap_ent_excl"], b["cheap_trap_enterprises"]),
+        "true_qual_cp_recall": _r(b["true_qual_buy_cps"], b["true_qual_cps"]),
+        "true_qual_ent_recall": _r(b["true_qualified_ent_bought"], b["true_qualified_enterprises"]),
+        "posterior_5y_up_rate": _r(b["posterior_5y_up_num"], b["matured_buys"]),
+        "posterior_5y_7pct_rate": _r(b["posterior_5y_7pct_num"], b["matured_buys"]),
+        "posterior_le_15x_rate": _r(b["posterior_le_15x_num"], b["matured_buys"]),
+        "posterior_le_16_5x_rate": _r(b["posterior_le_16_5x_num"], b["matured_buys"]),
+        "posterior_disaster_rate": _r(b["posterior_disaster_num"], b["posterior_disaster_den"]),
+    })
+    return out
+
+
+def evaluate_buffett_panel(
+    panel: Any,
+    v2_mod: Any,
+    allow_splits: set[str],
+    *,
+    mode: str = "combs_15x",
+    allow_symbols: Optional[set[str]] = None,
+    include_samples: bool = True,
+) -> dict[str, Any]:
+    """Evaluate split-invariant Buffett 3-criteria exclusion stats with frozen independent truth."""
+    fcf_all = _empty_metric_bucket()
+    gaap_all = _empty_metric_bucket()
+    fcf_by_mkt = {m: _empty_metric_bucket() for m in ("us", "hk", "cn")}
+    gaap_by_mkt = {m: _empty_metric_bucket() for m in ("us", "hk", "cn")}
+
+    distress_delist_buy_cps = 0
+    d_fraud_buy_cps = 0
+    all_cp_count = 0
+    evaluated_splits: set[str] = set()
+    evaluated_symbols: list[str] = []
+    flag_counts: Counter = Counter()
+    leak_enterprises: list[dict[str, Any]] = []
+    checkpoint_samples: list[dict[str, Any]] = []
+
+    for s in range(panel.n_stocks):
+        sp_tag = str(panel.splits[s])
+        if sp_tag not in allow_splits:
+            continue
+        sym = str(panel.symbols[s])
+        if allow_symbols is not None and sym not in allow_symbols:
+            continue
+        evaluated_splits.add(sp_tag)
+        evaluated_symbols.append(sym)
+        mkt = str(panel.markets[s]).lower()
+        grp = str(panel.groups[s])
+        is_del = bool(panel.delisted[s])
+
+        b0 = int(panel.bar_offsets[s])
+        b1 = int(panel.bar_offsets[s + 1])
+        d_arr = panel.date_i32[b0:b1]
+        px_arr = panel.unadj_close[b0:b1]
+        sp_pref = panel.cum_split[b0:b1]
+        rf_arr = panel.rf_10y[b0:b1]
+        cps = panel.checkpoints[s]
+        dec_bars = [int(np.searchsorted(d_arr, int(cp["_filed_i32"]), side="right")) for cp in cps]
+
+        f_mat = f_up = f_7p = f_c165 = f_buy = 0
+        g_mat = g_up = g_7p = g_c165 = g_buy = 0
+        s_flags: Counter = Counter()
+        s_trap_buys = 0
+        s_first_trap_diag: dict[str, Any] = {}
+
+        for k, cp in enumerate(cps):
+            loc = dec_bars[k]
+            if loc >= len(d_arr):
+                continue
+            t0 = int(cp.get("_filed_ord") or 0)
+            best_j: Optional[int] = None
+            best_diff = 10**9
+            for j in range(k + 1, len(cps)):
+                dt = int(cps[j].get("_filed_ord") or 0) - t0
+                if 1640 <= dt <= 2100 and abs(dt - 1826) < best_diff:
+                    best_diff = abs(dt - 1826)
+                    best_j = j
+
+            delist_zero = False
+            if best_j is None:
+                if is_del and (len(d_arr) - 1 - loc) <= 1450:
+                    delist_zero = True
+                    yrs = 5.0
+                else:
+                    continue
+            else:
+                yrs = (int(cps[best_j].get("_filed_ord") or 0) - t0) / 365.25
+
+            all_cp_count += 1
+            next_loc = dec_bars[k + 1] if (k + 1 < len(cps) and dec_bars[k + 1] < len(d_arr)) else len(d_arr)
+            next_loc = max(loc + 1, next_loc)
+
+            fin0 = cp.get("financials") or {}
+            rf0 = float(rf_arr[loc])
+            denom0 = float(sp_pref[loc - 1]) if loc > 0 else 1.0
+            sp_mult0 = (float(sp_pref[loc]) / denom0) if denom0 > 0 else 1.0
+            sh_loc0 = float(fin0.get("total_shares") or 0.0) * sp_mult0
+            sh_base0 = sh_loc0 / max(float(sp_pref[loc]), 1e-12)
+
+            if fin0.get("ttm_fcf") is not None:
+                fcf0_tot = float(fin0["ttm_fcf"])
+            elif fin0.get("ttm_ocf") is not None:
+                fcf0_tot = float(fin0["ttm_ocf"]) - abs(float(fin0.get("ttm_capex") or 0.0))
+            else:
+                fcf0_tot = 0.0
+            ni0_tot = float(fin0.get("ttm_net_income") or 0.0)
+
+            if delist_zero:
+                fcf5_tot = 0.0
+                ni5_tot = 0.0
+                sh_base0_eff = sh_base0 if sh_base0 > 0 else 1.0
+                sh_base5_eff = sh_base0_eff
+            else:
+                assert best_j is not None
+                loc5 = min(len(d_arr) - 1, dec_bars[best_j])
+                fin5 = cps[best_j].get("financials") or {}
+                denom5 = float(sp_pref[loc5 - 1]) if loc5 > 0 else 1.0
+                sp_mult5 = (float(sp_pref[loc5]) / denom5) if denom5 > 0 else 1.0
+                sh_loc5 = float(fin5.get("total_shares") or 0.0) * sp_mult5
+                sh_base5 = sh_loc5 / max(float(sp_pref[loc5]), 1e-12)
+                sr_05 = float(sp_pref[loc5]) / max(float(sp_pref[loc]), 1e-12)
+                sh_base0_eff, sh_base5_eff, _used_sh = _align_split_shares(sh_base0, sh_base5, sr_05)
+                if fin5.get("ttm_fcf") is not None:
+                    fcf5_tot = float(fin5["ttm_fcf"])
+                elif fin5.get("ttm_ocf") is not None:
+                    fcf5_tot = float(fin5["ttm_ocf"]) - abs(float(fin5.get("ttm_capex") or 0.0))
+                else:
+                    fcf5_tot = 0.0
+                ni5_tot = float(fin5.get("ttm_net_income") or 0.0)
+
+            fcf_ps_0 = fcf0_tot / sh_base0_eff
+            fcf_ps_5 = fcf5_tot / sh_base5_eff
+            eps_0 = ni0_tot / sh_base0_eff
+            eps_5 = ni5_tot / sh_base5_eff
+
+            fcf_up = (fcf_ps_0 > 0.0) and (fcf_ps_5 > fcf_ps_0)
+            fcf_7p = (fcf_ps_0 > 0.0) and (fcf_ps_5 >= fcf_ps_0 * (1.07 ** yrs))
+            fcf_cagr = ((fcf_ps_5 / fcf_ps_0) ** (1.0 / yrs) - 1.0) if (fcf_ps_0 > 0.0 and fcf_ps_5 > 0.0 and yrs > 0.0) else None
+
+            gaap_up = (eps_0 > 0.0) and (eps_5 > eps_0)
+            gaap_7p = (eps_0 > 0.0) and (eps_5 >= eps_0 * (1.07 ** yrs))
+
+            # Frozen minimum market multiple during [loc, next_loc) (immune to candidate output!)
+            min_px_norm = float(px_arr[loc])
+            for t_loc in range(loc, next_loc):
+                sp_w = float(sp_pref[t_loc]) / max(float(sp_pref[loc]), 1e-12)
+                px_n = float(px_arr[t_loc]) * sp_w
+                if px_n < min_px_norm:
+                    min_px_norm = px_n
+            nfa0 = _frozen_nfa_conserv(fin0, rf0)
+            sh_val = sh_loc0 if sh_loc0 > 0 else 0.0
+
+            if fcf0_tot > 0.0 and sh_val > 0.0:
+                op_ev_min = min_px_norm * sh_val - nfa0
+                ev_fcf_min: Optional[float] = 0.01 if op_ev_min <= 0.0 else (op_ev_min / fcf0_tot)
+            else:
+                ev_fcf_min = None
+
+            if ni0_tot > 0.0 and sh_val > 0.0:
+                gaap_pe_min: Optional[float] = (min_px_norm * sh_val) / ni0_tot
+            else:
+                gaap_pe_min = None
+
+            f_cheap_165 = ev_fcf_min is not None and 0.0 < ev_fcf_min <= 16.5
+            f_cheap_150 = ev_fcf_min is not None and 0.0 < ev_fcf_min <= 15.0
+            g_cheap_165 = gaap_pe_min is not None and 0.0 < gaap_pe_min <= 16.5
+            g_cheap_150 = gaap_pe_min is not None and 0.0 < gaap_pe_min <= 15.0
+
+            # Candidate evaluation (only supplies buy/reject decision, NEVER alters ground truth!)
+            cp_ev = cp
+            if abs(sp_mult0 - 1.0) > 1e-6 and sh_val > 0.0:
+                cp_ev = dict(cp, financials=dict(fin0, total_shares=sh_val))
+            ev = v2_mod.evaluate_v2_checkpoint(cp_ev, rf_10y=rf0, mode=mode)
+            for rft in ev.get("red_flags") or ():
+                flag_counts[rft] += 1
+                s_flags[rft] += 1
+            q_ok = bool(ev.get("qualified", False)) and str(ev.get("moat_status") or "").upper() == "INTACT"
+            fp = ev.get("fair_buy_line")
+            buy_ok = False
+            buy_bar = loc
+            buy_px_norm = float(px_arr[loc])
+            if q_ok and isinstance(fp, (int, float)) and math.isfinite(fp) and fp > 0.0:
+                for t_loc in range(loc, next_loc):
+                    sp_w = float(sp_pref[t_loc]) / max(float(sp_pref[loc]), 1e-12)
+                    px_n = float(px_arr[t_loc]) * sp_w
+                    if px_n <= float(fp):
+                        buy_ok = True
+                        buy_bar = t_loc
+                        buy_px_norm = px_n
+                        break
+
+            ev_fcf_buy: Optional[float] = None
+            gaap_pe_buy: Optional[float] = None
+            if buy_ok and sh_val > 0.0:
+                if fcf0_tot > 0.0:
+                    op_ev_b = buy_px_norm * sh_val - nfa0
+                    ev_fcf_buy = 0.01 if op_ev_b <= 0.0 else (op_ev_b / fcf0_tot)
+                if ni0_tot > 0.0:
+                    gaap_pe_buy = (buy_px_norm * sh_val) / ni0_tot
+
+            is_dis = False
+            dis_mature = False
+            if buy_ok:
+                if is_del:
+                    distress_delist_buy_cps += 1
+                if grp == "D_fraud_delist":
+                    d_fraud_buy_cps += 1
+                if is_del or (len(d_arr) - 1 - buy_bar) >= 630:
+                    dis_mature = True
+                    is_dis = el._check_disaster_after(panel, s, cps, k, buy_bar)
+
+            # Update buckets for FCF primary and GAAP companion
+            for buckets, up_ok, c7_ok, c165, c150, mult_buy in (
+                ((fcf_all, fcf_by_mkt[mkt]), fcf_up, fcf_7p, f_cheap_165, f_cheap_150, ev_fcf_buy),
+                ((gaap_all, gaap_by_mkt[mkt]), gaap_up, gaap_7p, g_cheap_165, g_cheap_150, gaap_pe_buy),
+            ):
+                is_qual_cp = up_ok and c7_ok and c165
+                is_trap_165 = c165 and (not up_ok or not c7_ok)
+                is_trap_150 = c150 and (not up_ok or not c7_ok)
+                for bk in buckets:
+                    bk["matured_cps"] += 1
+                    if not q_ok:
+                        bk["buy_fund_excl_cps"] += 1
+                    elif not buy_ok:
+                        bk["buy_val_excl_cps"] += 1
+                    if not is_qual_cp:
+                        bk["unqualified_cps"] += 1
+                        if not buy_ok:
+                            bk["unqualified_cp_excl"] += 1
+                    else:
+                        bk["true_qual_cps"] += 1
+                        if buy_ok:
+                            bk["true_qual_buy_cps"] += 1
+                    if is_trap_165:
+                        bk["cheap_trap_cps"] += 1
+                        if not buy_ok:
+                            bk["cheap_trap_cp_excl"] += 1
+                            if not q_ok:
+                                bk["cheap_trap_fund_excl"] += 1
+                            else:
+                                bk["cheap_trap_val_excl"] += 1
+                    if is_trap_150:
+                        bk["cheap_15_trap_cps"] += 1
+                        if not buy_ok:
+                            bk["cheap_15_trap_cp_excl"] += 1
+                    if buy_ok:
+                        bk["matured_buys"] += 1
+                        if up_ok:
+                            bk["posterior_5y_up_num"] += 1
+                        if c7_ok:
+                            bk["posterior_5y_7pct_num"] += 1
+                        if mult_buy is not None and 0.0 < mult_buy <= 15.0:
+                            bk["posterior_le_15x_num"] += 1
+                        if mult_buy is not None and 0.0 < mult_buy <= 16.5:
+                            bk["posterior_le_16_5x_num"] += 1
+                        if dis_mature:
+                            bk["posterior_disaster_den"] += 1
+                            if is_dis:
+                                bk["posterior_disaster_num"] += 1
+
+            f_mat += 1
+            f_up += 1 if fcf_up else 0
+            f_7p += 1 if fcf_7p else 0
+            f_c165 += 1 if f_cheap_165 else 0
+            f_buy += 1 if buy_ok else 0
+
+            g_mat += 1
+            g_up += 1 if gaap_up else 0
+            g_7p += 1 if gaap_7p else 0
+            g_c165 += 1 if g_cheap_165 else 0
+            g_buy += 1 if buy_ok else 0
+
+            if buy_ok and (not fcf_up or not fcf_7p):
+                s_trap_buys += 1
+                if not s_first_trap_diag:
+                    m_d = ev.get("metrics") or {}
+                    s_first_trap_diag = {
+                        "filed": cp.get("filed_date"),
+                        "fcf_ps_cagr": round(fcf_cagr, 4) if fcf_cagr is not None else None,
+                        "fcf_up": fcf_up,
+                        "ev_fcf_buy": round(ev_fcf_buy, 2) if ev_fcf_buy is not None else None,
+                        "fcf_to_ni": m_d.get("fcf_to_ni"),
+                        "net_debt_to_fcf": m_d.get("net_debt_to_fcf"),
+                        "median_fcf_roic": m_d.get("median_fcf_roic"),
+                        "share_shrink_cagr": m_d.get("share_shrink_cagr"),
+                        "capex_to_ocf": m_d.get("capex_to_ocf"),
+                    }
+
+            if include_samples:
+                checkpoint_samples.append({
+                    "symbol": sym,
+                    "market": mkt,
+                    "filed": cp.get("filed_date"),
+                    "yrs": round(yrs, 4),
+                    "fcf_ps_0": round(fcf_ps_0, 4),
+                    "fcf_5y_end": round(fcf_ps_5, 4),
+                    "fcf_ps_cagr": round(fcf_cagr, 6) if fcf_cagr is not None else None,
+                    "fcf_up_ok": fcf_up,
+                    "fcf_7pct_ok": fcf_7p,
+                    "ev_fcf_min": round(ev_fcf_min, 2) if ev_fcf_min is not None else None,
+                    "gaap_pe_min": round(gaap_pe_min, 2) if gaap_pe_min is not None else None,
+                    "buy_ok": buy_ok,
+                    "q_ok": q_ok,
+                    "ev_fcf_buy": round(ev_fcf_buy, 2) if ev_fcf_buy is not None else None,
+                })
+
+        # Enterprise-level aggregation
+        if f_mat >= 4 or (is_del and f_mat >= 1):
+            p_f_up = f_up / f_mat
+            p_f_7p = f_7p / f_mat
+            f_biz_ok = (p_f_up >= 0.95) and (p_f_7p > 0.50)
+            f_true_q = f_biz_ok and (f_c165 > 0)
+            for bk in (fcf_all, fcf_by_mkt[mkt]):
+                bk["eligible_enterprises"] += 1
+                if f_true_q:
+                    bk["true_qualified_enterprises"] += 1
+                    if f_buy > 0:
+                        bk["true_qualified_ent_bought"] += 1
+                else:
+                    bk["unqualified_enterprises"] += 1
+                    if f_buy == 0:
+                        bk["unqualified_ent_excl"] += 1
+                    if not f_biz_ok:
+                        bk["business_unqual_enterprises"] += 1
+                        if f_buy == 0:
+                            bk["business_unqual_ent_excl"] += 1
+                        if f_c165 > 0:
+                            bk["cheap_trap_enterprises"] += 1
+                            if f_buy == 0:
+                                bk["cheap_trap_ent_excl"] += 1
+            if not f_biz_ok and f_buy > 0:
+                leak_enterprises.append({
+                    "symbol": sym,
+                    "market": mkt,
+                    "group": grp,
+                    "mat_cps": f_mat,
+                    "p_5y_up": round(p_f_up, 3),
+                    "p_5y_7pct": round(p_f_7p, 3),
+                    "buy_cps": f_buy,
+                    "trap_buys": s_trap_buys,
+                    "sample_trap": s_first_trap_diag,
+                    "top_flags": s_flags.most_common(2),
+                })
+
+        if g_mat >= 4 or (is_del and g_mat >= 1):
+            p_g_up = g_up / g_mat
+            p_g_7p = g_7p / g_mat
+            g_biz_ok = (p_g_up >= 0.95) and (p_g_7p > 0.50)
+            g_true_q = g_biz_ok and (g_c165 > 0)
+            for bk in (gaap_all, gaap_by_mkt[mkt]):
+                bk["eligible_enterprises"] += 1
+                if g_true_q:
+                    bk["true_qualified_enterprises"] += 1
+                    if g_buy > 0:
+                        bk["true_qualified_ent_bought"] += 1
+                else:
+                    bk["unqualified_enterprises"] += 1
+                    if g_buy == 0:
+                        bk["unqualified_ent_excl"] += 1
+                    if not g_biz_ok:
+                        bk["business_unqual_enterprises"] += 1
+                        if g_buy == 0:
+                            bk["business_unqual_ent_excl"] += 1
+                        if g_c165 > 0:
+                            bk["cheap_trap_enterprises"] += 1
+                            if g_buy == 0:
+                                bk["cheap_trap_ent_excl"] += 1
+
+    leak_enterprises.sort(key=lambda x: (-x["trap_buys"], -x["buy_cps"], x["symbol"]))
+    out: dict[str, Any] = {
+        "mode": mode,
+        "evaluated_splits": sorted(evaluated_splits),
+        "n_stocks": len(evaluated_symbols),
+        "all_matured_cps": all_cp_count,
+        "distress_delist_buy_cps": distress_delist_buy_cps,
+        "d_fraud_buy_cps": d_fraud_buy_cps,
+        "fcf_primary": _finalize_bucket(fcf_all),
+        "gaap_companion": _finalize_bucket(gaap_all),
+        "fcf_by_market": {m: _finalize_bucket(fcf_by_mkt[m]) for m in ("us", "hk", "cn")},
+        "gaap_by_market": {m: _finalize_bucket(gaap_by_mkt[m]) for m in ("us", "hk", "cn")},
+        "red_flag_counts": dict(flag_counts.most_common()),
+        "leak_enterprises": leak_enterprises,
+    }
+    if include_samples:
+        out["checkpoint_samples"] = checkpoint_samples
+    return out
+
+
+def compute_buffett_score(res: dict[str, Any], *, branch_count: int) -> float:
+    fcf = res["fcf_primary"]
+    return round(
+        100.0
+        + 40.0 * float(fcf["cheap_trap_cp_excl_rate"])
+        + 30.0 * float(fcf["business_unqual_ent_excl_rate"])
+        + 25.0 * min(float(fcf["posterior_5y_up_rate"]), 0.98)
+        + 10.0 * min(float(fcf["posterior_5y_7pct_rate"]), 0.80)
+        + 10.0 * min(float(fcf["posterior_le_15x_rate"]), 1.00)
+        - 60.0 * float(fcf["posterior_disaster_rate"])
+        + 8.0 * min(float(fcf["true_qual_cp_recall"]), 0.75)
+        - 0.02 * max(0, int(branch_count) - 250),
+        4,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 2: ingest-rounds (bounded parallel fetch + dual-track logging)
+# ---------------------------------------------------------------------------
+
+def _count_matured_5y_quick(bars: list[dict[str, Any]], cps: list[dict[str, Any]], is_del: bool) -> int:
+    if not bars or not cps:
+        return 0
+    if is_del:
+        return 1
+    bar_dates = [b["date"] for b in bars]
+    ords: list[int] = []
+    for cp in cps:
+        fd = str(cp.get("filed_date") or cp.get("max_filed") or "")[:10]
+        try:
+            ords.append(date.fromisoformat(fd).toordinal())
+        except ValueError:
+            ords.append(0)
+    last_ord = date.fromisoformat(bar_dates[-1][:10]).toordinal()
+    cnt = 0
+    for i, o0 in enumerate(ords):
+        if o0 <= 0:
+            continue
+        if any(1640 <= (ords[j] - o0) <= 2100 for j in range(i + 1, len(ords))):
+            cnt += 1
+        elif is_del and (last_ord - o0) <= 2000:
+            cnt += 1
+    return cnt
+
+
+def _fetch_one_stock(
+    row: dict[str, Any],
+    *,
+    loop_dir: Path,
+    work_root: Path,
+    end_date: str,
+    p1_ts: int,
+    p2_ts: int,
+    shared_ctx: dict[str, Any],
+) -> tuple[Optional[dict[str, Any]], Optional[dict[str, str]]]:
+    sym = str(row["symbol"]).strip()
+    mkt = str(row["market"]).strip().lower()
+    fpy = int(row.get("filings_per_year") or (2 if mkt == "hk" else 4))
+    comp = str(row.get("company") or sym)
+    cohort = str(row.get("cohort") or "current")
+    grp = str(row.get("legacy_group") or ("D_fraud_delist" if row.get("delisted") else "INDEX_POOL"))
+    sd = "2013-01-01"
+    end_dt = date.fromisoformat(end_date)
+    delist_cutoff = (end_dt - timedelta(days=90)).isoformat()
+
+    bars_dir = loop_dir / "bars_store"
+    cps_dir = loop_dir / "checkpoints_store"
+    raw_cache = loop_dir / "raw_cache"
+
+    # Priority 1: read-only reuse from existing exclusion_loop store
+    ex_bars_p = work_root / "exclusion_loop" / "bars_store" / f"{sym}.json"
+    ex_cps_p = work_root / "exclusion_loop" / "checkpoints_store" / f"{sym}.json"
+    try:
+        if ex_bars_p.is_file() and ex_cps_p.is_file() and ex_bars_p.stat().st_size > 200 and ex_cps_p.stat().st_size > 200:
+            mb = json.loads(ex_bars_p.read_text(encoding="utf-8"))
+            cps = json.loads(ex_cps_p.read_text(encoding="utf-8"))
+            is_del = bool(row.get("delisted", False)) or (mb[-1]["date"] < delist_cutoff)
+            mat_n = _count_matured_5y_quick(mb, cps, is_del)
+            if len(mb) < 200 or len(cps) < 4 or mat_n < 1:
+                raise RuntimeError(f"cached_insufficient bars={len(mb)} cps={len(cps)} mat5y={mat_n}")
+            shutil.copy2(ex_bars_p, bars_dir / f"{sym}.json")
+            shutil.copy2(ex_cps_p, cps_dir / f"{sym}.json")
+            return {
+                "symbol": sym, "company": comp, "market": mkt, "group": grp, "cohort": cohort,
+                "source_index": row.get("source_index", ""), "filings_per_year": fpy,
+                "delisted": is_del, "delisted_residual_ratio": 0.0 if is_del else 1.0,
+                "source": "exclusion_loop_cache", "bars": len(mb), "cps": len(cps), "mat5y": mat_n,
+                "last_date": mb[-1]["date"],
+            }, None
+
+        import pit_cn_hk_data
+        import val_backtest
+        from core.http_client import http_get
+        from providers.sec_xbrl import SEC_COMPANYFACTS_URL
+
+        ex_raw = work_root / "exclusion_loop" / "raw_cache"
+        cfg = shared_ctx["cfg"]
+        sec = shared_ctx["sec"]
+        sina = shared_ctx["sina"]
+        ws = shared_ctx["ws"]
+        tk = shared_ctx["tk"]
+        us10y_pts = shared_ctx["us10y_pts"]
+        us3m_pts = shared_ctx["us3m_pts"]
+        sp_rows = shared_ctx["sp_rows"]
+        cn10y_pts = shared_ctx["cn10y_pts"]
+        cn3m_pts = shared_ctx["cn3m_pts"]
+        h00300_rows = shared_ctx["h00300_rows"]
+        fx_pts = shared_ctx["fx_pts"]
+        sec_tk_map = shared_ctx["sec_tk_map"]
+        yt = el.derive_yahoo_ticker(sym, mkt)
+
+        if mkt == "us":
+            cik10 = str(row.get("cik") or "").strip()
+            if not cik10:
+                key_t = (sym[2:] if sym.startswith("us") else sym).upper()
+                hit = sec_tk_map.get(key_t) or sec_tk_map.get(key_t.replace("-", "."))
+                if not hit:
+                    raise RuntimeError(f"SEC CIK missing for {sym}")
+                cik10 = hit[0]
+            xp = raw_cache / "xbrl_cache" / f"{sym}_companyfacts.json"
+            ex_xp = ex_raw / "xbrl_cache" / f"{sym}_companyfacts.json"
+            if not (xp.is_file() and xp.stat().st_size > 1000):
+                if ex_xp.is_file() and ex_xp.stat().st_size > 1000:
+                    xp = ex_xp
+                else:
+                    _rate_wait(_SEC_LOCK, _SEC_LAST_TS, 0.22)
+                    raw_txt = http_get(SEC_COMPANYFACTS_URL.format(cik=cik10), headers=sec._sec_headers(), timeout=25.0, use_proxy=bool(cfg.proxy), proxy=cfg.proxy)
+                    xp.write_text(raw_txt, encoding="utf-8")
+            kp = raw_cache / "sina_kline_cache" / f"{sym}.json"
+            ex_kp = ex_raw / "sina_kline_cache" / f"{sym}.json"
+            if kp.is_file() and kp.stat().st_size > 100:
+                sina_bars = json.loads(kp.read_text(encoding="utf-8"))
+            elif ex_kp.is_file() and ex_kp.stat().st_size > 100:
+                sina_bars = json.loads(ex_kp.read_text(encoding="utf-8"))
+            else:
+                env = sina.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
+                sina_bars = sorted([dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")], key=lambda x: str(x["date"]))
+                kp.write_text(json.dumps(sina_bars, ensure_ascii=False), encoding="utf-8")
+            splits: dict[str, float] = {}
+            yp = raw_cache / "yahoo_cache" / f"{yt}.json"
+            ex_yp = ex_raw / "yahoo_cache" / f"{yt}.json"
+            try:
+                if ex_yp.is_file() and ex_yp.stat().st_size > 1000:
+                    y_raw = json.loads(ex_yp.read_text(encoding="utf-8"))
+                else:
+                    if not (yp.is_file() and yp.stat().st_size > 1000):
+                        _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
+                    y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
+                y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
+                mb, _ = val_backtest._merge_daily_bars(y_rows, splits, sina_bars, sp_rows, us10y_pts, us3m_pts=us3m_pts, end_date=end_date)
+                src_note = "yahoo+sina"
+            except Exception:
+                mb = el._build_us_bars_from_sina(sina_bars=sina_bars, sp_rows=sp_rows, us10y_pts=us10y_pts, us3m_pts=us3m_pts, end_date=end_date)
+                src_note = "sina_fallback"
+            mb = [b for b in mb if b["date"] >= sd]
+            if len(mb) < 200:
+                raise RuntimeError(f"bars={len(mb)}<200")
+            payload = json.loads(xp.read_text(encoding="utf-8"))
+            cps = extract_us_pit_checkpoints(CompanyFactsIndex.from_payload(payload), us10y_pts=us10y_pts, start_date=sd, end_date=end_date, splits_by_date=splits)
+        else:
+            ws_p = raw_cache / "westock_cache" / f"{sym}.json"
+            ex_ws_p = ex_raw / "westock_cache" / f"{sym}.json"
+            if ws_p.is_file() and ws_p.stat().st_size > 200:
+                ws_t = json.loads(ws_p.read_text(encoding="utf-8"))
+            elif ex_ws_p.is_file() and ex_ws_p.stat().st_size > 200:
+                ws_t = json.loads(ex_ws_p.read_text(encoding="utf-8"))
+            else:
+                ws_t = dict(ws.fetch("financials", sym, years=20).data or {})
+                ws_p.write_text(json.dumps(ws_t, ensure_ascii=False), encoding="utf-8")
+            if not (ws_t.get("income") or []):
+                raise RuntimeError("empty westock income")
+            tk_p = raw_cache / "tk_none_cache" / f"{sym}.json"
+            ex_tk_p = ex_raw / "tk_none_cache" / f"{sym}.json"
+            if tk_p.is_file() and tk_p.stat().st_size > 100:
+                tk_bars = json.loads(tk_p.read_text(encoding="utf-8"))
+            elif ex_tk_p.is_file() and ex_tk_p.stat().st_size > 100:
+                tk_bars = json.loads(ex_tk_p.read_text(encoding="utf-8"))
+            else:
+                env = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
+                tk_bars = [dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
+                tk_p.write_text(json.dumps(tk_bars, ensure_ascii=False), encoding="utf-8")
+            splits = {}
+            y_divs: list[tuple[str, float]] = []
+            yp = raw_cache / "yahoo_cache" / f"{yt}.json"
+            ex_yp = ex_raw / "yahoo_cache" / f"{yt}.json"
+            try:
+                if ex_yp.is_file() and ex_yp.stat().st_size > 1000:
+                    y_raw = json.loads(ex_yp.read_text(encoding="utf-8"))
+                else:
+                    if not (yp.is_file() and yp.stat().st_size > 1000):
+                        _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
+                    y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
+                y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
+                y_divs = pit_cn_hk_data.parse_yahoo_dividends(y_raw)
+                mb, _ = pit_cn_hk_data.merge_cn_hk_daily_bars(
+                    market=mkt, yahoo_rows=y_rows, splits_by_date=splits, tk_bars=tk_bars,
+                    h00300_rows=h00300_rows, cn10y_pts=cn10y_pts, cn3m_pts=cn3m_pts, fx_pts=fx_pts, end_date=end_date,
+                )
+                src_note = "yahoo+tk"
+            except Exception:
+                qfq_p = raw_cache / "tk_qfq_cache" / f"{sym}.json"
+                if qfq_p.is_file() and qfq_p.stat().st_size > 100:
+                    tk_qfq = json.loads(qfq_p.read_text(encoding="utf-8"))
+                else:
+                    eq = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="qfq")
+                    tk_qfq = [dict(b) for b in ((eq.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
+                    qfq_p.write_text(json.dumps(tk_qfq, ensure_ascii=False), encoding="utf-8")
+                mb = el._build_cn_hk_bars_from_tencent(
+                    market=mkt, tk_none_bars=tk_bars, tk_qfq_bars=tk_qfq,
+                    h00300_rows=h00300_rows, cn10y_pts=cn10y_pts, cn3m_pts=cn3m_pts, fx_pts=fx_pts, end_date=end_date,
+                )
+                src_note = "tk_fallback"
+            mb = [b for b in mb if b["date"] >= sd]
+            if len(mb) < 200:
+                raise RuntimeError(f"bars={len(mb)}<200")
+            cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+                market=mkt, westock_tables=ws_t, cn10y_pts=cn10y_pts,
+                yahoo_divs=y_divs, splits_by_date=splits, start_date=sd, end_date=end_date,
+                filings_per_year=fpy, hithink_tables=None,
+            )
+
+        is_del = bool(row.get("delisted", False)) or (mb[-1]["date"] < delist_cutoff)
+        mat_n = _count_matured_5y_quick(mb, cps, is_del)
+        if len(cps) < 4 or mat_n < 1:
+            raise RuntimeError(f"insufficient_5y cps={len(cps)} mat5y={mat_n}")
+
+        (bars_dir / f"{sym}.json").write_text(json.dumps(mb, ensure_ascii=False), encoding="utf-8")
+        (cps_dir / f"{sym}.json").write_text(json.dumps(cps, ensure_ascii=False), encoding="utf-8")
+        return {
+            "symbol": sym, "company": comp, "market": mkt, "group": grp, "cohort": cohort,
+            "source_index": row.get("source_index", ""), "filings_per_year": fpy,
+            "delisted": is_del, "delisted_residual_ratio": 0.0 if is_del else 1.0,
+            "source": src_note, "bars": len(mb), "cps": len(cps), "mat5y": mat_n,
+            "last_date": mb[-1]["date"],
+        }, None
+    except Exception as exc:
+        return None, {"symbol": sym, "market": mkt, "error": str(exc)[:220]}
+
+
+def _assign_cohort_splits(rows: list[dict[str, Any]], *, next_gen: int, seed: int) -> list[dict[str, Any]]:
+    rng = random.Random(seed + next_gen * 1009)
+    by_s: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        by_s.setdefault((r["market"], r.get("cohort", "current")), []).append(r)
+    blind_lbl = f"blind_gen_{next_gen}"
+    out: list[dict[str, Any]] = []
+    toggle = 0
+    for key in sorted(by_s.keys()):
+        grp = sorted(by_s[key], key=lambda x: x["symbol"])
+        rng.shuffle(grp)
+        if len(grp) == 1:
+            grp[0]["split"] = "train" if (toggle % 2 == 0) else blind_lbl
+            toggle += 1
+        else:
+            n_tr = max(1, min(len(grp) - 1, int(round(len(grp) * 0.5))))
+            for i, r in enumerate(grp):
+                r["split"] = "train" if i < n_tr else blind_lbl
+        for r in grp:
+            r["generation"] = next_gen
+            out.append(r)
+    return out
+
+
+def _pick_round_candidates(
+    remaining: list[dict[str, Any]],
+    *,
+    round_num: int,
+    batch_size: int,
+    seed: int,
+    max_attempts: int,
+) -> list[dict[str, Any]]:
+    rng = random.Random(seed + round_num * 1009)
+    # Target quotas for 15: 6 US, 3 HK, 6 CN (2-3 historical_removed overall)
+    target_mkt = {"us": int(round(batch_size * 0.40)), "hk": max(2, int(round(batch_size * 0.20)))}
+    target_mkt["cn"] = max(1, batch_size - target_mkt["us"] - target_mkt["hk"])
+
+    hist_by_m = {m: [c for c in remaining if c["market"] == m and c.get("cohort") == "historical_removed"] for m in ("us", "hk", "cn")}
+    cur_by_m = {m: [c for c in remaining if c["market"] == m and c.get("cohort") != "historical_removed"] for m in ("us", "hk", "cn")}
+    for m in ("us", "hk", "cn"):
+        rng.shuffle(hist_by_m[m])
+        rng.shuffle(cur_by_m[m])
+
+    # Interleave so primary queue matches quota (including ~1 historical_removed per market when available)
+    ordered: list[dict[str, Any]] = []
+    seen_s: set[str] = set()
+    # First wave: exact quota with up to 1 hist per market (3 hist total)
+    for m in ("us", "hk", "cn"):
+        quota = target_mkt[m]
+        take_h = min(1, len(hist_by_m[m]))
+        take_c = max(0, quota - take_h)
+        for x in (hist_by_m[m][:take_h] + cur_by_m[m][:take_c]):
+            if x["symbol"] not in seen_s:
+                ordered.append(x)
+                seen_s.add(x["symbol"])
+    # Backup wave: round-robin remaining across markets
+    rem_all = [x for m in ("us", "hk", "cn") for x in (hist_by_m[m][1:] + cur_by_m[m])]
+    rng.shuffle(rem_all)
+    # Put extra market-matching backups first
+    for x in rem_all:
+        if x["symbol"] not in seen_s:
+            ordered.append(x)
+            seen_s.add(x["symbol"])
+        if len(ordered) >= max_attempts:
+            break
+    return ordered[:max_attempts]
+
+
+def _append_jsonl(path: Path, obj: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def _compact_metrics(ev: dict[str, Any]) -> dict[str, Any]:
+    fp = ev["fcf_primary"]
+    gp = ev["gaap_companion"]
+    return {
+        "n_stocks": ev["n_stocks"],
+        "distress_delist_buy_cps": ev["distress_delist_buy_cps"],
+        "fcf": {
+            "matured_cps": fp["matured_cps"],
+            "cheap_trap_cps": fp["cheap_trap_cps"],
+            "cheap_trap_cp_excl_rate": fp["cheap_trap_cp_excl_rate"],
+            "cheap_15_trap_cp_excl_rate": fp["cheap_15_trap_cp_excl_rate"],
+            "unqual_cp_excl_rate": fp["unqualified_cp_excl_rate"],
+            "biz_unqual_ents": fp["business_unqual_enterprises"],
+            "biz_unqual_ent_excl_rate": fp["business_unqual_ent_excl_rate"],
+            "full_unqual_ents": fp["unqualified_enterprises"],
+            "full_unqual_ent_excl_rate": fp["unqualified_ent_excl_rate"],
+            "cheap_trap_ents": fp["cheap_trap_enterprises"],
+            "cheap_trap_ent_excl_rate": fp["cheap_trap_ent_excl_rate"],
+            "true_qual_ents": fp["true_qualified_enterprises"],
+            "true_qual_ent_recall": fp["true_qual_ent_recall"],
+            "true_qual_cps": fp["true_qual_cps"],
+            "true_qual_cp_recall": fp["true_qual_cp_recall"],
+            "matured_buys": fp["matured_buys"],
+            "post_5y_up": fp["posterior_5y_up_rate"],
+            "post_5y_7pct": fp["posterior_5y_7pct_rate"],
+            "post_le_15x": fp["posterior_le_15x_rate"],
+            "post_le_16_5x": fp["posterior_le_16_5x_rate"],
+            "post_disaster": fp["posterior_disaster_rate"],
+        },
+        "gaap": {
+            "matured_cps": gp["matured_cps"],
+            "cheap_trap_cps": gp["cheap_trap_cps"],
+            "cheap_trap_cp_excl_rate": gp["cheap_trap_cp_excl_rate"],
+            "unqual_cp_excl_rate": gp["unqualified_cp_excl_rate"],
+            "biz_unqual_ents": gp["business_unqual_enterprises"],
+            "biz_unqual_ent_excl_rate": gp["business_unqual_ent_excl_rate"],
+            "full_unqual_ents": gp["unqualified_enterprises"],
+            "full_unqual_ent_excl_rate": gp["unqualified_ent_excl_rate"],
+            "true_qual_ents": gp["true_qualified_enterprises"],
+            "true_qual_ent_recall": gp["true_qual_ent_recall"],
+            "matured_buys": gp["matured_buys"],
+            "post_5y_up": gp["posterior_5y_up_rate"],
+            "post_5y_7pct": gp["posterior_5y_7pct_rate"],
+            "post_le_16_5x": gp["posterior_le_16_5x_rate"],
+        },
+    }
+
+
+def cmd_ingest_rounds(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None)
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    uni = json.loads((loop_dir / "universe_master.json").read_text(encoding="utf-8"))
+    all_cands: list[dict[str, Any]] = list(uni["candidates"])
+
+    for d in ("bars_store", "checkpoints_store", "experiments", "raw_cache/xbrl_cache", "raw_cache/sina_kline_cache", "raw_cache/westock_cache", "raw_cache/tk_none_cache", "raw_cache/tk_qfq_cache", "raw_cache/yahoo_cache"):
+        (loop_dir / d).mkdir(parents=True, exist_ok=True)
+
+    reg_p = loop_dir / "pool_registry.json"
+    if reg_p.is_file():
+        reg = json.loads(reg_p.read_text(encoding="utf-8"))
+    else:
+        reg = {"version": "1.0", "current_generation": 0, "created_at": _now_iso(), "updated_at": _now_iso(), "stocks": [], "split_counts": {}}
+
+    failed_p = loop_dir / "failed_symbols.json"
+    failed_syms: set[str] = set(json.loads(failed_p.read_text(encoding="utf-8"))) if failed_p.is_file() else set()
+
+    # Load shared macro caches & providers once (read-only from val_backtest)
+    import pit_cn_hk_data
+    import val_backtest
+    from core.config import load_config
+    from providers.sec_xbrl import SecXbrlProvider
+    from providers.sina_us_kline import SinaUsKline
+    from providers.tencent_kline import TencentKline
+    from providers.westock import WestockProvider
+
+    end_date = str(args.end_date)
+    end_dt = date.fromisoformat(end_date)
+    p1_ts = int(datetime(2012, 1, 1, tzinfo=timezone.utc).timestamp())
+    p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    b1_shared = work_root / "val_backtest"
+    cal_shared = work_root / "val_calibration"
+
+    us10y_pts, us3m_pts = val_backtest._load_us_rates_map(list(range(2012, end_dt.year + 1)), b1_shared / "treasury_csv", cal_shared / "treasury_csv")
+    sp_raw = el._fetch_yahoo_json("^SP500TR", b1_shared / "yahoo_cache" / "SP500TR.json", p1_ts, p2_ts)
+    sp_rows, _ = val_backtest._parse_yahoo_series(sp_raw)
+    cn10y_pts, cn3m_pts = pit_cn_hk_data.load_cn_rates_series(list(range(2012, end_dt.year + 1)), b1_shared / "chinabond_cache")
+    h00300_rows = pit_cn_hk_data.load_h00300_series(b1_shared / "csindex_cache" / "H00300.json", start="20120101", end=end_date.replace("-", ""))
+    fx_pts = pit_cn_hk_data.load_hkdcny_fx_series(b1_shared / "fx_cache" / "HKDCNY.json")
+
+    sec_tk_map: dict[str, tuple[str, str]] = {}
+    tk_file = loop_dir / "universe_cache" / "sec_company_tickers.json"
+    if tk_file.is_file():
+        for v in json.loads(tk_file.read_text(encoding="utf-8")).values():
+            sec_tk_map[str(v["ticker"]).upper().replace("-", ".")] = (str(v["cik_str"]).zfill(10), str(v["title"]))
+
+    cfg = load_config()
+    shared_ctx = {
+        "cfg": cfg,
+        "sec": SecXbrlProvider(cfg),
+        "sina": SinaUsKline(),
+        "ws": WestockProvider(config=cfg),
+        "tk": TencentKline(config=cfg),
+        "us10y_pts": us10y_pts, "us3m_pts": us3m_pts, "sp_rows": sp_rows,
+        "cn10y_pts": cn10y_pts, "cn3m_pts": cn3m_pts, "h00300_rows": h00300_rows, "fx_pts": fx_pts,
+        "sec_tk_map": sec_tk_map,
+    }
+
+    frozen_path = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
+    active_path = Path(args.active_candidate or DEFAULT_V2_PATH).resolve()
+    frozen_mod = el._load_v2_module(frozen_path)
+    active_mod = el._load_v2_module(active_path)
+    active_sha = el._sha256_file(active_path)
+
+    frozen_log = loop_dir / "experiments" / "frozen_rounds.jsonl"
+    evolving_log = loop_dir / "experiments" / "evolving_rounds.jsonl"
+
+    batch_size = int(args.batch_size)
+    max_attempts = batch_size + 28
+    round_summaries: list[dict[str, Any]] = []
+
+    for r_num in range(int(args.start_round), int(args.end_round) + 1):
+        used_syms = {s["symbol"] for s in reg["stocks"]} | failed_syms
+        remaining = [c for c in all_cands if c["symbol"] not in used_syms]
+        queue = _pick_round_candidates(remaining, round_num=r_num, batch_size=batch_size, seed=int(args.seed), max_attempts=max_attempts)
+
+        ingested: list[dict[str, Any]] = []
+        round_fails: list[dict[str, str]] = []
+        idx = 0
+        # Pull in waves of up to 8 using 4 concurrent workers
+        while len(ingested) < batch_size and idx < len(queue):
+            need = batch_size - len(ingested)
+            wave = queue[idx : idx + min(max(need, 4), 8)]
+            idx += len(wave)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(args.workers)) as pool:
+                futs = [
+                    pool.submit(
+                        _fetch_one_stock, row,
+                        loop_dir=loop_dir, work_root=work_root, end_date=end_date,
+                        p1_ts=p1_ts, p2_ts=p2_ts, shared_ctx=shared_ctx,
+                    )
+                    for row in wave
+                ]
+                for f in futs:
+                    ok_row, err_row = f.result()
+                    if ok_row is not None:
+                        if len(ingested) < batch_size:
+                            ingested.append(ok_row)
+                    elif err_row is not None:
+                        round_fails.append(err_row)
+                        failed_syms.add(err_row["symbol"])
+
+        failed_p.write_text(json.dumps(sorted(failed_syms), ensure_ascii=False, indent=2), encoding="utf-8")
+        if not ingested:
+            raise RuntimeError(f"Round {r_num} ingested 0 valid stocks; failures={round_fails[:5]}")
+
+        assigned = _assign_cohort_splits(ingested, next_gen=r_num, seed=int(args.seed))
+        reg["stocks"].extend(assigned)
+        reg["current_generation"] = max(int(reg["current_generation"]), r_num)
+        reg["split_counts"] = dict(Counter(s["split"] for s in reg["stocks"]))
+        panel = el._compile_master_panel(loop_dir, reg)
+
+        all_splits = set(reg["split_counts"].keys())
+        batch_syms = {s["symbol"] for s in assigned}
+
+        # Track 1: Frozen V2.6.1 (never fed to train optimizer)
+        f_batch_c = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="combs_15x", allow_symbols=batch_syms, include_samples=False)
+        f_cum_c = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="combs_15x", include_samples=False)
+        f_batch_d = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="dcf", allow_symbols=batch_syms, include_samples=False)
+        f_cum_d = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="dcf", include_samples=False)
+
+        f_rec = {
+            "round": r_num,
+            "ts": _now_iso(),
+            "added": len(assigned),
+            "failed_count": len(round_fails),
+            "added_symbols": [s["symbol"] for s in assigned],
+            "added_markets": dict(Counter(s["market"] for s in assigned)),
+            "added_cohorts": dict(Counter(s["cohort"] for s in assigned)),
+            "cum_stocks": panel.n_stocks,
+            "combs_15x_batch": _compact_metrics(f_batch_c),
+            "combs_15x_cum": _compact_metrics(f_cum_c),
+            "dcf_batch": _compact_metrics(f_batch_d),
+            "dcf_cum": _compact_metrics(f_cum_d),
+        }
+        _append_jsonl(frozen_log, f_rec)
+
+        # Track 2: Passive tracking of current finalized incumbent on train & cumulative pool (zero tuning, zero holdout leak)
+        e_tr = evaluate_buffett_panel(panel, active_mod, {"train"}, mode="combs_15x", include_samples=False)
+        e_cum = evaluate_buffett_panel(panel, active_mod, all_splits, mode="combs_15x", include_samples=False)
+        e_rec = {
+            "round": r_num,
+            "ts": _now_iso(),
+            "active_sha256": active_sha[:16],
+            "cum_stocks": panel.n_stocks,
+            "train_combs_15x": _compact_metrics(e_tr),
+            "cum_combs_15x": _compact_metrics(e_cum),
+        }
+        _append_jsonl(evolving_log, e_rec)
+
+        summary_line = {
+            "round": r_num,
+            "added": len(assigned),
+            "cum_stocks": panel.n_stocks,
+            "failed": len(round_fails),
+            "markets": f_rec["added_markets"],
+            "frozen_c15_cum_trap_excl": f_cum_c["fcf_primary"]["cheap_trap_cp_excl_rate"],
+            "frozen_c15_cum_ent_excl": f_cum_c["fcf_primary"]["business_unqual_ent_excl_rate"],
+            "frozen_c15_cum_post_up": f_cum_c["fcf_primary"]["posterior_5y_up_rate"],
+            "frozen_c15_cum_post_7p": f_cum_c["fcf_primary"]["posterior_5y_7pct_rate"],
+            "frozen_c15_cum_buys": f_cum_c["fcf_primary"]["matured_buys"],
+        }
+        round_summaries.append(summary_line)
+        print(json.dumps(summary_line, ensure_ascii=False), flush=True)
+
+    return {"rounds_completed": len(round_summaries), "summaries": round_summaries, "current_generation": reg["current_generation"], "total_stocks": len(reg["stocks"])}
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 3: verify-buffett-train (train-only physical isolation + hard guards)
+# ---------------------------------------------------------------------------
+
+def cmd_verify_buffett_train(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+    cand_path = Path(args.candidate or DEFAULT_V2_PATH).resolve()
+    frozen_path = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
+    cand_sha = el._sha256_file(cand_path)
+
+    ast_res = el.audit_candidate_ast(cand_path, max_branches=int(args.max_ast_branches))
+    failures: list[str] = list(ast_res["issues"])
+
+    pytest_ok, pytest_msg = True, "skipped"
+    if not args.skip_pytest:
+        pytest_ok, pytest_msg = el._run_pytest_gate([
+            SKILL_DIR / "tests" / "test_v2_fcf_valuation.py",
+            SKILL_DIR / "tests" / "test_pit_cn_hk_data.py",
+            SKILL_DIR / "tests" / "test_buffett_20r_loop.py",
+        ])
+        if not pytest_ok:
+            failures.append(f"PYTEST_FAILED:{pytest_msg}")
+
+    panel = pb.load_panel_npz(loop_dir / "panel_master.npz")
+    res: dict[str, Any] = {}
+    base_res: dict[str, Any] = {}
+    score = -999.0
+
+    if not ast_res["bad_tokens"]:
+        cand_mod = el._load_v2_module(cand_path)
+        frozen_mod = el._load_v2_module(frozen_path)
+        res = evaluate_buffett_panel(panel, cand_mod, {"train"}, mode="combs_15x", include_samples=False)
+        base_res = evaluate_buffett_panel(panel, frozen_mod, {"train"}, mode="combs_15x", include_samples=False)
+        assert res["evaluated_splits"] in ([], ["train"]), f"Blind leak in verify-buffett-train: {res['evaluated_splits']}"
+
+        if res["distress_delist_buy_cps"] > 0:
+            failures.append(f"DISTRESS_DELIST_BUY_LEAK:{res['distress_delist_buy_cps']}")
+
+        # Recall floor vs frozen baseline (anti reject-all guard)
+        b_tq = base_res["fcf_primary"]["true_qual_buy_cps"]
+        c_tq = res["fcf_primary"]["true_qual_buy_cps"]
+        b_mb = base_res["fcf_primary"]["matured_buys"]
+        c_mb = res["fcf_primary"]["matured_buys"]
+        if b_tq > 0:
+            min_tq = max(1, int(math.floor(0.75 * b_tq)))
+            min_mb = max(4, int(math.floor(0.60 * b_mb))) if b_mb >= 4 else b_mb
+            if c_tq < min_tq:
+                failures.append(f"RECALL_FLOOR_TRUE_QUAL:{c_tq}<{min_tq}")
+            if c_mb < min_mb:
+                failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
+        elif b_mb > 0:
+            min_mb = max(1, int(math.floor(0.65 * b_mb)))
+            if c_mb < min_mb:
+                failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
+
+        if not failures:
+            score = compute_buffett_score(res, branch_count=ast_res["branch_count"])
+
+    passed = len(failures) == 0
+    out = {
+        "ts": _now_iso(),
+        "label": args.label or f"verify_train_g{reg['current_generation']}",
+        "generation": int(reg["current_generation"]),
+        "candidate": str(cand_path),
+        "source_sha256": cand_sha,
+        "ast": ast_res,
+        "pytest": {"ok": pytest_ok, "summary": pytest_msg},
+        "hard_guards_pass": passed,
+        "failures": failures,
+        "score": score,
+        "train_eval": res,
+        "frozen_train_eval_summary": _compact_metrics(base_res) if base_res else {},
+    }
+    ledger = TrialLedger(loop_dir / "trial_ledger.jsonl")
+    ledger.append(
+        label=out["label"],
+        splits=("train",),
+        unlock_holdout=False,
+        params={"max_ast_branches": int(args.max_ast_branches), "candidate": str(cand_path)},
+        summary={"score": score, "passed": passed, "failures": failures, "ast_branches": ast_res["branch_count"]},
+        source_sha256=cand_sha,
+    )
+    out_json = Path(args.out_json) if args.out_json else (loop_dir / "experiments" / "latest_buffett_train_eval.json")
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"HARD_GUARDS: {'PASS' if passed else 'FAIL'} ({', '.join(failures) if failures else 'ok'})")
+    print(f"AST_BRANCHES: {ast_res['branch_count']}/{ast_res['max_branches']}")
+    print(f"BUFFETT_AUTORESEARCH_SCORE: {score:.4f}")
+    return out, (0 if passed else 1)
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 4: gate-buffett-verdict (single-unseal generational blind lock)
+# ---------------------------------------------------------------------------
+
+def cmd_gate_buffett_verdict(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+    base_path = Path(args.baseline).resolve()
+    cand_path = Path(args.candidate or DEFAULT_V2_PATH).resolve()
+    base_sha = el._sha256_file(base_path)
+    cand_sha = el._sha256_file(cand_path)
+
+    primary_blinds = [s.strip() for s in str(args.blind_splits).split(",") if s.strip()]
+    if not primary_blinds:
+        raise ValueError("Specify non-empty --blind-splits")
+    all_blinds = sorted({r["split"] for r in reg["stocks"] if str(r["split"]).startswith("blind_gen_")})
+    for sp in primary_blinds:
+        if sp not in all_blinds:
+            raise ValueError(f"Blind split {sp!r} missing from registry")
+
+    ledger = TrialLedger(loop_dir / "trial_ledger.jsonl")
+    # Enforce single-unseal budget ratchet on every requested fresh blind split BEFORE evaluating!
+    for sp in primary_blinds:
+        ledger.enforce_holdout_budget(
+            sp,
+            max_unseals=int(args.max_unseals_per_gen),
+            source_sha256=cand_sha,
+            allow_override=bool(getattr(args, "allow_recheck_burned", False)),
+        )
+
+    ast_base = el.audit_candidate_ast(base_path, max_branches=int(args.max_ast_branches))
+    ast_cand = el.audit_candidate_ast(cand_path, max_branches=int(args.max_ast_branches))
+    pytest_ok, pytest_msg = (True, "skipped") if args.skip_pytest else el._run_pytest_gate([SKILL_DIR / "tests"])
+
+    panel = pb.load_panel_npz(loop_dir / "panel_master.npz")
+    base_mod = el._load_v2_module(base_path)
+    cand_mod = el._load_v2_module(cand_path)
+
+    tr_b = evaluate_buffett_panel(panel, base_mod, {"train"}, mode="combs_15x", include_samples=False)
+    tr_c = evaluate_buffett_panel(panel, cand_mod, {"train"}, mode="combs_15x", include_samples=False)
+    bl_b = evaluate_buffett_panel(panel, base_mod, set(primary_blinds), mode="combs_15x", include_samples=False)
+    bl_c = evaluate_buffett_panel(panel, cand_mod, set(primary_blinds), mode="combs_15x", include_samples=False)
+    ba_b = evaluate_buffett_panel(panel, base_mod, set(all_blinds), mode="combs_15x", include_samples=False)
+    ba_c = evaluate_buffett_panel(panel, cand_mod, set(all_blinds), mode="combs_15x", include_samples=False)
+
+    s_b = compute_buffett_score(tr_b, branch_count=ast_base["branch_count"])
+    s_c = compute_buffett_score(tr_c, branch_count=ast_cand["branch_count"])
+
+    reasons: list[str] = []
+    if not ast_cand["ok"]:
+        reasons.append("AST护栏未过")
+    if not pytest_ok:
+        reasons.append("回归单测未过")
+    if tr_c["distress_delist_buy_cps"] > 0:
+        reasons.append("训练违约退市漏网")
+    if s_c <= s_b:
+        reasons.append("训练评分未提升")
+    if bl_c["distress_delist_buy_cps"] > 0 or ba_c["distress_delist_buy_cps"] > ba_b["distress_delist_buy_cps"]:
+        reasons.append("盲测违约退市漏网")
+    if ba_c["fcf_primary"]["cheap_trap_cp_excl_rate"] < ba_b["fcf_primary"]["cheap_trap_cp_excl_rate"] - 0.003:
+        reasons.append("盲测低估值陷阱排除率回退")
+    if ba_c["fcf_primary"]["business_unqual_ent_excl_rate"] < ba_b["fcf_primary"]["business_unqual_ent_excl_rate"] - 0.01:
+        reasons.append("盲测不合格企业整股排除率回退")
+    if ba_c["fcf_primary"]["posterior_disaster_num"] > ba_b["fcf_primary"]["posterior_disaster_num"]:
+        reasons.append("盲测三年灾难买点增加")
+    if ba_b["fcf_primary"]["true_qual_buy_cps"] > 0:
+        min_btq = max(1, int(math.floor(0.75 * ba_b["fcf_primary"]["true_qual_buy_cps"])))
+        if ba_c["fcf_primary"]["true_qual_buy_cps"] < min_btq:
+            reasons.append("盲测真达标召回跌破75%底线")
+
+    decision = "KEEP" if not reasons else "DISCARD"
+    label = args.label or f"gate_b_{'_'.join(primary_blinds)}_{cand_sha[:8]}"
+    ledger.append(
+        label=label,
+        splits=tuple(sorted(set(primary_blinds) | set(all_blinds))),
+        unlock_holdout=True,
+        params={"baseline": str(base_path), "candidate": str(cand_path), "primary_blinds": primary_blinds},
+        summary={"decision": decision, "base_tr": s_b, "cand_tr": s_c, "reasons": reasons},
+        source_sha256=cand_sha,
+    )
+
+    verdict = {
+        "ts": _now_iso(),
+        "label": label,
+        "generation": int(reg["current_generation"]),
+        "primary_blinds": primary_blinds,
+        "decision": decision,
+        "reasons": reasons,
+        "base_sha256": base_sha,
+        "cand_sha256": cand_sha,
+        "base_train_score": s_b,
+        "cand_train_score": s_c,
+        "ast_base": ast_base["branch_count"],
+        "ast_cand": ast_cand["branch_count"],
+        "pytest": {"ok": pytest_ok, "summary": pytest_msg},
+        "train_base": _compact_metrics(tr_b),
+        "train_cand": _compact_metrics(tr_c),
+        "blind_new_base": _compact_metrics(bl_b),
+        "blind_new_cand": _compact_metrics(bl_c),
+        "blind_all_base": _compact_metrics(ba_b),
+        "blind_all_cand": _compact_metrics(ba_c),
+    }
+    vp = loop_dir / "experiments" / f"verdict_{label}.json"
+    vp.parent.mkdir(parents=True, exist_ok=True)
+    vp.write_text(json.dumps(verdict, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if args.results_tsv:
+        tp = Path(args.results_tsv)
+        with tp.open("a", encoding="utf-8") as fh:
+            fh.write(f"gate\t{verdict['ts']}\t{cand_sha[:7]}\t{s_c:.4f}\t{s_c - s_b:+.4f}\t{'pass' if decision == 'KEEP' else 'fail'}\t{ba_c['fcf_primary']['cheap_trap_cp_excl_rate']:.4f}\t{'keep' if decision == 'KEEP' else 'discard'}\t{label}: {','.join(reasons) or 'ok'}\n")
+    if args.handoff_json:
+        Path(args.handoff_json).write_text(json.dumps({
+            "version": "2.1.0", "source": "buffett_20r_gate", "timestamp": verdict["ts"],
+            "status": "COMPLETE", "decision": decision, "cand_sha256": cand_sha,
+            "cand_train_score": s_c, "primary_blinds": primary_blinds,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+    return verdict
+
+
+# ---------------------------------------------------------------------------
+# Subcommand 5: render-final-report (STE-clean dual-track 20-round report)
+# ---------------------------------------------------------------------------
+
+def _fmt_pct(v: float) -> str:
+    return f"{100.0 * v:.2f}%"
+
+
+def cmd_render_final_report(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+    panel = pb.load_panel_npz(loop_dir / "panel_master.npz")
+    all_splits = set(reg["split_counts"].keys())
+    all_blinds = sorted({s for s in all_splits if s.startswith("blind_gen_")})
+
+    frozen_path = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
+    final_path = Path(args.final_incumbent or DEFAULT_V2_PATH).resolve()
+    frozen_mod = el._load_v2_module(frozen_path)
+    final_mod = el._load_v2_module(final_path)
+
+    ev_f_c15 = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="combs_15x", include_samples=False)
+    ev_f_dcf = evaluate_buffett_panel(panel, frozen_mod, all_splits, mode="dcf", include_samples=False)
+    ev_e_c15 = evaluate_buffett_panel(panel, final_mod, all_splits, mode="combs_15x", include_samples=False)
+    ev_f_bl = evaluate_buffett_panel(panel, frozen_mod, set(all_blinds), mode="combs_15x", include_samples=False)
+    ev_e_bl = evaluate_buffett_panel(panel, final_mod, set(all_blinds), mode="combs_15x", include_samples=False)
+
+    frozen_rows = [json.loads(l) for l in (loop_dir / "experiments" / "frozen_rounds.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    evolving_rows = [json.loads(l) for l in (loop_dir / "experiments" / "evolving_rounds.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    verdict_files = sorted((loop_dir / "experiments").glob("verdict_*.json"))
+    verdicts = [json.loads(p.read_text(encoding="utf-8")) for p in verdict_files]
+
+    fc_fp, fc_gp = ev_f_c15["fcf_primary"], ev_f_c15["gaap_companion"]
+    fd_fp, fd_gp = ev_f_dcf["fcf_primary"], ev_f_dcf["gaap_companion"]
+    ec_fp, ec_gp = ev_e_c15["fcf_primary"], ev_e_c15["gaap_companion"]
+
+    mkt_counts = dict(Counter(r["market"] for r in reg["stocks"]))
+    cohort_counts = dict(Counter(r["cohort"] for r in reg["stocks"]))
+
+    lines = [
+        "---",
+        "title: 巴菲特三条件反向排雷 20 轮跨市场自动化回测报告",
+        f"date: {date.today().isoformat()}",
+        "tags: [巴菲特三条件, 反向排雷, autoresearch, 跨市场回测]",
+        "---",
+        "",
+        "# 巴菲特三条件反向排雷 20 轮跨市场自动化回测报告",
+        "",
+        "## 一、核心结论",
+        "",
+        f"本次实验完成 20 轮跨市场自动化抽样，共入池 {ev_f_c15['n_stocks']} 家非金融企业。",
+        f"样本覆盖美股 {mkt_counts.get('us', 0)} 家、港股 {mkt_counts.get('hk', 0)} 家、A 股 {mkt_counts.get('cn', 0)} 家（含历史剔除与暴雷样本 {cohort_counts.get('historical_removed', 0)} 家）。",
+        f"现行基线 `V2.6.1` 在每股自由现金流主口径下，整股排除不合格企业的概率为 {_fmt_pct(fc_fp['business_unqual_ent_excl_rate'])}（{fc_fp['business_unqual_ent_excl']}/{fc_fp['business_unqual_enterprises']}）。",
+        f"现行基线拦截低估值价值陷阱时点的概率为 {_fmt_pct(fc_fp['cheap_trap_cp_excl_rate'])}（{fc_fp['cheap_trap_cp_excl']}/{fc_fp['cheap_trap_cps']}）。",
+        f"被系统放行并买入的满 5 年样本中，5 年后盈利高于当日的比例为 {_fmt_pct(fc_fp['posterior_5y_up_rate'])}（{fc_fp['posterior_5y_up_num']}/{fc_fp['matured_buys']}）。",
+        f"放行买点中 5 年年复合增长率不低于 7% 的比例为 {_fmt_pct(fc_fp['posterior_5y_7pct_rate'])}（{fc_fp['posterior_5y_7pct_num']}/{fc_fp['matured_buys']}）。",
+        f"自动迭代候选版整股排除不合格企业的概率为 {_fmt_pct(ec_fp['business_unqual_ent_excl_rate'])}，低估值陷阱时点排除率为 {_fmt_pct(ec_fp['cheap_trap_cp_excl_rate'])}。",
+        "",
+        "本文缩写：市盈率（PE，市值与净利润之比）、年复合增长率（CAGR，跨年均化增速）。",
+        "其余缩写：自由现金流（FCF，经营现金流减资本开支）、企业价值（EV，市值减保守净现金）。",
+        "公认会计准则（GAAP，报表净利润口径）、时间点防前视（PIT，仅使用当日已披露财报）。",
+        "投入资本回报率（ROIC）、滚动十二个月（TTM）、抽象语法树（AST，源码结构检查）。",
+        "",
+        "## 二、总池双口径排除率与达标率总表",
+        "",
+        "| 模型版本 | 口径 | 业务不合格整股排除 | 综合不合格整股排除 | 低估值陷阱企业排除 | 低估值陷阱时点排除 | 买点 5 年更高 | 买点 5 年 CAGR>=7% | 买点估值<=16.5× | 真达标企业召回 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| 冻结 V2.6.1（15×） | FCF 主 | {_fmt_pct(fc_fp['business_unqual_ent_excl_rate'])} ({fc_fp['business_unqual_ent_excl']}/{fc_fp['business_unqual_enterprises']}) | {_fmt_pct(fc_fp['unqualified_ent_excl_rate'])} | {_fmt_pct(fc_fp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(fc_fp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fc_fp['posterior_5y_up_rate'])} | {_fmt_pct(fc_fp['posterior_5y_7pct_rate'])} | {_fmt_pct(fc_fp['posterior_le_16_5x_rate'])} | {fc_fp['true_qualified_ent_bought']}/{fc_fp['true_qualified_enterprises']} |",
+        f"| 冻结 V2.6.1（15×） | GAAP 对照 | {_fmt_pct(fc_gp['business_unqual_ent_excl_rate'])} ({fc_gp['business_unqual_ent_excl']}/{fc_gp['business_unqual_enterprises']}) | {_fmt_pct(fc_gp['unqualified_ent_excl_rate'])} | {_fmt_pct(fc_gp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(fc_gp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fc_gp['posterior_5y_up_rate'])} | {_fmt_pct(fc_gp['posterior_5y_7pct_rate'])} | {_fmt_pct(fc_gp['posterior_le_16_5x_rate'])} | {fc_gp['true_qualified_ent_bought']}/{fc_gp['true_qualified_enterprises']} |",
+        f"| 冻结 V2.6.1（DCF） | FCF 主 | {_fmt_pct(fd_fp['business_unqual_ent_excl_rate'])} ({fd_fp['business_unqual_ent_excl']}/{fd_fp['business_unqual_enterprises']}) | {_fmt_pct(fd_fp['unqualified_ent_excl_rate'])} | {_fmt_pct(fd_fp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(fd_fp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fd_fp['posterior_5y_up_rate'])} | {_fmt_pct(fd_fp['posterior_5y_7pct_rate'])} | {_fmt_pct(fd_fp['posterior_le_16_5x_rate'])} | {fd_fp['true_qualified_ent_bought']}/{fd_fp['true_qualified_enterprises']} |",
+        f"| 冻结 V2.6.1（DCF） | GAAP 对照 | {_fmt_pct(fd_gp['business_unqual_ent_excl_rate'])} ({fd_gp['business_unqual_ent_excl']}/{fd_gp['business_unqual_enterprises']}) | {_fmt_pct(fd_gp['unqualified_ent_excl_rate'])} | {_fmt_pct(fd_gp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(fd_gp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fd_gp['posterior_5y_up_rate'])} | {_fmt_pct(fd_gp['posterior_5y_7pct_rate'])} | {_fmt_pct(fd_gp['posterior_le_16_5x_rate'])} | {fd_gp['true_qualified_ent_bought']}/{fd_gp['true_qualified_enterprises']} |",
+        f"| 进化版终版（15×） | FCF 主 | {_fmt_pct(ec_fp['business_unqual_ent_excl_rate'])} ({ec_fp['business_unqual_ent_excl']}/{ec_fp['business_unqual_enterprises']}) | {_fmt_pct(ec_fp['unqualified_ent_excl_rate'])} | {_fmt_pct(ec_fp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(ec_fp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(ec_fp['posterior_5y_up_rate'])} | {_fmt_pct(ec_fp['posterior_5y_7pct_rate'])} | {_fmt_pct(ec_fp['posterior_le_16_5x_rate'])} | {ec_fp['true_qualified_ent_bought']}/{ec_fp['true_qualified_enterprises']} |",
+        f"| 进化版终版（15×） | GAAP 对照 | {_fmt_pct(ec_gp['business_unqual_ent_excl_rate'])} ({ec_gp['business_unqual_ent_excl']}/{ec_gp['business_unqual_enterprises']}) | {_fmt_pct(ec_gp['unqualified_ent_excl_rate'])} | {_fmt_pct(ec_gp['cheap_trap_ent_excl_rate'])} | {_fmt_pct(ec_gp['cheap_trap_cp_excl_rate'])} | {_fmt_pct(ec_gp['posterior_5y_up_rate'])} | {_fmt_pct(ec_gp['posterior_5y_7pct_rate'])} | {_fmt_pct(ec_gp['posterior_le_16_5x_rate'])} | {ec_gp['true_qualified_ent_bought']}/{ec_gp['true_qualified_enterprises']} |",
+        "",
+        "## 三、全量盲测池对照（防过拟合核验）",
+        "",
+        "| 版本 | 盲测不合格整股排除 | 盲测低估值陷阱时点排除 | 盲测买点 5 年更高 | 盲测买点 5 年 CAGR>=7% | 盲测违约退市买期 | 盲测灾难买点 | 盲测真达标召回 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| 冻结 V2.6.1（15×） | {_fmt_pct(ev_f_bl['fcf_primary']['business_unqual_ent_excl_rate'])} | {_fmt_pct(ev_f_bl['fcf_primary']['cheap_trap_cp_excl_rate'])} | {_fmt_pct(ev_f_bl['fcf_primary']['posterior_5y_up_rate'])} | {_fmt_pct(ev_f_bl['fcf_primary']['posterior_5y_7pct_rate'])} | {ev_f_bl['distress_delist_buy_cps']} | {ev_f_bl['fcf_primary']['posterior_disaster_num']}/{ev_f_bl['fcf_primary']['posterior_disaster_den']} | {ev_f_bl['fcf_primary']['true_qualified_ent_bought']}/{ev_f_bl['fcf_primary']['true_qualified_enterprises']} |",
+        f"| 进化版终版（15×） | {_fmt_pct(ev_e_bl['fcf_primary']['business_unqual_ent_excl_rate'])} | {_fmt_pct(ev_e_bl['fcf_primary']['cheap_trap_cp_excl_rate'])} | {_fmt_pct(ev_e_bl['fcf_primary']['posterior_5y_up_rate'])} | {_fmt_pct(ev_e_bl['fcf_primary']['posterior_5y_7pct_rate'])} | {ev_e_bl['distress_delist_buy_cps']} | {ev_e_bl['fcf_primary']['posterior_disaster_num']}/{ev_e_bl['fcf_primary']['posterior_disaster_den']} | {ev_e_bl['fcf_primary']['true_qualified_ent_bought']}/{ev_e_bl['fcf_primary']['true_qualified_enterprises']} |",
+        "",
+        "## 四、分市场拆解（冻结 V2.6.1 15× vs 进化版终版，FCF 主口径）",
+        "",
+        "| 市场 | 版本 | 入池家数 | 业务不合格排除 | 低估值陷阱时点排除 | 买点 5 年更高 | 买点 5 年 CAGR>=7% | 放行买期 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for m, m_lbl in (("us", "美股（标普 500）"), ("hk", "港股（恒生旗舰）"), ("cn", "A 股（沪深 300）")):
+        fm = ev_f_c15["fcf_by_market"][m]
+        em = ev_e_c15["fcf_by_market"][m]
+        lines.append(f"| {m_lbl} | 冻结 V2.6.1 | {mkt_counts.get(m, 0)} | {_fmt_pct(fm['business_unqual_ent_excl_rate'])} | {_fmt_pct(fm['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fm['posterior_5y_up_rate'])} | {_fmt_pct(fm['posterior_5y_7pct_rate'])} | {fm['matured_buys']} |")
+        lines.append(f"| {m_lbl} | 进化版终版 | {mkt_counts.get(m, 0)} | {_fmt_pct(em['business_unqual_ent_excl_rate'])} | {_fmt_pct(em['cheap_trap_cp_excl_rate'])} | {_fmt_pct(em['posterior_5y_up_rate'])} | {_fmt_pct(em['posterior_5y_7pct_rate'])} | {em['matured_buys']} |")
+
+    lines.extend([
+        "",
+        "## 五、第 1 至 20 轮逐轮收敛曲线（冻结 V2.6.1 15× 主口径）",
+        "",
+        "| 轮次 | 新增 | 累计家数 | 市场分布 | 累计不合格整股排除 | 累计陷阱时点排除 | 累计买点 5 年更高 | 累计买点 CAGR>=7% | 累计满 5 年买期 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for r in frozen_rows:
+        fc = r["combs_15x_cum"]["fcf"]
+        mk_s = "/".join(f"{k}:{v}" for k, v in sorted(r["added_markets"].items()))
+        lines.append(f"| {r['round']} | {r['added']} | {r['cum_stocks']} | {mk_s} | {_fmt_pct(fc['biz_unqual_ent_excl_rate'])} | {_fmt_pct(fc['cheap_trap_cp_excl_rate'])} | {_fmt_pct(fc['post_5y_up'])} | {_fmt_pct(fc['post_5y_7pct'])} | {fc['matured_buys']} |")
+
+    lines.extend([
+        "",
+        "## 六、漏网反例归因（冻结 V2.6.1 15× 前 15 家）",
+        "",
+        "| 代码 | 市场 | 满 5 年期 | 5 年更高占比 | CAGR>=7%占比 | 误买期数 | 陷阱买期 | 主要红灯 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for lk in ev_f_c15["leak_enterprises"][:15]:
+        fl_s = "、".join(f"{k}({v})" for k, v in lk["top_flags"]) or "无"
+        lines.append(f"| `{lk['symbol']}` | {lk['market']} | {lk['mat_cps']} | {_fmt_pct(lk['p_5y_up'])} | {_fmt_pct(lk['p_5y_7pct'])} | {lk['buy_cps']} | {lk['trap_buys']} | {fl_s} |")
+
+    lines.extend([
+        "",
+        "## 七、代际盲测裁决台账",
+        "",
+        "| 裁决标签 | 盲测代 | 结论 | 基线训练分 | 候选训练分 | AST 分支 | 未过原因 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    if verdicts:
+        for v in verdicts:
+            lines.append(f"| `{v['label']}` | {','.join(v['primary_blinds'])} | {v['decision']} | {v['base_train_score']:.4f} | {v['cand_train_score']:.4f} | {v['ast_cand']} | {'；'.join(v['reasons']) or '无'} |")
+    else:
+        lines.append("| 无晋级候选提交盲测 | — | 保留冻结基线 | — | — | — | 内环未产更优通用规则 |")
+
+    lines.extend([
+        "",
+        "## 八、校验与文件索引",
+        "",
+        "| 项目 | 值 |",
+        "| --- | --- |",
+        f"| 冻结基线校验值 | `{el._sha256_file(frozen_path)[:16]}` |",
+        f"| 终版规则校验值 | `{el._sha256_file(final_path)[:16]}` |",
+        f"| 总池数据指纹 | `{reg.get('panel_sha256', '')[:16]}` |",
+        f"| 进化轨道记录行数 | `{len(evolving_rows)}` |",
+        f"| 报告生成时间 | `{_now_iso()}` |",
+        "",
+    ])
+    md = "\n".join(lines)
+    md_p = loop_dir / "experiments" / "report_buffett_20r_autoresearch.md"
+    md_p.write_text(md, encoding="utf-8")
+
+    ste_res: dict[str, Any] = {}
+    if str(SHARED_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SHARED_SCRIPTS))
+    try:
+        import report_lint
+        ste_res = report_lint.scan_ste_violations(md)
+    except Exception as exc:
+        ste_res = {"error": str(exc)}
+
+    summary_json = {
+        "generated_at": _now_iso(),
+        "frozen_v261_combs15x": _compact_metrics(ev_f_c15),
+        "frozen_v261_dcf": _compact_metrics(ev_f_dcf),
+        "evolving_final_combs15x": _compact_metrics(ev_e_c15),
+        "blind_frozen": _compact_metrics(ev_f_bl),
+        "blind_evolving": _compact_metrics(ev_e_bl),
+        "by_market_frozen": {m: ev_f_c15["fcf_by_market"][m] for m in ("us", "hk", "cn")},
+        "by_market_evolving": {m: ev_e_c15["fcf_by_market"][m] for m in ("us", "hk", "cn")},
+        "ste_lint": ste_res,
+        "report_path": str(md_p),
+    }
+    js_p = loop_dir / "experiments" / "report_buffett_20r_autoresearch.json"
+    js_p.write_text(json.dumps(summary_json, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"report_path": str(md_p), "json_path": str(js_p), "ste_lint": ste_res, "n_stocks": ev_f_c15["n_stocks"]}
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Automated 20-round Buffett 3-criteria reverse-exclusion & autoresearch engine.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_bu = sub.add_parser("build-universe")
+    p_bu.add_argument("--work-root", default="")
+    p_bu.add_argument("--loop-dir", default="")
+    p_bu.add_argument("--ah-map", default="")
+    p_bu.add_argument("--seed-bank", default="")
+
+    p_ir = sub.add_parser("ingest-rounds")
+    p_ir.add_argument("--work-root", default="")
+    p_ir.add_argument("--loop-dir", default="")
+    p_ir.add_argument("--start-round", type=int, required=True)
+    p_ir.add_argument("--end-round", type=int, required=True)
+    p_ir.add_argument("--batch-size", type=int, default=15)
+    p_ir.add_argument("--workers", type=int, default=4)
+    p_ir.add_argument("--end-date", default="2025-12-31")
+    p_ir.add_argument("--seed", type=int, default=20261226)
+    p_ir.add_argument("--frozen-baseline", default="")
+    p_ir.add_argument("--active-candidate", default="")
+
+    p_vt = sub.add_parser("verify-buffett-train")
+    p_vt.add_argument("--work-root", default="")
+    p_vt.add_argument("--loop-dir", default="")
+    p_vt.add_argument("--candidate", default="")
+    p_vt.add_argument("--frozen-baseline", default="")
+    p_vt.add_argument("--max-ast-branches", type=int, default=295)
+    p_vt.add_argument("--skip-pytest", action="store_true")
+    p_vt.add_argument("--out-json", default="")
+    p_vt.add_argument("--label", default="")
+
+    p_gv = sub.add_parser("gate-buffett-verdict")
+    p_gv.add_argument("--work-root", default="")
+    p_gv.add_argument("--loop-dir", default="")
+    p_gv.add_argument("--baseline", required=True)
+    p_gv.add_argument("--candidate", default="")
+    p_gv.add_argument("--blind-splits", required=True)
+    p_gv.add_argument("--label", default="")
+    p_gv.add_argument("--max-ast-branches", type=int, default=295)
+    p_gv.add_argument("--max-unseals-per-gen", type=int, default=1)
+    p_gv.add_argument("--allow-recheck-burned", action="store_true")
+    p_gv.add_argument("--skip-pytest", action="store_true")
+    p_gv.add_argument("--results-tsv", default="")
+    p_gv.add_argument("--handoff-json", default="")
+
+    p_rp = sub.add_parser("render-final-report")
+    p_rp.add_argument("--work-root", default="")
+    p_rp.add_argument("--loop-dir", default="")
+    p_rp.add_argument("--frozen-baseline", default="")
+    p_rp.add_argument("--final-incumbent", default="")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "build-universe":
+        print(json.dumps(cmd_build_universe(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "ingest-rounds":
+        print(json.dumps(cmd_ingest_rounds(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "verify-buffett-train":
+        _out, rc = cmd_verify_buffett_train(args)
+        return rc
+    if args.cmd == "gate-buffett-verdict":
+        print(json.dumps(cmd_gate_buffett_verdict(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "render-final-report":
+        print(json.dumps(cmd_render_final_report(args), ensure_ascii=False, indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
