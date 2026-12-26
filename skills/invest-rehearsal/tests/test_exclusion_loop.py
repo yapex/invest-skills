@@ -549,6 +549,99 @@ def test_evaluate_stage3_gate2_audit_and_matrix():
         assert "read_file" in res_nt["disallowed_tools"]
 
 
+def test_blind_capsule_renders_unreported_op_as_none_and_includes_footnote_structure():
+    import blind_capsule as bc
+
+    fys = []
+    for i in range(8):
+        yr = 2012 + i
+        rev = 200.0 * (1.06 ** i)
+        fys.append({
+            "fy": yr,
+            "period_end": f"{yr}-12-31",
+            "filed": f"{yr + 1}-02-20",
+            "revenue": rev,
+            "operating_profit": 0.0,
+            "op_reported": False,
+            "net_income": rev * 0.15,
+            "gross_profit": None,
+            "ocf": rev * 0.18,
+            "capex": rev * 0.02,
+            "fcf": rev * 0.16,
+            "sbc": rev * 0.01,
+            "equity": rev * 0.40,
+            "total_debt": rev * 0.15,
+            "broad_cash": rev * 0.30,
+            "accounts_receivable": rev * 0.10,
+            "inventories": rev * 0.05,
+            "fixed_assets": rev * 0.10,
+            "shares_norm": 10.0,
+        })
+    last = fys[-1]
+    cp = {
+        "period_end": "2019-12-31",
+        "filed_date": "2020-02-25",
+        "rf_10y": 0.02,
+        "financials": {
+            "ttm_revenue": last["revenue"],
+            "ttm_operating_profit": 0.0,
+            "ttm_op_reported": False,
+            "ttm_net_income": last["net_income"],
+            "ttm_gross_profit": None,
+            "ttm_ocf": last["ocf"],
+            "ttm_capex": last["capex"],
+            "ttm_fcf": last["fcf"],
+            "ttm_sbc": last["sbc"],
+            "ttm_dividends": last["net_income"] * 0.40,
+            "ttm_buybacks": last["revenue"] * 0.03,
+            "ttm_interest_expense": last["revenue"] * 0.005,
+            "total_assets": last["revenue"] * 1.40,
+            "total_liabilities": last["revenue"] * 0.80,
+            "total_equity": last["revenue"] * 0.50,
+            "current_assets": last["revenue"] * 0.70,
+            "current_liabilities": last["revenue"] * 0.35,
+            "short_term_debt": last["revenue"] * 0.05,
+            "long_term_debt": last["revenue"] * 0.10,
+            "total_debt": last["revenue"] * 0.15,
+            "contract_liabilities": last["revenue"] * 0.12,
+            "prepayments": last["revenue"] * 0.02,
+            "cash_and_equivalents": last["broad_cash"],
+            "cash_includes_st": True,
+            "accounts_receivable": last["accounts_receivable"],
+            "inventories": last["inventories"],
+            "fixed_assets": last["fixed_assets"],
+            "total_shares": last["shares_norm"],
+        },
+        "fy_history": fys,
+    }
+    cap = bc.build_t0_blind_capsule(cp, capsule_id="CAP_900", market_label="EQUITY")
+    assert cap["fy_table"][-1]["op_margin"] is None
+    assert cap["latest_ttm_idx"]["op_margin"] is None
+    fn = cap["footnote_structure"]
+    assert fn["non_debt_liab_idx"] == pytest.approx(65.0)
+    assert fn["contract_liab_idx"] == pytest.approx(12.0)
+    assert fn["st_debt_idx"] == pytest.approx(5.0)
+    assert fn["lt_debt_idx"] == pytest.approx(10.0)
+    assert fn["minority_equity_idx"] == pytest.approx(10.0)
+    assert fn["div_payout_ratio"] == pytest.approx(0.4)
+    assert fn["current_ratio"] == pytest.approx(2.0)
+    assert fn["ocf_to_ni_3y"] == pytest.approx(1.2)
+    md = bc.render_blind_capsule_md(cap)
+    for phrase in (
+        "附注补充穿透",
+        "无息经营性负债",
+        "合同负债/预收款",
+        "短期有息债",
+        "长期有息债",
+        "少数股东权益",
+        "现金分红率",
+        "近3年经营现金流/归母净利",
+        "未单列该小计项",
+    ):
+        assert phrase in md
+    bc.assert_zero_identity_leak(md, forbidden_tokens=["SYN_SECRET"])
+
+
 def test_exclusion_loop_source_has_zero_hardcoded_real_tickers():
     pat = re.compile(r"^(?:us[A-Z][A-Z0-9.-]{0,5}|(?:sh|sz)\d{6}|hk\d{5})$")
     for fname in ("exclusion_loop.py", "blind_capsule.py", "evaluate_stage3_gate2.py"):

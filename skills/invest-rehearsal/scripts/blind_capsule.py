@@ -84,9 +84,22 @@ def build_t0_blind_capsule(
         offset = idx - (n_fy - 1)
         label = "Y0" if offset == 0 else f"Y{offset}"
         rev = float(r.get("revenue") or 0.0)
-        op = r.get("operating_profit")
-        gp = r.get("gross_profit")
+        op_raw = r.get("operating_profit")
         ni = r.get("net_income")
+        if (
+            r.get("op_reported") is False
+            or op_raw is None
+            or (
+                "op_reported" not in r
+                and float(op_raw) == 0.0
+                and abs(float(ni or 0.0)) > 1e-9
+            )
+        ):
+            op = None
+        else:
+            op = op_raw
+        gp = r.get("gross_profit")
+        ocf = r.get("ocf")
         ocf = r.get("ocf")
         cap = abs(float(r["capex"])) if isinstance(r.get("capex"), (int, float)) else None
         fcf = r.get("fcf")
@@ -119,9 +132,109 @@ def build_t0_blind_capsule(
         })
 
     ttm_rev = float(fin.get("ttm_revenue") or base_rev)
+    ttm_ni = fin.get("ttm_net_income")
+    ttm_op_raw = fin.get("ttm_operating_profit")
+    if (
+        fin.get("ttm_op_reported") is False
+        or ttm_op_raw is None
+        or (
+            "ttm_op_reported" not in fin
+            and float(ttm_op_raw) == 0.0
+            and (abs(float(ttm_ni or 0.0)) > 1e-9 or any(r.get("op_reported") is False for r in fys))
+        )
+    ):
+        ttm_op = None
+    else:
+        ttm_op = ttm_op_raw
     ttm_fcf = fin.get("ttm_fcf")
     ttm_sbc = fin.get("ttm_sbc") if isinstance(fin.get("ttm_sbc"), (int, float)) else None
     ttm_owner_fcf = (float(ttm_fcf) - max(0.0, float(ttm_sbc))) if (isinstance(ttm_fcf, (int, float)) and ttm_sbc is not None) else ttm_fcf
+    total_assets_v = fin.get("total_assets")
+    total_liab_v = fin.get("total_liabilities")
+    total_debt_v = fin.get("total_debt")
+    total_eq_v = fin.get("total_equity")
+    cash_v = float(fin.get("cash_and_equivalents") or 0.0) + (
+        0.0 if fin.get("cash_includes_st") else float(fin.get("short_term_investments") or 0.0)
+    )
+    total_assets_idx = _scale(total_assets_v, base_rev)
+    total_liab_idx = _scale(total_liab_v, base_rev)
+    total_debt_idx = _scale(total_debt_v, base_rev)
+    cash_idx = _scale(cash_v, base_rev)
+    parent_eq_idx = _scale(total_eq_v, base_rev)
+    non_debt_liab_raw = (
+        max(0.0, float(total_liab_v) - float(total_debt_v or 0.0))
+        if isinstance(total_liab_v, (int, float))
+        else None
+    )
+    non_debt_liab_idx = _scale(non_debt_liab_raw, base_rev)
+    non_debt_liab_share = (
+        round(_safe_div(non_debt_liab_raw, total_liab_v), 4)
+        if _safe_div(non_debt_liab_raw, total_liab_v) is not None
+        else None
+    )
+    net_cash_idx = (
+        round(float(cash_idx) - float(total_debt_idx or 0.0), 2)
+        if cash_idx is not None
+        else None
+    )
+    ca_v = fin.get("current_assets")
+    cl_v = fin.get("current_liabilities")
+    current_ratio = (
+        round(float(ca_v) / float(cl_v), 2)
+        if (isinstance(ca_v, (int, float)) and isinstance(cl_v, (int, float)) and float(ca_v) > 0.0 and float(cl_v) > 0.0)
+        else None
+    )
+    total_net_assets_idx = (
+        round(float(total_assets_idx) - float(total_liab_idx), 2)
+        if (total_assets_idx is not None and total_liab_idx is not None)
+        else None
+    )
+    minority_eq_idx = (
+        round(float(total_net_assets_idx) - float(parent_eq_idx), 2)
+        if (total_net_assets_idx is not None and parent_eq_idx is not None)
+        else None
+    )
+    ttm_div_v = fin.get("ttm_dividends")
+    div_payout_ratio = (
+        round(float(ttm_div_v) / float(ttm_ni), 4)
+        if (isinstance(ttm_div_v, (int, float)) and isinstance(ttm_ni, (int, float)) and float(ttm_ni) > 0.0)
+        else None
+    )
+    ocf_y0_v = fys[-1].get("ocf")
+    ni_y0_v = fys[-1].get("net_income")
+    ocf_to_ni_y0 = (
+        round(float(ocf_y0_v) / float(ni_y0_v), 4)
+        if (isinstance(ocf_y0_v, (int, float)) and isinstance(ni_y0_v, (int, float)) and float(ni_y0_v) > 0.0)
+        else None
+    )
+    last3 = fys[-3:]
+    sum_ocf3 = sum(float(r["ocf"]) for r in last3 if isinstance(r.get("ocf"), (int, float)))
+    has_ocf3 = any(isinstance(r.get("ocf"), (int, float)) for r in last3)
+    sum_ni3 = sum(float(r["net_income"]) for r in last3 if isinstance(r.get("net_income"), (int, float)))
+    ocf_to_ni_3y = (
+        round(sum_ocf3 / sum_ni3, 4)
+        if (has_ocf3 and sum_ni3 > 0.0)
+        else None
+    )
+    footnote_structure = {
+        "non_debt_liab_idx": non_debt_liab_idx,
+        "non_debt_liab_to_total_liab": non_debt_liab_share,
+        "contract_liab_idx": _scale(fin.get("contract_liabilities"), base_rev),
+        "prepayments_idx": _scale(fin.get("prepayments"), base_rev),
+        "st_debt_idx": _scale(fin.get("short_term_debt"), base_rev),
+        "lt_debt_idx": _scale(fin.get("long_term_debt"), base_rev),
+        "net_cash_idx": net_cash_idx,
+        "current_ratio": current_ratio,
+        "ttm_interest_idx": _scale(fin.get("ttm_interest_expense"), base_rev),
+        "total_net_assets_idx": total_net_assets_idx,
+        "parent_equity_idx": parent_eq_idx,
+        "minority_equity_idx": minority_eq_idx,
+        "ttm_div_idx": _scale(ttm_div_v, base_rev),
+        "div_payout_ratio": div_payout_ratio,
+        "ttm_buyback_idx": _scale(fin.get("ttm_buybacks"), base_rev),
+        "ocf_to_ni_y0": ocf_to_ni_y0,
+        "ocf_to_ni_3y": ocf_to_ni_3y,
+    }
     ev_metrics = dict((evaluation or {}).get("metrics") or {})
     return {
         "capsule_id": str(capsule_id),
@@ -132,17 +245,17 @@ def build_t0_blind_capsule(
         "latest_ttm_idx": {
             "rev_idx": _scale(ttm_rev, base_rev),
             "gp_margin": round(_safe_div(fin.get("ttm_gross_profit"), ttm_rev), 4) if _safe_div(fin.get("ttm_gross_profit"), ttm_rev) is not None else None,
-            "op_margin": round(_safe_div(fin.get("ttm_operating_profit"), ttm_rev), 4) if _safe_div(fin.get("ttm_operating_profit"), ttm_rev) is not None else None,
-            "ni_idx": _scale(fin.get("ttm_net_income"), base_rev),
+            "op_margin": round(_safe_div(ttm_op, ttm_rev), 4) if _safe_div(ttm_op, ttm_rev) is not None else None,
+            "ni_idx": _scale(ttm_ni, base_rev),
             "ocf_idx": _scale(fin.get("ttm_ocf"), base_rev),
             "capex_idx": _scale(fin.get("ttm_capex"), base_rev),
             "fcf_idx": _scale(ttm_fcf, base_rev),
             "sbc_idx": _scale(ttm_sbc, base_rev),
             "owner_fcf_idx": _scale(ttm_owner_fcf, base_rev),
-            "total_assets_idx": _scale(fin.get("total_assets"), base_rev),
-            "total_liab_idx": _scale(fin.get("total_liabilities"), base_rev),
-            "total_debt_idx": _scale(fin.get("total_debt"), base_rev),
-            "cash_idx": _scale(float(fin.get("cash_and_equivalents") or 0.0) + float(fin.get("short_term_investments") or 0.0), base_rev),
+            "total_assets_idx": total_assets_idx,
+            "total_liab_idx": total_liab_idx,
+            "total_debt_idx": total_debt_idx,
+            "cash_idx": cash_idx,
             "goodwill_idx": _scale(fin.get("goodwill"), base_rev),
             "intangibles_idx": _scale(fin.get("intangibles"), base_rev),
             "ar_to_rev": round(_safe_div(fin.get("accounts_receivable"), ttm_rev), 4) if _safe_div(fin.get("accounts_receivable"), ttm_rev) is not None else None,
@@ -150,6 +263,7 @@ def build_t0_blind_capsule(
             "other_rec_to_ta": round(_safe_div(fin.get("other_receivables"), fin.get("total_assets")), 4) if _safe_div(fin.get("other_receivables"), fin.get("total_assets")) is not None else None,
             "share_ratio_y0_vs_first": round(sh_last / sh_first, 3) if (sh_first > 0 and sh_last > 0) else None,
         },
+        "footnote_structure": footnote_structure,
         "quant_summary": {
             "quality_tier": (evaluation or {}).get("quality_tier"),
             "red_flags": list((evaluation or {}).get("red_flags") or ()),
@@ -164,24 +278,38 @@ def build_t0_blind_capsule(
 def render_blind_capsule_md(capsule: Mapping[str, Any]) -> str:
     """Render an anonymized markdown brief suitable for isolated blind qualitative review."""
     lt = capsule["latest_ttm_idx"]
+    fn = capsule.get("footnote_structure") or {}
     qs = capsule["quant_summary"]
     lines = [
         f"# 盲化时空胶囊 · {capsule['capsule_id']}（匿名权益标的）",
         "",
         f"- 归一化口径：Y0 营收 = `100.00`；历史完整财年数 `{capsule['fy_count']}`（已隐去日历年份、上市市场与无风险利率）。",
+        "- 口径说明：表内 None 表示该会计准则报表未单列该小计项（如部分服务或建造业不单列毛利、营业利润或流动合计），并非数值为零或刻意隐瞒。",
         f"- 量化预筛级别：`{qs.get('quality_tier')}`｜红灯：`{qs.get('red_flags')}`｜中位投入资本回报率：`{qs.get('median_fcf_roic')}`｜自由现金流/净利润：`{qs.get('fcf_to_ni')}`｜资本开支/经营现金流：`{qs.get('capex_to_ocf')}`。",
         "",
         "## 最新滚动十二个月快照（以 Y0 营收 = 100.00 计）",
         "",
-        f"- 营收 `{lt['rev_idx']}`｜净利 `{lt['ni_idx']}`｜经营现金流 `{lt['ocf_idx']}`｜资本开支 `{lt['capex_idx']}`｜自由现金流 `{lt['fcf_idx']}`｜股权激励 `{lt['sbc_idx']}`｜归东现金流 `{lt['owner_fcf_idx']}`",
+        f"- 营收 `{lt['rev_idx']}`｜毛利率 `{lt['gp_margin']}`｜营业利润率 `{lt['op_margin']}`｜净利 `{lt['ni_idx']}`｜经营现金流 `{lt['ocf_idx']}`｜资本开支 `{lt['capex_idx']}`｜自由现金流 `{lt['fcf_idx']}`｜股权激励 `{lt['sbc_idx']}`｜归东现金流 `{lt['owner_fcf_idx']}`",
         f"- 总资产 `{lt['total_assets_idx']}`｜总负债 `{lt['total_liab_idx']}`｜有息债 `{lt['total_debt_idx']}`｜广义现金 `{lt['cash_idx']}`｜商誉 `{lt['goodwill_idx']}`｜无形资产 `{lt['intangibles_idx']}`",
         f"- 应收/营收 `{lt['ar_to_rev']}`｜存货/营收 `{lt['inv_to_rev']}`｜其他应收/总资产 `{lt['other_rec_to_ta']}`｜股本倍数（Y0/首年）`{lt['share_ratio_y0_vs_first']}`",
+        "",
+        "## 附注补充穿透（负债期限·权益归属·分红回购·收现核验）",
+        "",
+        f"- 无息经营性负债 `{fn.get('non_debt_liab_idx')}`（占总负债 `{fn.get('non_debt_liab_to_total_liab')}`）｜合同负债/预收款 `{fn.get('contract_liab_idx')}`｜预付款 `{fn.get('prepayments_idx')}`",
+        f"- 短期有息债 `{fn.get('st_debt_idx')}`｜长期有息债 `{fn.get('lt_debt_idx')}`｜净现金 `{fn.get('net_cash_idx')}`｜流动比率 `{fn.get('current_ratio')}`｜利息支出 `{fn.get('ttm_interest_idx')}`",
+        f"- 合并净资产 `{fn.get('total_net_assets_idx')}`｜归母股东权益 `{fn.get('parent_equity_idx')}`｜少数股东权益 `{fn.get('minority_equity_idx')}`",
+        f"- 现金分红 `{fn.get('ttm_div_idx')}`（现金分红率 `{fn.get('div_payout_ratio')}`）｜回购 `{fn.get('ttm_buyback_idx')}`｜Y0 经营现金流/归母净利 `{fn.get('ocf_to_ni_y0')}`｜近3年经营现金流/归母净利 `{fn.get('ocf_to_ni_3y')}`",
+    ]
+    min_eq = fn.get("minority_equity_idx")
+    if isinstance(min_eq, (int, float)) and float(min_eq) >= 3.0:
+        lines.append("- 准则提示：合并净资产高于归母权益系合并控股子公司少数股东权益，营业利润与经营现金流为100%合并口径，净利为归母口径。")
+    lines.extend([
         "",
         "## 历年归一化三表（Y0 为最新已披露完整财年）",
         "",
         "| 相对年份 | 营收 | 毛利率 | 营业利润率 | 净利 | 经营现金流 | 资本开支 | 归东现金流 | 股东权益 | 有息债 | 广义现金 | 固定资产/营收 | 应收/营收 | 存货/营收 | 股本指数 |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
+    ])
     for r in capsule["fy_table"]:
         lines.append(
             f"| {r['label']} | {r['rev_idx']} | {r['gp_margin']} | {r['op_margin']} | {r['ni_idx']} | {r['ocf_idx']} | {r['capex_idx']} | {r['owner_fcf_idx']} | {r['eq_idx']} | {r['debt_idx']} | {r['cash_idx']} | {r['fa_to_rev']} | {r['ar_to_rev']} | {r['inv_to_rev']} | {r['sh_idx']} |"
