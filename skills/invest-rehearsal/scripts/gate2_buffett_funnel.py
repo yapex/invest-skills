@@ -493,6 +493,7 @@ def _fetch_hk_t0(ep: Mapping[str, Any], gate2_ir: Path, hk_prov: Any) -> tuple[s
     d_to = t0.replace("-", "")
     docs = hk_prov._search(stock_id, d_from, d_to)
 
+    extra_hk_excl = ("海外監管公告", "海外监管公告", "通知信函", "申請表格", "申请表格", "發佈通知", "发布通知", "演示材料", "Presentation", "Notification Letter", "Proxy", "通函", "Circular", "附屬", "附属")
     ar_cands: list[tuple[str, int, str, str]] = []
     res_cands: list[tuple[str, int, str, str]] = []
     for doc in docs:
@@ -501,7 +502,7 @@ def _fetch_hk_t0(ep: Mapping[str, Any], gate2_ir: Path, hk_prov: Any) -> tuple[s
         d_raw = str(doc.get("date") or "")
         if not title or not link:
             continue
-        if any(ex in title for ex in EXCLUDE_MARKERS):
+        if any(ex in title for ex in EXCLUDE_MARKERS) or any(ex in title for ex in extra_hk_excl):
             continue
         adate = hk_prov._iso_date_from_hkex(d_raw)
         if not adate or adate > t0:
