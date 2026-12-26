@@ -386,3 +386,41 @@ def test_combs_fcf_screen_shim_and_shared_home_fail_fast(tmp_path: Path):
     )
     assert proc.returncode != 0
     assert "INVEST_SHARED_HOME" in (proc.stdout + proc.stderr)
+
+
+def test_combs_fcf_screen_sync_to_ai_desk_dry_run_and_apply():
+    mod = _load_mod(VAL_SCRIPTS / "combs_fcf_screen.py", "_valuation_skill_combs_fcf_screen")
+    b_a = _make_bundle(code="sh600001", company="合成复利科技", close_px=40.0, shares_yi=10.0)
+    b_b = _make_bundle(code="usSYNB", company="合成观察科技", market="us", currency="USD", close_px=150.0, shares_yi=10.0)
+    rows = [mod.screen_bundle(b_a, rf_10y=0.03), mod.screen_bundle(b_b, rf_10y=0.03)]
+
+    seen: list[tuple[str, dict]] = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return b'{"ok": true}'
+
+    class _FakeOpener:
+        def open(self, req, timeout=30):
+            seen.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return _FakeResp()
+
+    dry = mod.sync_to_ai_desk(rows, "http://127.0.0.1:8785/", sync_buckets="A,B", apply=False, opener=_FakeOpener())
+    assert dry["applied"] is False
+    assert seen == []
+    assert set(dry["planned_companies"]) == {"sh600001", "usSYNB"}
+
+    live = mod.sync_to_ai_desk(rows, "http://127.0.0.1:8785/", sync_buckets="A", apply=True, today="2026-12-26", opener=_FakeOpener())
+    assert live["applied"] is True
+    assert live["synced_count"] == 1
+    assert [u for u, _ in seen] == [
+        "http://127.0.0.1:8785/api/desk/tracked",
+        "http://127.0.0.1:8785/api/desk/tracking/price-lines",
+    ]
+    assert seen[0][1]["tier"] == "观察"
+    assert seen[1][1]["preserve_existing_status"] is True
+    assert len(seen[1][1]["lines"]) == 2

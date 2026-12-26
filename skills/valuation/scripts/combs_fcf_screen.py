@@ -19,6 +19,7 @@ import re
 import statistics
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -1146,6 +1147,123 @@ def plan_tracking_sync(
     return updated, plan
 
 
+def sync_to_ai_desk(
+    results: Sequence[Mapping[str, Any]],
+    base_url: str,
+    *,
+    sync_buckets: str = "A,B",
+    apply: bool = False,
+    today: Optional[str] = None,
+    opener: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Dry-run or apply Bucket A/B watchlists & price lines directly into AI Desk SQLite API."""
+    eff_today = today or dt.date.today().isoformat()
+    url_root = (base_url or "").strip().rstrip("/")
+    if not url_root:
+        raise ValueError("base_url 不能为空")
+    mode = (sync_buckets or "A,B").strip().upper()
+    allow_set = {x.strip() for x in mode.split(",") if x.strip()}
+
+    def _eligible(r: Mapping[str, Any]) -> bool:
+        b = r.get("bucket")
+        if b == "BUCKET_A_STRIKE" and "A" in allow_set:
+            return True
+        if b == "BUCKET_B_WATCH":
+            if "B" in allow_set:
+                return True
+            if "B_FORTRESS" in allow_set and r.get("quality_tier") == "FORTRESS":
+                return True
+        return False
+
+    targets: list[dict[str, Any]] = []
+    for r in results:
+        if not _eligible(r):
+            continue
+        ticker = str(r.get("code") or "").strip()
+        if not ticker:
+            continue
+        close_px = r.get("latest_close")
+        lines = []
+        watch_q = r.get("watch_12x_quote")
+        fair_q = r.get("fair_buy_line_quote")
+        if watch_q is not None and float(watch_q) > 0.0:
+            lines.append({
+                "action": ACTION_HEAVY_12X,
+                "threshold": round(float(watch_q), 4),
+                "status": _judge_line_status("healthy", close_px, float(watch_q)),
+                "triggered_at": eff_today if _judge_line_status("healthy", close_px, float(watch_q)) != "healthy" else None,
+                "note": "康姆斯 15x 归一化经营 FCF 双桶筛股生成",
+            })
+        if fair_q is not None and float(fair_q) > 0.0:
+            lines.append({
+                "action": ACTION_FAIR_CAP,
+                "threshold": round(float(fair_q), 4),
+                "status": _judge_line_status("healthy", close_px, float(fair_q)),
+                "triggered_at": eff_today if _judge_line_status("healthy", close_px, float(fair_q)) != "healthy" else None,
+                "note": "康姆斯 15x 归一化经营 FCF 双桶筛股生成",
+            })
+        targets.append({
+            "ticker": ticker,
+            "company": str(r.get("company") or ticker),
+            "market": str(r.get("market") or "").upper(),
+            "currency": str(r.get("quote_currency") or r.get("currency") or "CNY").upper(),
+            "lines": lines,
+        })
+
+    if not apply:
+        return {
+            "base_url": url_root,
+            "applied": False,
+            "sync_buckets": mode,
+            "planned_companies": [t["ticker"] for t in targets],
+            "synced_count": 0,
+        }
+
+    eff_opener = opener if opener is not None else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    synced: list[str] = []
+    for t in targets:
+        req1 = urllib.request.Request(
+            f"{url_root}/api/desk/tracked",
+            data=json.dumps({
+                "symbol": t["ticker"],
+                "name": t["company"],
+                "market": t["market"],
+                "currency": t["currency"],
+                "tier": "观察",
+                "tracking_enabled": True,
+            }, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with eff_opener.open(req1, timeout=30) as resp:
+            resp.read()
+        if t["lines"]:
+            req2 = urllib.request.Request(
+                f"{url_root}/api/desk/tracking/price-lines",
+                data=json.dumps({
+                    "company": t["company"],
+                    "ticker": t["ticker"],
+                    "source_report": f"combs_fcf_screen@{eff_today}",
+                    "enabled": True,
+                    "lines": t["lines"],
+                    "preserve_existing_status": True,
+                }, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with eff_opener.open(req2, timeout=30) as resp:
+                resp.read()
+        synced.append(t["ticker"])
+
+    return {
+        "base_url": url_root,
+        "applied": True,
+        "sync_buckets": mode,
+        "planned_companies": [t["ticker"] for t in targets],
+        "synced_count": len(synced),
+    }
+
+
 def render_markdown_report(payload: Mapping[str, Any]) -> str:
     s = payload["summary"]
     lines = [
@@ -1223,6 +1341,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--tracking-config", default="", help="Optional tracking.json path for watchlist sync")
     ap.add_argument("--sync-buckets", default="A", help="Buckets to sync: A | A,B_FORTRESS | A,B")
     ap.add_argument("--apply-tracking", action="store_true", help="Write changes to --tracking-config (default dry-run)")
+    ap.add_argument("--ai-desk-url", default="", help="Optional AI Desk URL (e.g. http://127.0.0.1:8785) for direct sync")
+    ap.add_argument("--apply-ai-desk", action="store_true", help="Push changes to --ai-desk-url (default dry-run)")
     ap.add_argument("--out-json", default="", help="Optional JSON report output path")
     ap.add_argument("--out-md", default="", help="Optional Markdown report output path")
     ap.add_argument("--json", action="store_true", help="Print JSON payload to stdout")
@@ -1274,6 +1394,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             applied = True
         tracking_sync = {"config_path": str(tp), "applied": applied, **plan}
 
+    ai_desk_sync: Optional[dict[str, Any]] = None
+    if args.ai_desk_url:
+        ai_desk_sync = sync_to_ai_desk(
+            results,
+            args.ai_desk_url,
+            sync_buckets=args.sync_buckets,
+            apply=bool(args.apply_ai_desk or args.apply_tracking),
+        )
+
     payload: dict[str, Any] = {
         "generated_at": dt.date.today().isoformat(),
         "summary": {
@@ -1285,6 +1414,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "near_band": float(args.near_band),
         },
         "tracking_sync": tracking_sync,
+        "ai_desk_sync": ai_desk_sync,
         "results": results,
     }
     if args.out_json:
