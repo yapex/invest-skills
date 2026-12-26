@@ -1001,3 +1001,101 @@ def test_v25_ttm_core_loss_triggers_red_cyclical_before_annual_report():
     )
     ev_tax = v2_fcf_valuation.evaluate_v2_checkpoint(cp_tax)
     assert "RED_CYCLICAL_OR_BLIND_BOX" not in ev_tax["red_flags"]
+
+
+def test_v26_8y_track_record_margin_decay_sawtooth_and_midcycle_cap():
+    # 1) 7 FY track record rejected as RED_UNPROVEN under V2.6 >= 8Y requirement
+    cp_7y = _make_v2_checkpoint(fy_history=_make_fy_history(7))
+    ev_7y = v2_fcf_valuation.evaluate_v2_checkpoint(cp_7y)
+    assert ev_7y["qualified"] is False
+    assert "RED_UNPROVEN" in ev_7y["red_flags"]
+
+    # 2) Persistent multi-year margin decay (< 70% of peak, >= 3pp abs drop) flagged cyclical
+    hist_md = _make_fy_history(10, rev_start=100.0, rev_growth=0.04, ni_margin=0.16, ocf_to_ni=1.05, capex_to_ocf=0.10)
+    for idx, mult in ((6, 0.72), (7, 0.65), (8, 0.62), (9, 0.60)):
+        hist_md[idx]["operating_profit"] = round(hist_md[idx]["operating_profit"] * mult, 4)
+        hist_md[idx]["net_income"] = round(hist_md[idx]["net_income"] * mult, 4)
+        hist_md[idx]["ocf"] = round(hist_md[idx]["net_income"] * 1.05, 4)
+        hist_md[idx]["capex"] = round(hist_md[idx]["ocf"] * 0.10, 4)
+        hist_md[idx]["fcf"] = round(hist_md[idx]["ocf"] - hist_md[idx]["capex"], 4)
+    ev_md = v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_md))
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in ev_md["red_flags"]
+
+    # 3) Asset-heavy (fixed_assets/rev >= 0.30) FCF boom-bust sawtooth flagged cyclical; light-asset exempt
+    hist_saw = _make_fy_history(10, rev_start=100.0, rev_growth=0.05, ni_margin=0.18, ocf_to_ni=1.10, capex_to_ocf=0.15)
+    hist_saw[3]["fcf"] = round(hist_saw[3]["revenue"] * 0.08, 4)
+    hist_saw[3]["ocf"] = round(hist_saw[3]["fcf"] + hist_saw[3]["capex"], 4)
+    hist_saw[7]["fcf"] = round(hist_saw[7]["revenue"] * 0.25, 4)
+    hist_saw[7]["ocf"] = round(hist_saw[7]["fcf"] + hist_saw[7]["capex"], 4)
+    cp_heavy_saw = _make_v2_checkpoint(fy_history=hist_saw)
+    cp_heavy_saw["financials"]["fixed_assets"] = round(cp_heavy_saw["financials"]["ttm_revenue"] * 0.45, 4)
+    ev_hs = v2_fcf_valuation.evaluate_v2_checkpoint(cp_heavy_saw)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in ev_hs["red_flags"]
+
+    cp_light_saw = _make_v2_checkpoint(fy_history=hist_saw)
+    cp_light_saw["financials"]["fixed_assets"] = round(cp_light_saw["financials"]["ttm_revenue"] * 0.10, 4)
+    ev_ls = v2_fcf_valuation.evaluate_v2_checkpoint(cp_light_saw)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" not in ev_ls["red_flags"]
+
+    # 4) Mid-cycle 10Y rev-scaled FCF cap prevents booming recent FCF from inflating valuation
+    hist_boom = _make_fy_history(10, rev_start=100.0, rev_growth=0.02, ni_margin=0.15, ocf_to_ni=1.10, capex_to_ocf=0.10)
+    for idx in (8, 9):
+        hist_boom[idx]["ocf"] = round(hist_boom[idx]["ocf"] * 2.1, 4)
+        hist_boom[idx]["fcf"] = round(hist_boom[idx]["ocf"] - hist_boom[idx]["capex"], 4)
+    cp_boom = _make_v2_checkpoint(fy_history=hist_boom, ttm_ocf=hist_boom[-1]["ocf"], ttm_capex=hist_boom[-1]["capex"])
+    ev_boom = v2_fcf_valuation.evaluate_v2_checkpoint(cp_boom)
+    assert ev_boom["e_op_fcf"] < hist_boom[-1]["fcf"] * 0.85
+
+
+def test_v26_cash_debt_wc_trap_goodwill_payback_and_refranchising_exemption():
+    # 1) Cash-debt mismatch (存贷双高)
+    cp_cd = _make_v2_checkpoint(
+        fy_history=_make_fy_history(10, rev_start=100.0, ni_margin=0.15),
+        cash_eq=50.0, total_debt=60.0, total_assets=200.0, total_liabilities=100.0, total_equity=100.0,
+        ttm_op=20.0, ttm_int=6.0,
+    )
+    assert "RED_CASH_DEBT_MISMATCH" in v2_fcf_valuation.evaluate_v2_checkpoint(cp_cd)["red_flags"]
+
+    # 2) Working-capital trap: other_receivables / total_assets > 0.08
+    cp_or = _make_v2_checkpoint(fy_history=_make_fy_history(10), total_assets=200.0)
+    cp_or["financials"]["other_receivables"] = 20.0
+    assert "RED_WORKING_CAPITAL_TRAP" in v2_fcf_valuation.evaluate_v2_checkpoint(cp_or)["red_flags"]
+
+    # 3) Working-capital trap: AR+Inv/Rev spikes >= 1.35x median while FCF < 0.65 * NI
+    hist_wc = _make_fy_history(10, rev_start=100.0, rev_growth=0.05, ni_margin=0.20, ocf_to_ni=1.05, capex_to_ocf=0.10)
+    for r in hist_wc:
+        r["accounts_receivable"] = round(r["revenue"] * 0.15, 4)
+        r["inventories"] = round(r["revenue"] * 0.05, 4)
+    cp_wc = _make_v2_checkpoint(
+        fy_history=hist_wc, ttm_ocf=hist_wc[-1]["net_income"] * 0.55, ttm_capex=0.0,
+    )
+    cp_wc["financials"]["accounts_receivable"] = round(cp_wc["financials"]["ttm_revenue"] * 0.25, 4)
+    cp_wc["financials"]["inventories"] = round(cp_wc["financials"]["ttm_revenue"] * 0.10, 4)
+    assert "RED_WORKING_CAPITAL_TRAP" in v2_fcf_valuation.evaluate_v2_checkpoint(cp_wc)["red_flags"]
+
+    # 4) Goodwill payback > 8.5Y with net debt -> RED_GOODWILL_BLOAT
+    cp_gw = _make_v2_checkpoint(
+        fy_history=_make_fy_history(10, rev_start=100.0, rev_growth=0.04, ni_margin=0.15),
+        cash_eq=10.0, total_debt=25.0, goodwill=200.0, intangibles=50.0, total_assets=400.0, total_equity=250.0,
+    )
+    assert "RED_GOODWILL_BLOAT" in v2_fcf_valuation.evaluate_v2_checkpoint(cp_gw)["red_flags"]
+
+    # 5) Chronic revenue decay flagged vs refranchising (margin +5pp & FCF up) exempted
+    hist_dec = _make_fy_history(10, rev_start=100.0, rev_growth=0.03, ni_margin=0.16, ocf_to_ni=1.10, capex_to_ocf=0.10)
+    for i in range(6, 10):
+        hist_dec[i]["revenue"] = round(hist_dec[i - 1]["revenue"] * 0.96, 4)
+        hist_dec[i]["operating_profit"] = round(hist_dec[i]["revenue"] * 0.20, 4)
+        hist_dec[i]["net_income"] = round(hist_dec[i]["revenue"] * 0.16, 4)
+        hist_dec[i]["ocf"] = round(hist_dec[i]["net_income"] * 1.10, 4)
+        hist_dec[i]["capex"] = round(hist_dec[i]["ocf"] * 0.10, 4)
+        hist_dec[i]["fcf"] = round(hist_dec[i]["ocf"] - hist_dec[i]["capex"], 4)
+    assert "RED_CHRONIC_DECAY" in v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_dec))["red_flags"]
+
+    hist_ref = [dict(r) for r in hist_dec]
+    for i in range(6, 10):
+        hist_ref[i]["operating_profit"] = round(hist_ref[i]["revenue"] * 0.30, 4)
+        hist_ref[i]["net_income"] = round(hist_ref[i]["revenue"] * 0.24, 4)
+        hist_ref[i]["ocf"] = round(hist_ref[i]["net_income"] * 1.15, 4)
+        hist_ref[i]["capex"] = round(hist_ref[i]["ocf"] * 0.08, 4)
+        hist_ref[i]["fcf"] = round(hist_ref[i]["ocf"] - hist_ref[i]["capex"], 4)
+    assert "RED_CHRONIC_DECAY" not in v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_ref))["red_flags"]

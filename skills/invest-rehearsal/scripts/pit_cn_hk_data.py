@@ -578,7 +578,27 @@ def extract_cn_hk_checkpoints(
         fc = _safe_float(row.get("FinancialCost"))
         return abs(fc) if fc is not None else 0.0
 
-    def _row_bs_metrics(bs_r: dict[str, Any]) -> dict[str, float]:
+    def _sum_present(*vals: Optional[float]) -> Optional[float]:
+        present = [v for v in vals if v is not None]
+        return sum(present) if present else None
+
+    def _row_gross_profit(row: dict[str, Any]) -> Optional[float]:
+        if market == "cn":
+            rev_v = next((_safe_float(row.get(k)) for k in rev_keys if _safe_float(row.get(k)) is not None), None)
+            cost_v = _safe_float(row.get("OperatingCost"))
+            if rev_v is not None and cost_v is not None:
+                return rev_v - cost_v
+            return _safe_float(row.get("GrossProfit"))
+        gp_v = _safe_float(row.get("GrossProfit"))
+        if gp_v is not None:
+            return gp_v
+        rev_v = next((_safe_float(row.get(k)) for k in rev_keys if _safe_float(row.get(k)) is not None), None)
+        ratio_v = _safe_float(row.get("GrossIncomeRatio"))
+        if rev_v is not None and ratio_v is not None:
+            return rev_v * (ratio_v / 100.0)
+        return None
+
+    def _row_bs_metrics(bs_r: dict[str, Any]) -> dict[str, Optional[float]]:
         if market == "cn":
             cash_raw = _safe_float(bs_r.get("CashEquivalents")) or 0.0
             debt_raw = _safe_float(bs_r.get("InterestBearDebt")) or 0.0
@@ -606,6 +626,29 @@ def extract_cn_hk_checkpoints(
                 gw_raw = _safe_float(bs_r.get("Goodwill")) or 0.0
             intang_raw = _safe_float(bs_r.get("IntangibleAssets")) or 0.0
             lt_inv_raw = _safe_float(bs_r.get("LongtermEquityInvest")) or 0.0
+            bill_acc = _safe_float(bs_r.get("BillAccReceivable"))
+            rec_fin = _safe_float(bs_r.get("ReceivablesFin"))
+            if bill_acc is not None:
+                ar_raw: Optional[float] = bill_acc + (rec_fin or 0.0)
+            else:
+                ar_raw = _sum_present(
+                    _safe_float(bs_r.get("AccountReceivable")),
+                    _safe_float(bs_r.get("NotesReceivable")),
+                    rec_fin,
+                )
+            inv_raw = _safe_float(bs_r.get("Inventories"))
+            prepay_raw = _safe_float(bs_r.get("AdvancePayment"))
+            other_rec_raw = _safe_float(bs_r.get("OtherReceivableED"))
+            if other_rec_raw is None:
+                other_rec_raw = _safe_float(bs_r.get("OtherReceivable"))
+            fa_raw = _sum_present(
+                _safe_float(bs_r.get("TotalFixedAsset")),
+                _safe_float(bs_r.get("TConstruInProcess")),
+            )
+            contract_liab_raw = _sum_present(
+                _safe_float(bs_r.get("ContractLiability")),
+                _safe_float(bs_r.get("AdvanceReceipts")),
+            )
         else:
             cash_raw = _safe_float(bs_r.get("Cash")) or 0.0
             ca_raw = _safe_float(bs_r.get("TotalCurrentAssets")) or 0.0
@@ -644,6 +687,17 @@ def extract_cn_hk_checkpoints(
                 gw_raw = _safe_float(bs_r.get("GoodWill")) or 0.0
             intang_raw = _safe_float(bs_r.get("IntangibleAssets")) or 0.0
             lt_inv_raw = 0.0
+            ar_raw = _safe_float(bs_r.get("TotalAccountReceivable"))
+            if ar_raw is None:
+                ar_raw = _safe_float(bs_r.get("AccountReceivable"))
+            inv_raw = _safe_float(bs_r.get("Inventories"))
+            prepay_raw = _safe_float(bs_r.get("Prepayments"))
+            other_rec_raw = _safe_float(bs_r.get("OtherReceivables"))
+            fa_raw = _sum_present(
+                _safe_float(bs_r.get("FixedAssets")),
+                _safe_float(bs_r.get("ConstruInProcess")),
+            )
+            contract_liab_raw = None
         return {
             "cash_raw": cash_raw,
             "debt_raw": debt_raw,
@@ -657,6 +711,12 @@ def extract_cn_hk_checkpoints(
             "gw_raw": float(gw_raw or 0.0),
             "intang_raw": float(intang_raw or 0.0),
             "lt_inv_raw": float(lt_inv_raw or 0.0),
+            "ar_raw": ar_raw,
+            "inv_raw": inv_raw,
+            "prepay_raw": prepay_raw,
+            "other_rec_raw": other_rec_raw,
+            "fa_raw": fa_raw,
+            "contract_liab_raw": contract_liab_raw,
         }
 
     # Filter candidate filing triggers inside [start_date, end_date]
@@ -695,6 +755,12 @@ def extract_cn_hk_checkpoints(
         ttm_ni, ni_dates = _extract_ytd_ttm(eligible_inc, cur_inc, ni_keys, ni_fb)
         ttm_rev, rev_dates = _extract_ytd_ttm(eligible_inc, cur_inc, rev_keys, rev_fb)
         ttm_op, op_dates = _extract_ytd_ttm(eligible_inc, cur_inc, op_keys, op_fb)
+
+        # Gross profit TTM (CN: Rev - Cost with GrossProfitTTM fallback; HK: GrossProfit or Rev * GrossIncomeRatio / 100)
+        gp_fb = ("GrossProfitTTM",) if market == "cn" else ()
+        inc_gp_aug = [{**r, "_gp": _row_gross_profit(r)} for r in eligible_inc]
+        cur_gp_aug = next((r for r in inc_gp_aug if r["_pe"] == cur_inc["_pe"]), {**cur_inc, "_gp": _row_gross_profit(cur_inc)})
+        ttm_gp, gp_dates = _extract_ytd_ttm(inc_gp_aug, cur_gp_aug, ("_gp",), gp_fb)
 
         # Interest expense TTM strictly via _row_interest
         inc_int_aug = [{**r, "_int_exp": _row_interest(r)} for r in eligible_inc]
@@ -735,12 +801,14 @@ def extract_cn_hk_checkpoints(
                 ocfv = None
                 capv = None
             bs_fy_m = _row_bs_metrics(bal_by_pe[pe_fy]) if pe_fy in bal_by_pe else None
+            gp_fy = _row_gross_profit(fr)
             entry: dict[str, Any] = {
                 "fy": int(pe_fy[:4]),
                 "period_end": pe_fy,
                 "filed": fr["_filed"],
                 "revenue": round(rv / YI, 4),
                 "operating_profit": round((opv or 0.0) / YI, 4),
+                "gross_profit": round(gp_fy / YI, 4) if gp_fy is not None else None,
                 "net_income": round(nv / YI, 4),
             }
             if ocfv is not None:
@@ -749,9 +817,12 @@ def extract_cn_hk_checkpoints(
                 entry["capex"] = round(cap_use / YI, 4)
                 entry["fcf"] = round((ocfv - cap_use) / YI, 4)
             if bs_fy_m is not None:
-                entry["equity"] = round(bs_fy_m["eq_raw"] / YI, 4)
-                entry["total_debt"] = round(bs_fy_m["debt_raw"] / YI, 4)
-                entry["broad_cash"] = round(bs_fy_m["cash_raw"] / YI, 4)
+                entry["equity"] = round(float(bs_fy_m["eq_raw"] or 0.0) / YI, 4)
+                entry["total_debt"] = round(float(bs_fy_m["debt_raw"] or 0.0) / YI, 4)
+                entry["broad_cash"] = round(float(bs_fy_m["cash_raw"] or 0.0) / YI, 4)
+                entry["accounts_receivable"] = round(bs_fy_m["ar_raw"] / YI, 4) if bs_fy_m["ar_raw"] is not None else None
+                entry["inventories"] = round(bs_fy_m["inv_raw"] / YI, 4) if bs_fy_m["inv_raw"] is not None else None
+                entry["fixed_assets"] = round(bs_fy_m["fa_raw"] / YI, 4) if bs_fy_m["fa_raw"] is not None else None
             # Split-normalized FY shares strictly as of filed_date (PIT-safe, non-1-RMB-par override)
             sh_fy_raw = 0.0
             eps_fy = _safe_float(fr.get("BasicEPS"))
@@ -796,7 +867,7 @@ def extract_cn_hk_checkpoints(
         ttm_div_raw = dps_ttm_unadj * shares_raw if shares_raw > 0 else 0.0
 
         used_dates = [
-            d for d in (*ni_dates, *rev_dates, *op_dates, *int_dates, *cf_dates, bs_filed, shares_filed, cur_inc["_filed"])
+            d for d in (*ni_dates, *rev_dates, *op_dates, *gp_dates, *int_dates, *cf_dates, bs_filed, shares_filed, cur_inc["_filed"])
             if d
         ]
         max_filed = max(used_dates) if used_dates else filed_date
@@ -814,6 +885,7 @@ def extract_cn_hk_checkpoints(
                 "ttm_net_income": round((ttm_ni or 0.0) / YI, 4),
                 "ttm_revenue": round((ttm_rev or 0.0) / YI, 4),
                 "ttm_operating_profit": round((ttm_op or 0.0) / YI, 4),
+                "ttm_gross_profit": round(ttm_gp / YI, 4) if ttm_gp is not None else None,
                 "ttm_interest_expense": round(max(0.0, ttm_int or 0.0) / YI, 4),
                 "ttm_ocf": round(ttm_ocf / YI, 4) if ttm_ocf is not None else None,
                 "ttm_capex": round(ttm_capex / YI, 4) if ttm_capex is not None else None,
@@ -821,21 +893,27 @@ def extract_cn_hk_checkpoints(
                 "ttm_dividends": round(max(0.0, ttm_div_raw) / YI, 4),
                 "ttm_buybacks": 0.0,
                 "total_shares": round(shares_raw / YI, 6),
-                "cash_and_equivalents": round(bm["cash_raw"] / YI, 4),
+                "cash_and_equivalents": round(float(bm["cash_raw"] or 0.0) / YI, 4),
                 "short_term_investments": 0.0,
                 "long_term_marketable_securities": 0.0,
-                "long_term_investments": round(bm["lt_inv_raw"] / YI, 4),
+                "long_term_investments": round(float(bm["lt_inv_raw"] or 0.0) / YI, 4),
                 "cash_includes_st": True,
-                "short_term_debt": round(bm["st_debt_raw"] / YI, 4),
-                "long_term_debt": round(bm["lt_debt_raw"] / YI, 4),
-                "total_debt": round(bm["debt_raw"] / YI, 4),
-                "total_assets": round(bm["assets_raw"] / YI, 4),
-                "total_liabilities": round(bm["liab_raw"] / YI, 4),
-                "total_equity": round(bm["eq_raw"] / YI, 4),
-                "goodwill": round(bm["gw_raw"] / YI, 4),
-                "intangibles": round(bm["intang_raw"] / YI, 4),
-                "current_assets": round(bm["ca_raw"] / YI, 4),
-                "current_liabilities": round(bm["cl_raw"] / YI, 4),
+                "short_term_debt": round(float(bm["st_debt_raw"] or 0.0) / YI, 4),
+                "long_term_debt": round(float(bm["lt_debt_raw"] or 0.0) / YI, 4),
+                "total_debt": round(float(bm["debt_raw"] or 0.0) / YI, 4),
+                "total_assets": round(float(bm["assets_raw"] or 0.0) / YI, 4),
+                "total_liabilities": round(float(bm["liab_raw"] or 0.0) / YI, 4),
+                "total_equity": round(float(bm["eq_raw"] or 0.0) / YI, 4),
+                "goodwill": round(float(bm["gw_raw"] or 0.0) / YI, 4),
+                "intangibles": round(float(bm["intang_raw"] or 0.0) / YI, 4),
+                "current_assets": round(float(bm["ca_raw"] or 0.0) / YI, 4),
+                "current_liabilities": round(float(bm["cl_raw"] or 0.0) / YI, 4),
+                "accounts_receivable": round(bm["ar_raw"] / YI, 4) if bm["ar_raw"] is not None else None,
+                "inventories": round(bm["inv_raw"] / YI, 4) if bm["inv_raw"] is not None else None,
+                "prepayments": round(bm["prepay_raw"] / YI, 4) if bm["prepay_raw"] is not None else None,
+                "other_receivables": round(bm["other_rec_raw"] / YI, 4) if bm["other_rec_raw"] is not None else None,
+                "fixed_assets": round(bm["fa_raw"] / YI, 4) if bm["fa_raw"] is not None else None,
+                "contract_liabilities": round(bm["contract_liab_raw"] / YI, 4) if bm["contract_liab_raw"] is not None else None,
             },
             "fy_history": fy_history,
         })

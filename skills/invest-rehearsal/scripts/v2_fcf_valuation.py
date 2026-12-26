@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""V2 FCF-First Three-Tier Valuation Engine (experimental prototype in invest-rehearsal).
+"""V2.6 FCF-First Three-Tier Valuation Engine (with negative-sample exclusion & 8Y cycle proof).
 
 Strictly zero company/ticker hardcoding, zero second-hand ratios, zero static labels.
 All checks and valuation anchors are derived endogenously at each Point-in-Time filing:
-  - Tier 1 (Gate 0): Four Red-Light Exclusions (Option A: pure exclusion of cyclicals/blind-box)
-      * RED_UNPROVEN: < 5 FY track record
-      * RED_FRAGILE_DEBT: net_debt / fcf_3y > 3.5, stressed interest > 35%, high liab/assets, or goodwill bomb
-      * RED_POOR_FCF: low FCF/NI, heavy CapEx/OCF, >= 2 negative-FCF years, or low median FCF ROIC
-      * RED_CYCLICAL_OR_BLIND_BOX: > 30% revenue drop or > 60% NI drop vs prior FY peak
+  - Tier 1 (Gate 0): Asymmetric Pure-Financial Red-Light Exclusions
+      * RED_UNPROVEN: < 8 FY track record
+      * RED_FRAGILE_DEBT: net_debt / fcf_3y > 2.5 (2.8 for ROIC>=25% growing FCF), stressed interest > 35%, high liab/assets, or goodwill bomb
+      * RED_CASH_DEBT_MISMATCH: high cash + high debt + high interest burden
+      * RED_WORKING_CAPITAL_TRAP: high other receivables (>8% TA) or AR+Inv surge vs FCF lag
+      * RED_GOODWILL_BLOAT: excessive goodwill+intangibles payback (>8.5Y) or stagnant equity bloat
+      * RED_POOR_FCF: low FCF/NI, heavy CapEx/OCF (fa/rev<=0.95 cap for high D&A), rolling-3Y FCF<=0, or low ROIC
+      * RED_CYCLICAL_OR_BLIND_BOX: 10Y revenue/profit collapse, any FY loss, persistent margin decay, or asset-heavy FCF sawtooth
+      * RED_CHRONIC_DECAY: >=10% revenue drop below 8Y peak or >3 down-revenue years in 5Y (excl. refranchising)
   - Tier 2 (Gate 1): Moat-Maintenance Health Monitor (INTACT / WATCH / BROKEN)
       * Endogenous quality tier for INTACT companies: FORTRESS vs STANDARD
       * BROKEN triggers buy-block + immediate 100% exit to short-term T-bill cash
-  - Tier 3 (Layer 2): Discounted Free Cash Flow Valuation Anchors
+  - Tier 3 (Layer 2): Discounted Free Cash Flow Valuation Anchors (capped by 10Y rev-scaled median FCF)
       * V_stay  = zero-growth FCF perpetuity (with R1 interest dedup) + conservative cash/investments
       * V_comp  = V_stay + alpha * (5Y conservative FCF DCF - V_stay)
       * V_mania = R4 3Y FCF-return hurdle trim anchor (FORTRESS retains 50% core floor)
@@ -84,6 +88,10 @@ def _norm_fy_history(fy_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "total_debt": debt,
             "broad_cash": cash,
             "shares_norm": sh_norm,
+            "gross_profit": r.get("gross_profit"),
+            "accounts_receivable": r.get("accounts_receivable"),
+            "inventories": r.get("inventories"),
+            "fixed_assets": r.get("fixed_assets"),
         })
     rows.sort(key=lambda x: x["fy"])
     return rows
@@ -100,7 +108,7 @@ def evaluate_v2_checkpoint(
     rf = float(rf_10y if rf_10y is not None else (checkpoint.get("rf_10y") or 0.03))
     hist_all = _norm_fy_history(checkpoint.get("fy_history") or [])
     hist_10 = hist_all[-10:]
-    win = hist_all[-8:]
+    win = hist_10
 
     shares = float(fin.get("total_shares") or 0.0)
     ttm_rev = float(fin.get("ttm_revenue") or (win[-1]["revenue"] if win else 0.0))
@@ -145,6 +153,9 @@ def evaluate_v2_checkpoint(
     current_assets = float(fin.get("current_assets") or 0.0)
     goodwill = max(0.0, float(fin.get("goodwill") or 0.0))
     intangibles = max(0.0, float(fin.get("intangibles") or 0.0))
+    gw_intang = goodwill + intangibles
+    fa_val = fin.get("fixed_assets")
+    fa_to_rev = (float(fa_val) / ttm_rev) if (isinstance(fa_val, (int, float)) and ttm_rev > 0.0) else None
 
     # Long-horizon FCF metrics (self-computed from primary 3-statement history)
     sum_ni = sum(r["net_income"] for r in win)
@@ -154,6 +165,8 @@ def evaluate_v2_checkpoint(
     neg_fcf_years = sum(1 for r in win if r["fcf"] <= 0.0)
     recent_neg_fcf = sum(1 for r in win[-5:] if r["fcf"] <= 0.0)
     fcf_3y = statistics.median([r["fcf"] for r in win[-3:]]) if win else ttm_fcf
+    fcf_med_full = statistics.median([r["fcf"] for r in win]) if win else ttm_fcf
+    rev_med_full = statistics.median([r["revenue"] for r in win]) if win else ttm_rev
     fcf_to_ni = (sum_fcf / sum_ni) if sum_ni > 0 else -1.0
     capex_to_ocf = (sum_capex / sum_ocf) if sum_ocf > 0 else 99.0
     net_debt_to_fcf = (net_debt / fcf_3y) if (net_debt > 0 and fcf_3y > 0) else (99.0 if net_debt > 0 else 0.0)
@@ -168,9 +181,9 @@ def evaluate_v2_checkpoint(
     rev_cagr = _cagr(win[0]["revenue"], win[-1]["revenue"], span_n) if len(win) >= 2 else None
     fcf_cagr = _cagr(win[0]["fcf"], win[-1]["fcf"], span_n) if len(win) >= 2 else None
 
-    # Tier 1: Gate 0 — Four Red-Light Exclusions
+    # Tier 1: Gate 0 — V2.6 Asymmetric Pure-Financial Red-Light Exclusions
     red_flags: list[str] = []
-    if len(hist_all) < 5:
+    if len(hist_all) < 8:
         red_flags.append("RED_UNPROVEN")
 
     sum_rev = sum(r["revenue"] for r in win)
@@ -198,7 +211,8 @@ def evaluate_v2_checkpoint(
     if net_debt > 0.0:
         stressed_int = max(ttm_int, total_debt * (max(0.0, rf) + 0.025))
         coverage_base = max(fcf_3y + ttm_int, ttm_op, 0.0)
-        high_nd = fcf_3y <= 0.0 or (net_debt / fcf_3y > 3.5)
+        nd_limit = 2.8 if (median_fcf_roic >= 0.25 and ttm_fcf >= 0.95 * fcf_3y) else 2.5
+        high_nd = fcf_3y <= 0.0 or (net_debt / fcf_3y > nd_limit)
         high_int = coverage_base <= 0.0 or (stressed_int > 0.35 * coverage_base)
         high_lev_assets = (
             total_assets > 0.0
@@ -208,13 +222,50 @@ def evaluate_v2_checkpoint(
         )
         goodwill_bomb = (
             total_equity > 0.0
-            and (goodwill + intangibles) > 0.85 * total_equity
+            and gw_intang > 0.85 * total_equity
             and (fcf_3y <= 0.0 or net_debt / fcf_3y > 2.0)
-            and (fcf_3y <= 0.0 or (goodwill + intangibles) > 4.0 * fcf_3y or median_fcf_roic < 0.20)
+            and (fcf_3y <= 0.0 or gw_intang > 4.0 * fcf_3y or median_fcf_roic < 0.20)
         )
         fragile_debt_net = high_nd or high_int or high_lev_assets or goodwill_bomb
     if heavy_liab_slow_turn or fragile_debt_net:
         red_flags.append("RED_FRAGILE_DEBT")
+
+    # Cash-debt mismatch (存贷双高)
+    if total_assets > 0.0 and net_debt > 0.0:
+        base_cov = max(ttm_op, ttm_ni, 1e-6)
+        if (broad_cash / total_assets >= 0.15) and (total_debt >= 0.70 * broad_cash) and (ttm_int / base_cov > 0.20):
+            red_flags.append("RED_CASH_DEBT_MISMATCH")
+
+    # Working-capital trap (risk-scan v2.0 primary fields; skipped cleanly when None)
+    if total_assets > 0.0 and ttm_rev > 0.0:
+        or_val = fin.get("other_receivables")
+        if isinstance(or_val, (int, float)) and (float(or_val) / total_assets > 0.08):
+            red_flags.append("RED_WORKING_CAPITAL_TRAP")
+        else:
+            ar_now = fin.get("accounts_receivable")
+            inv_now = fin.get("inventories")
+            if isinstance(ar_now, (int, float)) or isinstance(inv_now, (int, float)):
+                wc_now = (float(ar_now or 0.0) + float(inv_now or 0.0)) / ttm_rev
+                hist_wc = [
+                    (float(r["accounts_receivable"] or 0.0) + float(r["inventories"] or 0.0)) / r["revenue"]
+                    for r in win[:-1]
+                    if r["revenue"] > 0.0 and (r["accounts_receivable"] is not None or r["inventories"] is not None)
+                ]
+                if len(hist_wc) >= 3:
+                    med_wc = statistics.median(hist_wc)
+                    if med_wc > 0.0 and wc_now >= 1.35 * med_wc and wc_now >= 0.20 and ttm_fcf < 0.65 * max(ttm_ni, 1e-6):
+                        red_flags.append("RED_WORKING_CAPITAL_TRAP")
+
+    # Goodwill payback & stagnant M&A bloat (spares buyback-shrunk equity leaders)
+    if gw_intang > 0.0:
+        gw_pay = (gw_intang / fcf_med_full) if fcf_med_full > 0.0 else 99.0
+        if gw_pay > 8.5 and (median_fcf_roic < 0.22 or net_debt > 0.0):
+            red_flags.append("RED_GOODWILL_BLOAT")
+        elif total_equity > 0.0 and (gw_intang / total_equity > 0.80):
+            rev_5y_chg = ((win[-1]["revenue"] / win[-6]["revenue"] - 1.0) if (len(win) >= 6 and win[-6]["revenue"] > 0) else 0.0)
+            nd_gw_pay = ((gw_intang + net_debt) / fcf_med_full) if fcf_med_full > 0.0 else 99.0
+            if rev_5y_chg <= 0.0 or (nd_gw_pay > 6.5 and median_fcf_roic < 0.22):
+                red_flags.append("RED_GOODWILL_BLOAT")
 
     if win:
         op_margin = (
@@ -234,16 +285,18 @@ def evaluate_v2_checkpoint(
             and (rev_cagr is not None and rev_cagr >= 0.08)
         )
         ocf_to_ni = (sum_ocf / sum_ni) if sum_ni > 0.0 else 0.0
+        fa_ok_cc = True if fa_to_rev is None else (fa_to_rev <= 0.95)
         cash_cow_high_da = (
             ocf_to_ni >= 2.10
             and fcf_to_ni >= 0.60
             and (net_debt <= 0.0 or (fcf_3y > 0.0 and net_debt / fcf_3y <= 1.0))
             and op_margin >= 0.14
-            and capex_to_ocf <= 0.74
+            and capex_to_ocf <= 0.72
             and recent_neg_fcf <= 1
             and ttm_fcf > 0.0
             and fcf_3y > 0.0
             and median_fcf_roic >= 0.085
+            and fa_ok_cc
         )
         wc_timing_strong_cum_fcf = (
             fcf_to_ni >= 0.90
@@ -254,7 +307,7 @@ def evaluate_v2_checkpoint(
             and neg_fcf_years <= 3
             and recent_neg_fcf <= 2
         )
-        eff_cap_limit = 0.74 if cash_cow_high_da else 0.60
+        eff_cap_limit = 0.72 if cash_cow_high_da else 0.60
         eff_roic_min = 0.085 if cash_cow_high_da else 0.10
         too_many_neg_fcf = (
             False
@@ -265,6 +318,11 @@ def evaluate_v2_checkpoint(
                 or (neg_fcf_years >= 2 and fcf_to_ni < 0.80)
             )
         )
+        roll3_fail = (
+            (not wc_timing_strong_cum_fcf)
+            and len(hist_10) >= 3
+            and any((hist_10[i]["fcf"] + hist_10[i + 1]["fcf"] + hist_10[i + 2]["fcf"]) <= 0.0 for i in range(len(hist_10) - 2))
+        )
         if (
             sum_ni <= 0.0
             or sum_fcf <= 0.0
@@ -273,14 +331,35 @@ def evaluate_v2_checkpoint(
             or capex_to_ocf > eff_cap_limit
             or too_many_neg_fcf
             or median_fcf_roic < eff_roic_min
+            or roll3_fail
         ):
             red_flags.append("RED_POOR_FCF")
 
-    # Option A: exclude commodity / cyclical / blind-box boom-bust histories (full 10Y cycle memory)
+    # Option A+: exclude commodity / cyclical / blind-box boom-bust histories, persistent margin decay & asset-heavy FCF sawtooth
     pk_rev = pk_op = pk_ni = pk_fcf = 0.0
     severe_ni_years = 0
     cyclical_crash = False
+    margins_y: list[float] = []
+    fcf_ms_y: list[float] = []
+    prev_op_m: Optional[float] = None
+    prev_fcf_m: Optional[float] = None
     for r in hist_10:
+        rv = r["revenue"]
+        m_cur = (
+            (r["operating_profit"] / rv)
+            if (r["op_reported"] and rv > 0.0 and r["operating_profit"] != 0.0)
+            else ((r["net_income"] / rv) if rv > 0.0 else 0.0)
+        )
+        fm_cur = (r["fcf"] / rv) if rv > 0.0 else 0.0
+        if rv > 0.0:
+            margins_y.append(m_cur)
+            fcf_ms_y.append(fm_cur)
+        if prev_op_m is not None and prev_fcf_m is not None:
+            if prev_op_m > 0.05 and m_cur < 0.65 * prev_op_m and prev_fcf_m > 0.02 and fm_cur < 0.60 * prev_fcf_m:
+                cyclical_crash = True
+                break
+        prev_op_m, prev_fcf_m = m_cur, fm_cur
+
         rev_drop = pk_rev > 0.0 and r["revenue"] < 0.70 * pk_rev
         op_loss = r["op_reported"] and pk_op > 0.0 and r["operating_profit"] <= 0.0
         ni_loss = pk_ni > 0.0 and r["net_income"] <= 0.0
@@ -301,13 +380,45 @@ def evaluate_v2_checkpoint(
             pk_op = max(pk_op, r["operating_profit"])
         pk_ni = max(pk_ni, r["net_income"])
         pk_fcf = max(pk_fcf, r["fcf"])
+    if not cyclical_crash and hist_10:
+        if any(r["net_income"] <= 0.0 or (r["op_reported"] and r["operating_profit"] < 0.0) for r in hist_10):
+            cyclical_crash = True
     if not cyclical_crash and pk_ni > 0.0 and pk_rev > 0.0:
         ttm_core_loss = (ttm_ni <= 0.0) and (ttm_op <= 0.0 or ttm_fcf <= 0.0)
         ttm_rev_collapse = (ttm_rev > 0.0 and ttm_rev < 0.65 * pk_rev) and (pk_fcf > 0.0 and ttm_fcf < 0.60 * pk_fcf)
         if ttm_core_loss or ttm_rev_collapse:
             cyclical_crash = True
+    # Structural persistent margin decay (spares 1-year DOJ/tax charges on MCO/V/JNJ/PG)
+    if not cyclical_crash and len(margins_y) >= 6:
+        pk_m = max(margins_y[:-2])
+        med_last3_m = statistics.median(margins_y[-3:])
+        if pk_m > 0.0 and med_last3_m < 0.70 * pk_m and (pk_m - med_last3_m) >= 0.03:
+            cyclical_crash = True
+    # Asset-heavy FCF margin sawtooth (heavy_only_fa: fa_to_rev >= 0.30)
+    if not cyclical_crash and len(fcf_ms_y) >= 6 and fa_to_rev is not None and fa_to_rev >= 0.30:
+        pos_fms = [x for x in fcf_ms_y if x > 0.0]
+        if len(pos_fms) >= 5 and max(pos_fms) > 2.3 * min(pos_fms):
+            for i in range(1, len(fcf_ms_y)):
+                pk_fm = max(fcf_ms_y[:i])
+                if pk_fm > 0.05 and fcf_ms_y[i] < 0.58 * pk_fm:
+                    cyclical_crash = True
+                    break
     if cyclical_crash:
         red_flags.append("RED_CYCLICAL_OR_BLIND_BOX")
+
+    # Chronic revenue decay (with refranchising exemption when margin expands >= +5pp and FCF holds)
+    if len(hist_10) >= 6:
+        revs_10 = [r["revenue"] for r in hist_10]
+        pk_r8 = max(revs_10[-8:]) if len(revs_10) >= 8 else max(revs_10)
+        down5 = sum(1 for i in range(max(1, len(revs_10) - 5), len(revs_10)) if revs_10[i] < revs_10[i - 1])
+        fcf_first3 = statistics.median([r["fcf"] for r in hist_10[:3]])
+        is_refranchising = (
+            len(margins_y) >= 6
+            and (statistics.median(margins_y[-2:]) >= statistics.median(margins_y[:3]) + 0.05)
+            and (fcf_first3 > 0.0 and fcf_3y >= 1.05 * fcf_first3)
+        )
+        if ((pk_r8 > 0.0 and ttm_rev < 0.90 * pk_r8) or (down5 > 3)) and not is_refranchising:
+            red_flags.append("RED_CHRONIC_DECAY")
 
     qualified = len(red_flags) == 0
 
@@ -389,12 +500,14 @@ def evaluate_v2_checkpoint(
     fcf_ps_cagr = total_org_cagr + share_shrink_cagr
     g_org = _clamp(fcf_ps_cagr, 0.0, 0.14)
 
-    # Tier 3: Layer 2 — Discounted FCF Valuation Anchors (V_stay, V_comp, V_mania)
+    # Tier 3: Layer 2 — Discounted FCF Valuation Anchors (capped by rev-scaled 10Y median FCF)
     if win:
         fcf_mean3 = sum(r["fcf"] for r in win[-3:]) / len(win[-3:])
         fcf_base = float(statistics.median([win[-1]["fcf"], ttm_fcf, fcf_mean3]))
     else:
         fcf_base = ttm_fcf
+    if fcf_base > 0.0 and fcf_med_full > 0.0 and rev_med_full > 0.0 and ttm_rev > 0.0:
+        fcf_base = min(fcf_base, fcf_med_full * _clamp(ttm_rev / rev_med_full, 0.80, 3.0) * 1.35)
 
     result: dict[str, Any] = {
         "mode": mode,
