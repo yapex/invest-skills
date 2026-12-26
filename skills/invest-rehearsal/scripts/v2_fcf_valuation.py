@@ -173,9 +173,18 @@ def evaluate_v2_checkpoint(
     if len(hist_all) < 5:
         red_flags.append("RED_UNPROVEN")
 
+    sum_rev = sum(r["revenue"] for r in win)
+    custodial_cash_machine = (
+        net_debt <= 0.0
+        and ttm_rev > 0.0
+        and (ttm_fcf / ttm_rev >= 0.30)
+        and sum_rev > 0.0
+        and (sum_fcf / sum_rev >= 0.25)
+    )
     heavy_liab_slow_turn = (
         total_assets > 0.0
         and (total_liabilities / total_assets > 0.78)
+        and not custodial_cash_machine
         and (
             ttm_rev <= 0.0
             or (

@@ -896,3 +896,31 @@ def test_v23_high_liability_fast_turn_buyback_compounder_not_false_flagged():
     ev = v2_fcf_valuation.evaluate_v2_checkpoint(cp)
     assert "RED_FRAGILE_DEBT" not in ev["red_flags"]
     assert ev["qualified"] is True
+
+
+def test_v24_zero_net_debt_high_fcf_margin_custodial_platform_not_flagged_fragile_debt():
+    # Clearinghouse / exchange template: client margin assets+liabilities sit on both sides
+    # (TL/TA=88%, TL/Rev=18x, (CA-Cash)/Rev=12x), yet net_debt == 0 and FCF/Rev > 50%.
+    hist = _make_fy_history(
+        years=8, rev_start=120.0, rev_growth=0.08, ni_margin=0.55,
+        ocf_to_ni=1.08, capex_to_ocf=0.08,
+        equity_val=450.0, debt_val=5.0, cash_val=1500.0,
+    )
+    cp = _make_v2_checkpoint(
+        fy_history=hist,
+        ttm_rev=220.0,
+        ttm_op=160.0,
+        ttm_ni=125.0,
+        ttm_ocf=140.0,
+        ttm_capex=12.0,
+        cash_eq=1500.0,
+        total_debt=5.0,
+        total_assets=4500.0,
+        total_liabilities=4000.0,
+        total_equity=500.0,
+        ca=4200.0,
+        cl=3900.0,
+    )
+    ev = v2_fcf_valuation.evaluate_v2_checkpoint(cp)
+    assert "RED_FRAGILE_DEBT" not in ev["red_flags"]
+    assert ev["qualified"] is True
