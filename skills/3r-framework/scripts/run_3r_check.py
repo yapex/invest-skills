@@ -208,7 +208,32 @@ def run_core_calculators(
         print(f"\n[汇总] {len(failed)}/{total} 个核心计算器失败：{summary}", file=sys.stderr)
         return 1
     print(f"\n[汇总] {total}/{total} 个核心计算器全部完成。")
+    _print_combs_15x_crosscheck(bundle_path, fx=fx, shares=shares)
     return 0
+
+
+def _print_combs_15x_crosscheck(
+    bundle_path: Path,
+    *,
+    fx: float | None = None,
+    shares: float | None = None,
+) -> None:
+    """Print non-fatal parallel Combs 15x normalized operating FCF cross-check anchor."""
+    print(f"\n{'=' * 12} [补充] 巴菲特/康姆斯 15x 归一化经营 FCF 交叉校验 {'=' * 12}")
+    try:
+        import combs_fcf_screen  # noqa: E402
+        doc = load_bundle(bundle_path)
+        sh_yi = (float(shares) / YI) if (shares is not None and shares > 0) else None
+        res = combs_fcf_screen.screen_bundle(doc, rf_10y=0.03, fx_override=fx, shares_override_yi=sh_yi)
+        flags = ", ".join(res["red_flags"]) if res["red_flags"] else "无"
+        print(
+            f"分桶={res['bucket']} | 档位={res['quality_tier']} | 护城河={res['moat_status']} | "
+            f"归一化经营FCF={res['e_op_c_yi']} | 12x击球线={res['watch_12x_quote']} | "
+            f"合理上限({res['buy_mult']}x)={res['fair_buy_line_quote']} | 15x上限={res['cap_15x_quote']} | "
+            f"红灯={flags}"
+        )
+    except Exception as exc:
+        print(f"交叉校验跳过：{exc}")
 
 
 def main() -> int:

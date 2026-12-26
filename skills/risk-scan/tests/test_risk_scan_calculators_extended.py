@@ -34,6 +34,7 @@ def _load_calc(alias, filename):
 
 calc_solvency = _load_calc("rs_ext_calc_solvency", "calc_solvency.py")
 calc_fin_sub_ocf = _load_calc("rs_ext_calc_fin_sub_ocf", "calc_fin_sub_ocf.py")
+calc_layer1_signals = _load_calc("rs_ext_calc_layer1_signals", "calc_layer1_signals.py")
 
 
 def _run_cli(script, *args, env=None):
@@ -1146,5 +1147,78 @@ def test_v2_0_1_run_bundle_annualizes_q3_yield_and_blocks_contaminated_core_prof
     ps = r_miss["layer1_signals"]["profit_structure"]
     assert ps["core_share"] is None
     assert ps["verdict"] == "无法判断"
+
+
+def test_value_trap_guards_check_and_run_bundle_integration():
+    """Phase 2.2: V2.6.2 goodwill payback (buyback-shrink exempt), heavy-asset sawtooth, insurer gate."""
+    assert hasattr(calc_layer1_signals, "value_trap_guards_check")
+
+    # 1) Buyback-shrunk net-cash high-ROIC leader spared goodwill/equity false alarm
+    g_exempt = calc_layer1_signals.value_trap_guards_check(
+        goodwill=110.0,
+        intangibles=0.0,
+        total_equity=100.0,
+        cash=150.0,
+        ibd=20.0,
+        fcf_series={"FY2021": 28.0, "FY2022": 30.0, "FY2023": 32.0, "FY2024": 33.0, "FY2025": 35.0},
+        rev_series={"FY2021": 100.0, "FY2022": 108.0, "FY2023": 115.0, "FY2024": 122.0, "FY2025": 130.0},
+        fixed_assets=12.0,
+        median_fcf_roic=0.28,
+        industry="消费电子",
+    )
+    assert g_exempt["goodwill_fcf_payback"]["verdict"] == "通过"
+    assert g_exempt["goodwill_fcf_payback"]["buyback_equity_shrink_exempt"] is True
+    assert g_exempt["heavy_asset_fcf_sawtooth"]["verdict"] == "不适用"
+    assert g_exempt["financial_insurer_gate"]["is_financial_or_insurer"] is False
+    assert g_exempt["financial_insurer_gate"]["verdict"] == "通过"
+
+    # 2) Leveraged M&A goodwill bloat flagged
+    g_gw = calc_layer1_signals.value_trap_guards_check(
+        goodwill=320.0,
+        intangibles=30.0,
+        total_equity=250.0,
+        cash=10.0,
+        ibd=90.0,
+        fcf_series={"FY2021": 30.0, "FY2022": 31.0, "FY2023": 29.0, "FY2024": 30.0, "FY2025": 32.0},
+        rev_series={"FY2021": 100.0, "FY2022": 102.0, "FY2023": 103.0, "FY2024": 104.0, "FY2025": 105.0},
+        fixed_assets=15.0,
+        median_fcf_roic=0.14,
+        industry="软件服务",
+    )
+    assert g_gw["goodwill_fcf_payback"]["verdict"] == "不合格"
+
+    # 3) Heavy-asset FCF margin sawtooth flagged
+    g_saw = calc_layer1_signals.value_trap_guards_check(
+        goodwill=0.0,
+        intangibles=0.0,
+        total_equity=100.0,
+        cash=20.0,
+        ibd=10.0,
+        fcf_series={"FY2020": 20.0, "FY2021": 7.0, "FY2022": 22.0, "FY2023": 8.0, "FY2024": 21.0, "FY2025": 9.0},
+        rev_series={"FY2020": 100.0, "FY2021": 100.0, "FY2022": 100.0, "FY2023": 100.0, "FY2024": 100.0, "FY2025": 100.0},
+        fixed_assets=45.0,
+        industry="制造设备",
+    )
+    assert g_saw["heavy_asset_fcf_sawtooth"]["verdict"] == "不合格"
+
+    # 4) Insurer / Managed Health Care gate flagged
+    g_ins = calc_layer1_signals.value_trap_guards_check(industry="Managed Health Care", company="Plan Corp")
+    assert g_ins["financial_insurer_gate"]["is_financial_or_insurer"] is True
+    assert g_ins["financial_insurer_gate"]["verdict"] == "关注"
+
+    g_ins_cn = calc_layer1_signals.value_trap_guards_check(industry="医疗保险")
+    assert g_ins_cn["financial_insurer_gate"]["is_financial_or_insurer"] is True
+
+    # 5) run_bundle.py integration preserves [1/8]..[8/8] and emits value_trap_guards
+    p_json = _run_cli(CALC_DIR / "run_bundle.py", SAMPLE_BUNDLE, "--json")
+    assert p_json.returncode == 0, p_json.stderr
+    data = json.loads(p_json.stdout)
+    assert "value_trap_guards" in data["layer1_signals"]
+
+    p_txt = _run_cli(CALC_DIR / "run_bundle.py", SAMPLE_BUNDLE)
+    assert p_txt.returncode == 0, p_txt.stderr
+    assert "[8/8] Layer 1 自动体检" in p_txt.stdout
+    assert "价值陷阱门:" in p_txt.stdout
+
 
 

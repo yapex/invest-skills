@@ -1789,6 +1789,106 @@ def test_3r_hydrate_appendix_reverse_dcf_command_matches_body_under_r1_net_cash(
     assert res["dcf"]["implied_g_10y"] in p_igr.stdout
 
 
+def test_run_3r_check_and_fastpath_include_combs_15x_parallel_crosscheck(tmp_path: Path) -> None:
+    """2A: run_3r_check keeps 6/6 summary AND prints parallel Combs 15x normalized FCF cross-check."""
+    p_chk = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "run_3r_check.py"), str(SAMPLE_BUNDLE)],
+        capture_output=True,
+        text=True,
+    )
+    assert p_chk.returncode == 0, p_chk.stderr
+    assert "6/6 个核心计算器全部完成" in p_chk.stdout
+    assert "[补充] 巴菲特/康姆斯 15x 归一化经营 FCF 交叉校验" in p_chk.stdout
+
+    dossier_core_dir = SKILL_DIR.parent / "invest-shared" / "scripts"
+    if str(dossier_core_dir) not in sys.path:
+        sys.path.insert(0, str(dossier_core_dir))
+    import dossier_core
+
+    out_dir = tmp_path / "compiled_2a"
+    out_dir.mkdir()
+    dossier = dossier_core.build_shared_dossier(SAMPLE_BUNDLE, period="FY2026H1")
+    dossier_path = out_dir / "dossier.json"
+    dossier_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    c_proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "compile_ring.py"),
+            "--bundle", str(SAMPLE_BUNDLE),
+            "--dossier", str(dossier_path),
+            "--out-dir", str(out_dir),
+            "--period", "FY2026H1",
+            "--json",
+        ],
+        capture_output=True, text=True,
+    )
+    assert c_proc.returncode == 0, c_proc.stderr
+    summary = json.loads((out_dir / "precalc" / "3r_summary.json").read_text(encoding="utf-8"))
+    assert "combs_15x_crosscheck" in summary
+    assert summary["combs_15x_crosscheck"]["fair_buy_line_quote"] is not None
+
+    brief = (out_dir / "brief_3r.md").read_text(encoding="utf-8")
+    assert "## 巴菲特/康姆斯 15x 周期归一化经营 FCF 并列校验线" in brief
+    assert "一次性治愈" in brief or "专利悬崖" in brief
+    assert "按人头" in brief or "年度比稿" in brief
+
+    # Inflate DCF owner_earnings_base so DCF fair_ps exceeds normalized 15x FCF ceiling
+    jp = tmp_path / "judgment_2a.md"
+    jp.write_text(
+        """<!-- BLOCK: meta -->
+```json
+{"tier_label": "合格（标准配置）", "headline": "商业模式稳健，高估值须核对溢价依据。", "pricing_grade": "B 级"}
+```
+<!-- BLOCK: valuation_params -->
+```json
+{"owner_earnings_base": 80.0, "g1": [0.06, 0.09, 0.12], "g2": 0.03, "risk_tier": "core", "rf": 0.02, "certainty": "normal", "payout": 0.50, "base_reason": "测试高溢价触发交叉校验。"}
+```
+<!-- BLOCK: summary_table_rows -->
+| 1. 存在性（B1） | 下游核心需求稳态 | ✅ | 十年营收增长 | H1（2026–2027 年） |
+| 2. 独占与提价（B2/B3） | 壁垒稳固 | ✅ | 毛利率稳健 | H2（年度监测） |
+| 3. 含金量与回报（B4/B5） | 现金流良好 | ✅ | 净现比超 1.0 | H3（2027 年） |
+| 4. Right People（P1/P2） | 资本配置清晰 | ✅ | 持续分红 | H4（股东会） |
+<!-- BLOCK: business -->
+- **M0 赚钱机制**：向核心客户供应高粘性主力产品并收取稳定差价（✅）。
+<!-- BLOCK: pricing_power -->
+- **B3 提价权（危机压力测试）**：**B 级**。毛利率稳定在 37% 以上（✅）。
+<!-- BLOCK: moat_and_roic -->
+- **B4–B5 含金量与复利引擎**：自由现金流稳健，无杠杆回报高于 15%（✅）。
+<!-- BLOCK: people -->
+- **P1 十年资本配置总账**：持续现金分红，股权激励（SBC）稀释可控（✅）。
+<!-- BLOCK: price_narrative -->
+理想买入区间 **{{dcf.buy_zone}}**，中性每股 {{dcf.neutral_ps}}，隐含增速 {{dcf.implied_g_10y}}，极端高估线 {{dcf.sell_extreme}}。
+<!-- BLOCK: falsify_rows -->
+| H1 | 毛利率 | 连续 2 年低于 32% | FY2027 年报 | 触及红线卖出 |
+| H2 | 自由现金流转化 | 净现比低于 0.70 | FY2027 年报 | 联动排雷 |
+| H3 | 资本配置 | 分红回购低于自由现金流 30% | FY2027 年报 | 逻辑坏卖出 |
+""",
+        encoding="utf-8",
+    )
+    rp = tmp_path / "report_2a.md"
+    hp = subprocess.run(
+        [
+            sys.executable, str(SCRIPTS_DIR / "hydrate_ring.py"),
+            "--dossier", str(dossier_path),
+            "--judgment", str(jp),
+            "--out", str(rp),
+            "--mode", "local",
+            "--run-lint",
+            "--json",
+        ],
+        capture_output=True, text=True,
+    )
+    assert hp.returncode == 0, hp.stdout + hp.stderr
+    hres = json.loads(hp.stdout)
+    assert hres["failed_codes"] == []
+    assert hres["warn_codes"] == []
+    md_txt = rp.read_text(encoding="utf-8")
+    assert "[康姆斯 15x 交叉校验]" in md_txt
+    assert "超出" in md_txt and "护城河溢价理由" in md_txt
+
+
+
 
 
 

@@ -447,11 +447,51 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
     for p_k, adj_v in adj_ocf_map.items():
         if p_k in ocf_fy_map:
             ocf_fy_map[p_k] = adj_v
+    capex_fy_map = _fy_dict("capital_expenditure")
+    fcf_fy_map = {
+        p_k: ocf_fy_map[p_k] - abs(capex_fy_map[p_k])
+        for p_k in ocf_fy_map
+        if p_k in capex_fy_map
+    }
     cash_div = calc_layer1_signals.cash_profit_and_dividend_check(
         ocf_series=ocf_fy_map,
         np_series=_fy_dict("net_profit"),
-        capex_series=_fy_dict("capital_expenditure"),
+        capex_series=capex_fy_map,
         div_series=_fy_dict("dividends_paid"),
+    )
+
+    eq_fy = _fy_dict("total_equity")
+    ibd_fy = _fy_dict("interest_bearing_debt")
+    cash_fy = _fy_dict("cash_and_equivalents")
+    roic_samples = []
+    for p_k, fcf_v in fcf_fy_map.items():
+        eq_v = eq_fy.get(p_k)
+        rv_v = rev_fy_map.get(p_k) or 0.0
+        if eq_v is None:
+            continue
+        ic_v = max(eq_v + (ibd_fy.get(p_k) or 0.0) - (cash_fy.get(p_k) or 0.0), abs(eq_v) * 0.25, rv_v * 0.06, 1e-4)
+        roic_samples.append(fcf_v / ic_v)
+    med_roic = None
+    if roic_samples:
+        rs = sorted(roic_samples)
+        rn = len(rs)
+        med_roic = rs[rn // 2] if rn % 2 == 1 else (rs[rn // 2 - 1] + rs[rn // 2]) / 2.0
+
+    meta = bundle.get("meta") or {}
+    trap_guards = calc_layer1_signals.value_trap_guards_check(
+        goodwill=_latest_val("goodwill", latest_p) if latest_p else None,
+        intangibles=_latest_val("intangible_assets", latest_p) if latest_p else None,
+        total_equity=_latest_val("total_equity", latest_p) if latest_p else None,
+        cash=_latest_val("cash_and_equivalents", latest_p) if latest_p else None,
+        ibd=_latest_val("interest_bearing_debt", latest_p) if latest_p else None,
+        fcf_series=fcf_fy_map,
+        rev_series=rev_fy_map,
+        fixed_assets=_latest_val("fixed_assets", latest_p) if latest_p else None,
+        median_fcf_roic=med_roic,
+        industry=str(meta.get("industry") or ""),
+        sector=str(meta.get("sector") or ""),
+        sub_industry=str(meta.get("sub_industry") or ""),
+        company=str(meta.get("company") or ""),
     )
 
     return {
@@ -460,6 +500,7 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
         "asset_divergence": asset_div,
         "profit_structure": profit_struct,
         "cash_profit_dividend": cash_div,
+        "value_trap_guards": trap_guards,
     }
 
 
@@ -738,6 +779,17 @@ def _print(r):
         f"  净现比与分红: 净现比(近3年) {ocf_np_tail}（{cpd.get('ocf_np_verdict', '—')}）"
         f" · 分红({div.get('period') or '—'}) 分红率 {_fmt(div.get('payout_ratio'), pct=True)} · FCF覆盖 {_fmt(div.get('fcf_coverage'))}（{div.get('verdict', '—')}）"
     )
+    vtg = l1.get("value_trap_guards") or {}
+    if vtg:
+        gw_g = vtg.get("goodwill_fcf_payback") or {}
+        saw_g = vtg.get("heavy_asset_fcf_sawtooth") or {}
+        fin_g = vtg.get("financial_insurer_gate") or {}
+        ex_tag = "(回购缩表免疫)" if gw_g.get("buyback_equity_shrink_exempt") else ""
+        print(
+            f"  价值陷阱门: 商誉偿付 {_fmt(gw_g.get('payback_years'))}年{ex_tag}（{gw_g.get('verdict', '—')}）"
+            f" · 重资产FCF锯齿 峰谷比 {_fmt(saw_g.get('peak_to_trough_ratio'))}（{saw_g.get('verdict', '—')}）"
+            f" · 类金融/医保门={'命中' if fin_g.get('is_financial_or_insurer') else '否'}（{fin_g.get('verdict', '—')}）"
+        )
     if r.get("warnings"):
         print("异常告警:")
         for w in r["warnings"]:

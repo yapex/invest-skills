@@ -488,6 +488,25 @@ def _render_appendix(
             f"- 估值基数说明：{val_params.get('base_reason', '常态化股东盈余')}；中性总现值 {res['vals'][1]:.2f} {amt_unit}，每股 {raw_info['neutral_ps']}，理想买入区间 {raw_info['buy_zone']}{nc_note}。",
         ])
 
+    cc = summary.get("combs_15x_crosscheck") or {}
+    if cc and cc.get("fair_buy_line_quote") is not None:
+        cc_fair = float(cc["fair_buy_line_quote"])
+        cc_15 = cc.get("cap_15x_quote")
+        cc_12 = cc.get("watch_12x_quote")
+        zone_hi = ((raw_info.get("res") or {}).get("zone") or {}).get("hi")
+        fx_v = float(raw_info.get("fx") or 1.0)
+        dcf_hi_quote = (float(zone_hi) / fx_v) if (zone_hi is not None and fx_v > 0) else None
+        if dcf_hi_quote is not None and dcf_hi_quote > cc_fair:
+            prem = (dcf_hi_quote / cc_fair - 1.0) * 100.0 if cc_fair > 0 else 0.0
+            lines.append(
+                f"- [康姆斯 15x 交叉校验] 折现法合理建仓线（{dcf_hi_quote:.2f}）超出周期归一化上限"
+                f"（{cc_fair:.2f}，15x 上限 {cc_15}，12x 击球线 {cc_12}）约 {prem:.1f}%，须写明护城河溢价理由。"
+            )
+        else:
+            lines.append(
+                f"- [康姆斯 15x 交叉校验] 折现法建仓线位于周期归一化上限（{cc_fair:.2f}，15x 上限 {cc_15}，12x 击球线 {cc_12}）内。"
+            )
+
     lines.extend([
         "",
         "### r ±1pp 敏感性矩阵",

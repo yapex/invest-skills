@@ -515,6 +515,167 @@ def cash_profit_and_dividend_check(
     }
 
 
+_FIN_INSURER_ZH_RE = re.compile(
+    r"银行|銀行|保险|保險|医保|醫保|医疗保险|醫療保險|证券|證券|金融|信托|信託|期货|期貨|人寿|人壽|财险|產險|产险|金控"
+)
+_FIN_INSURER_EN_RE = re.compile(
+    r"\b(?:bank|banks|banking|bancorp|insurance|assurance|insurer|reinsurance|securities|brokerage|"
+    r"financial|financials|exchange|trust|life|managed\s+health\s+care|health\s+care\s+plans?|"
+    r"consumer\s+finance|capital\s+markets|mortgage\s+reits?|thrifts)\b",
+    re.IGNORECASE,
+)
+
+
+def value_trap_guards_check(
+    *,
+    goodwill: Any = None,
+    intangibles: Any = None,
+    total_equity: Any = None,
+    cash: Any = None,
+    ibd: Any = None,
+    fcf_series: Union[Dict[str, Any], Iterable[Tuple[str, Any]], None] = None,
+    rev_series: Union[Dict[str, Any], Iterable[Tuple[str, Any]], None] = None,
+    fixed_assets: Any = None,
+    median_fcf_roic: Any = None,
+    industry: str = "",
+    sector: str = "",
+    sub_industry: str = "",
+    company: str = "",
+) -> Dict[str, Any]:
+    """V2.6.2 三项高胜率价值陷阱防线（商誉偿付期 / 重资产FCF锯齿 / 类金融医保险企门）。"""
+    gw_v = _num(goodwill)
+    intang_v = _num(intangibles)
+    eq_v = _num(total_equity)
+    cash_v = _num(cash)
+    ibd_v = _num(ibd)
+    fa_v = _num(fixed_assets)
+    roic_v = _num(median_fcf_roic)
+
+    fcf_list = _norm_series(fcf_series)
+    rev_list = _norm_series(rev_series)
+    rev_map = dict(rev_list)
+    fcf_vals = [v for _, v in fcf_list]
+    med_fcf: Optional[float] = None
+    if fcf_vals:
+        s_vals = sorted(fcf_vals)
+        n = len(s_vals)
+        med_fcf = s_vals[n // 2] if n % 2 == 1 else (s_vals[n // 2 - 1] + s_vals[n // 2]) / 2.0
+
+    net_debt: Optional[float] = None
+    if ibd_v is not None and cash_v is not None:
+        net_debt = max(0.0, ibd_v - cash_v)
+    elif ibd_v is not None:
+        net_debt = max(0.0, ibd_v)
+
+    # 1) 回购缩表免疫的商誉偿付期门（优先看 (商誉+无形)/中位FCF）
+    gw_total: Optional[float] = None
+    if gw_v is not None or intang_v is not None:
+        gw_total = max(0.0, gw_v or 0.0) + max(0.0, intang_v or 0.0)
+    gw_to_eq = round(gw_total / eq_v, 4) if (gw_total is not None and eq_v is not None and eq_v > 0) else None
+    gw_payback: Optional[float] = None
+    nd_gw_payback: Optional[float] = None
+    buyback_exempt = False
+    if gw_total is None:
+        gw_verdict = "无法判断"
+    elif gw_total == 0.0:
+        gw_payback = 0.0
+        gw_verdict = "通过"
+    elif med_fcf is None:
+        gw_verdict = "无法判断"
+    elif med_fcf <= 0.0:
+        gw_payback = None
+        gw_verdict = "不合格"
+    else:
+        gw_payback = round(gw_total / med_fcf, 3)
+        nd_eff = net_debt if net_debt is not None else 0.0
+        nd_gw_payback = round((gw_total + nd_eff) / med_fcf, 3)
+        rev_5y_ok = True
+        if len(rev_list) >= 6 and rev_list[-6][1] > 0:
+            rev_5y_ok = rev_list[-1][1] > rev_list[-6][1]
+        is_high_roic = roic_v is not None and roic_v >= 0.22
+        is_net_cash = net_debt is not None and net_debt <= 0.0
+        if gw_payback > 8.5 and (not is_high_roic or not is_net_cash):
+            gw_verdict = "不合格"
+        elif gw_to_eq is not None and gw_to_eq > 0.80:
+            if is_net_cash and is_high_roic and gw_payback <= 8.5 and rev_5y_ok:
+                buyback_exempt = True
+                gw_verdict = "通过"
+            elif (not rev_5y_ok) or (nd_gw_payback > 6.5 and not is_high_roic):
+                gw_verdict = "不合格"
+            else:
+                gw_verdict = "关注"
+        elif gw_payback > 6.0:
+            gw_verdict = "关注"
+        else:
+            gw_verdict = "通过"
+
+    # 2) 重资产 FCF 利润率锯齿门（固定资产/营收 >= 30% 且峰谷比 > 2.3x + 单年跌破峰值 58%）
+    latest_rev = rev_list[-1][1] if rev_list else None
+    fa_to_rev = round(fa_v / latest_rev, 4) if (fa_v is not None and latest_rev is not None and latest_rev > 0) else None
+    fcf_margins = [v / rev_map[p] for p, v in fcf_list if p in rev_map and rev_map[p] > 0]
+    saw_ratio: Optional[float] = None
+    saw_drop = False
+    if fa_to_rev is None:
+        saw_verdict = "无法判断"
+    elif fa_to_rev < 0.30:
+        saw_verdict = "不适用"
+    elif len(fcf_margins) < 6:
+        saw_verdict = "无法判断"
+    else:
+        pos_fms = [x for x in fcf_margins if x > 0.0]
+        if len(pos_fms) >= 5 and min(pos_fms) > 0:
+            saw_ratio = round(max(pos_fms) / min(pos_fms), 3)
+            if saw_ratio > 2.3:
+                for i in range(1, len(fcf_margins)):
+                    pk = max(fcf_margins[:i])
+                    if pk > 0.05 and fcf_margins[i] < 0.58 * pk:
+                        saw_drop = True
+                        break
+        if saw_drop:
+            saw_verdict = "不合格"
+        elif saw_ratio is not None and saw_ratio > 2.3:
+            saw_verdict = "关注"
+        else:
+            saw_verdict = "通过"
+
+    # 3) 类金融 / 医保险企科目与行业门
+    matched_token = ""
+    for txt in (industry, sector, sub_industry, company):
+        if not txt:
+            continue
+        m_zh = _FIN_INSURER_ZH_RE.search(txt)
+        if m_zh:
+            matched_token = m_zh.group(0)
+            break
+        m_en = _FIN_INSURER_EN_RE.search(txt)
+        if m_en:
+            matched_token = m_en.group(0)
+            break
+    is_fin = bool(matched_token)
+
+    return {
+        "goodwill_fcf_payback": {
+            "goodwill_plus_intangibles": round(gw_total, 4) if gw_total is not None else None,
+            "goodwill_to_equity": gw_to_eq,
+            "payback_years": gw_payback,
+            "net_debt_goodwill_payback_years": nd_gw_payback,
+            "buyback_equity_shrink_exempt": buyback_exempt,
+            "verdict": gw_verdict,
+        },
+        "heavy_asset_fcf_sawtooth": {
+            "fixed_assets_to_rev": fa_to_rev,
+            "peak_to_trough_ratio": saw_ratio,
+            "sharp_drop_hit": saw_drop,
+            "verdict": saw_verdict,
+        },
+        "financial_insurer_gate": {
+            "is_financial_or_insurer": is_fin,
+            "matched_keyword": matched_token or None,
+            "verdict": "关注" if is_fin else "通过",
+        },
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="risk-scan Layer 1 高危排雷信号固化计算器（纯标准库，Python 3.10 兼容；推荐通过 run_bundle.py 统一调用）"

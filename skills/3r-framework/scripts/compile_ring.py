@@ -18,6 +18,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import _common  # noqa: E402
 import capital_allocation  # noqa: E402
+import combs_fcf_screen  # noqa: E402
 import dcf_scenario  # noqa: E402
 import pricing_power  # noqa: E402
 
@@ -505,11 +506,28 @@ def _build_brief_3r(
 
     lines.extend([
         "",
+        "## 巴菲特/康姆斯 15x 周期归一化经营 FCF 并列校验线",
+    ])
+    cc = summary.get("combs_15x_crosscheck") or {}
+    if cc:
+        flags_txt = ", ".join(cc.get("red_flags") or []) or "无"
+        lines.append(
+            f"- 分桶=`{cc.get('bucket')}`｜档位=`{cc.get('quality_tier')}`｜护城河=`{cc.get('moat_status')}`｜"
+            f"归一化经营 FCF=`{cc.get('e_op_c_yi')}` {amt_u}｜12x 击球线=`{cc.get('watch_12x_quote')}`｜"
+            f"合理上限（{cc.get('buy_mult')}x）=`{cc.get('fair_buy_line_quote')}`｜15x 上限=`{cc.get('cap_15x_quote')}`｜红灯=`{flags_txt}`"
+        )
+    lines.append("- **并列校验纪律（2A）**：保留三情景折现（DCF）主线公式不变；若 DCF 合理建仓线高于上述归一化 15x 上限，须在定价说明中明确写出超越周期中枢增速的护城河溢价理由。")
+
+    lines.extend([
+        "",
         "## 定级硬闸门：反后视镜降档闸门（边际恶化 × 外生约束 × 营运资金）",
         "- 即使历史 10 年 ROIC/ROE/FCF 亮眼，只要当期**同时触发 ≥ 2 项**下列边际转弱前兆，首期（`T0`）**禁止直接评为「优秀」**（`B1/B2/B3` 不得全绿 `✅`），必须先定级为 **「观察」** 并将对应阈值写入未来 1–2 年证伪追踪：",
         "  1. **增速与量双重换挡**：近 3 年营收增速连续下行且最新完整财年物理出货量/核心量指标停滞或转负；",
         "  2. **外生准入/供应链硬约束**：核心市场遭遇实体清单、贸易管制或监管准入限制，且伴随存货明显高于历史常态（周转率显著下滑）；",
         "  3. **下游付费与营运资本背离**：强依赖政府或大 B 端财政预算、应收占营收高企或上下游净资金占用扩大，且毛销差较历史峰值回落 ≥ 4pp。",
+        "- **盲测新增两条商业模式降档硬规则**：",
+        "  1. **单品脉冲与专利悬崖排伪**：核心利润来自一次性治愈疗程或单一买断大单品且存量渗透见顶、主力专利剩余保护期短于 5 年时，禁评「优秀/合格」；",
+        "  2. **人力外包与年度比稿限档**：按人头工时计费或年度比稿续约、缺乏高转换成本锁客能力的企业服务业务，最高评「观察」并强制收紧折扣。",
         "",
         "## Right Price 估值参数填报指引（R1/R2/R3/R4 生产规范）",
         "- **R1 超额净现金（`excess_net_cash`）**：单位同 `owner_earnings_base`（`亿` 报表币种）；务必核对最新 L1 资产负债表，按 `max(0, 广义现金(含短期投资+非流动可售金融资产/有价证券，防重加) − 总有息负债 − max(2%×营收, max(0, (流动负债−短借)−(流动资产−流动口径广义现金))))` 填入**税前**超额净现金（净负债填 `0`），水合器将自动做利息去重与 85% 保守折算。",
@@ -679,6 +697,7 @@ def compile_ring(
     latest_fy_metrics = ten_year_metrics.get(latest_fy, {}) if latest_fy else {}
     suggested_base = ttm_np_yi if ttm_np_yi is not None else latest_fy_metrics.get("parent_np_yi")
 
+    combs_cc = combs_fcf_screen.screen_bundle(bundle, rf_10y=0.03, fx_override=fx_rate, shares_override_yi=shares_yi)
     summary = {
         "ok": ok_calc,
         "company": meta.get("company") or meta.get("code") or "",
@@ -698,6 +717,7 @@ def compile_ring(
         "suggested_owner_earnings_base": suggested_base,
         "default_payout": default_payout,
         "bundle_excess_net_cash_hint_yi": _estimate_bundle_excess_net_cash_hint(bundle),
+        "combs_15x_crosscheck": combs_cc,
         "latest_close": round(float(latest_close), 4) if isinstance(latest_close, (int, float)) else None,
         "shares_yi": shares_yi,
         "pricing_power_summary": {k: v for k, v in pp_res.items() if k != "rows"},
