@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import random
 import re
 import sys
 from pathlib import Path
@@ -165,9 +166,9 @@ def render_blind_capsule_md(capsule: Mapping[str, Any]) -> str:
     lt = capsule["latest_ttm_idx"]
     qs = capsule["quant_summary"]
     lines = [
-        f"# 盲化时空胶囊 · {capsule['capsule_id']}（{capsule['market_region']}）",
+        f"# 盲化时空胶囊 · {capsule['capsule_id']}（匿名权益标的）",
         "",
-        f"- 归一化口径：Y0 营收 = `100.00`；十年期无风险利率 `{100 * capsule['rf_10y']:.2f}%`；历史财年数 `{capsule['fy_count']}`。",
+        f"- 归一化口径：Y0 营收 = `100.00`；历史完整财年数 `{capsule['fy_count']}`（已隐去日历年份、上市市场与无风险利率）。",
         f"- 量化预筛级别：`{qs.get('quality_tier')}`｜红灯：`{qs.get('red_flags')}`｜中位投入资本回报率：`{qs.get('median_fcf_roic')}`｜自由现金流/净利润：`{qs.get('fcf_to_ni')}`｜资本开支/经营现金流：`{qs.get('capex_to_ocf')}`。",
         "",
         "## 最新滚动十二个月快照（以 Y0 营收 = 100.00 计）",
@@ -178,12 +179,12 @@ def render_blind_capsule_md(capsule: Mapping[str, Any]) -> str:
         "",
         "## 历年归一化三表（Y0 为最新已披露完整财年）",
         "",
-        "| 相对年份 | 营收 | 毛利率 | 营业利润率 | 净利 | 经营现金流 | 资本开支 | 归东现金流 | 有息债 | 广义现金 | 应收/营收 | 存货/营收 | 股本指数 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 相对年份 | 营收 | 毛利率 | 营业利润率 | 净利 | 经营现金流 | 资本开支 | 归东现金流 | 股东权益 | 有息债 | 广义现金 | 固定资产/营收 | 应收/营收 | 存货/营收 | 股本指数 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in capsule["fy_table"]:
         lines.append(
-            f"| {r['label']} | {r['rev_idx']} | {r['gp_margin']} | {r['op_margin']} | {r['ni_idx']} | {r['ocf_idx']} | {r['capex_idx']} | {r['owner_fcf_idx']} | {r['debt_idx']} | {r['cash_idx']} | {r['ar_to_rev']} | {r['inv_to_rev']} | {r['sh_idx']} |"
+            f"| {r['label']} | {r['rev_idx']} | {r['gp_margin']} | {r['op_margin']} | {r['ni_idx']} | {r['ocf_idx']} | {r['capex_idx']} | {r['owner_fcf_idx']} | {r['eq_idx']} | {r['debt_idx']} | {r['cash_idx']} | {r['fa_to_rev']} | {r['ar_to_rev']} | {r['inv_to_rev']} | {r['sh_idx']} |"
         )
     lines.extend([
         "",
@@ -195,7 +196,51 @@ def render_blind_capsule_md(capsule: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _export_first_entries(panel_npz: Path, out_dir: Path, v2_path: Path, meta_path: Optional[Path] = None) -> dict[str, Any]:
+def _load_meta_name_map(meta_spec: Optional[str | Path]) -> dict[str, set[str]]:
+    name_map: dict[str, set[str]] = {}
+    if not meta_spec:
+        return name_map
+    raw_paths = [p.strip() for p in str(meta_spec).split(",") if p.strip()]
+    for mp_s in raw_paths:
+        mp = Path(mp_s)
+        if not mp.is_file():
+            continue
+        meta_obj = json.loads(mp.read_text(encoding="utf-8"))
+        rows: list[Any] = []
+        if isinstance(meta_obj, dict):
+            for key in ("stocks", "candidates"):
+                val = meta_obj.get(key)
+                if isinstance(val, list):
+                    rows.extend(val)
+                elif isinstance(val, dict):
+                    for sub_val in val.values():
+                        if isinstance(sub_val, list):
+                            rows.extend(sub_val)
+        elif isinstance(meta_obj, list):
+            rows.extend(meta_obj)
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            sym = str(r.get("symbol") or "").strip()
+            if not sym:
+                continue
+            toks = name_map.setdefault(sym, set())
+            for fk in ("company", "name"):
+                fv = str(r.get(fk) or "").strip()
+                if len(fv) >= 2:
+                    toks.add(fv)
+    return name_map
+
+
+def _export_first_entries(
+    panel_npz: Path,
+    out_dir: Path,
+    v2_path: Path,
+    meta_path: Optional[str | Path] = None,
+    *,
+    key_out_path: Optional[Path] = None,
+    shuffle_seed: int = 20261226,
+) -> dict[str, Any]:
     import pit_backtest as pb
     from pit_backtest.dates import i32_to_iso
 
@@ -206,49 +251,63 @@ def _export_first_entries(panel_npz: Path, out_dir: Path, v2_path: Path, meta_pa
 
     panel = pb.load_panel_npz(panel_npz)
     psig = pb.build_portfolio_signals(panel, lambda cp, rf: v2_mod.evaluate_v2_checkpoint(cp, rf_10y=rf, mode="dcf"))
-    name_map: dict[str, str] = {}
-    if meta_path and meta_path.is_file():
-        meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
-        for r in meta_obj.get("stocks") or []:
-            if r.get("symbol") and r.get("company"):
-                name_map[str(r["symbol"])] = str(r["company"])
+    name_map = _load_meta_name_map(meta_path)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Remove stale capsules so directory strictly reflects current locked version
+    # Remove stale capsules and any legacy in-directory answer key so reviewers never see identity files
     for old_f in out_dir.glob("CAP_*"):
         old_f.unlink()
+    legacy_key = out_dir / "_answer_key_sealed.json"
+    if legacy_key.exists():
+        legacy_key.unlink()
 
-    market_label_map = {"us": "美股口径", "cn": "A股口径", "hk": "港股口径"}
     entries: list[dict[str, Any]] = []
     for s in range(panel.n_stocks):
         sym = panel.symbols[s]
         b0 = int(panel.bar_offsets[s])
         b1 = int(panel.bar_offsets[s + 1])
+        sp_pref = panel.cum_split[b0:b1]
         c0 = int(psig.cp_offsets[s])
         c1 = int(psig.cp_offsets[s + 1])
+        found = False
         for k, slot in enumerate(range(c0, c1)):
             if not (bool(psig.qualified[slot]) and bool(psig.moat_intact[slot]) and not bool(psig.moat_broken[slot])):
                 continue
             loc = int(psig.decision_bar_idx[slot])
             if loc < 0 or b0 + loc >= b1:
                 continue
-            px = float(panel.unadj_close[b0 + loc])
+            next_loc = b1 - b0
+            if slot + 1 < c1 and int(psig.decision_bar_idx[slot + 1]) >= 0:
+                next_loc = min(next_loc, int(psig.decision_bar_idx[slot + 1]))
             fp = float(psig.fair_px[slot])
-            if fp > 0.0 and px <= fp:
-                entries.append({
-                    "symbol": sym,
-                    "stock_idx": s,
-                    "cp_idx": k,
-                    "t0_date": i32_to_iso(int(panel.date_i32[b0 + loc])),
-                    "market": panel.markets[s],
-                    "group": panel.groups[s],
-                    "split": panel.splits[s],
-                    "tier": "FORTRESS" if int(psig.quality_tier[slot]) == 2 else "STANDARD",
-                    "discount_ratio": round(px / fp, 4),
-                })
+            if not (fp > 0.0):
+                continue
+            for t_loc in range(loc, max(loc + 1, next_loc)):
+                if b0 + t_loc >= b1:
+                    break
+                sp_w = float(sp_pref[t_loc]) / max(float(sp_pref[loc]), 1e-12) if len(sp_pref) > t_loc else 1.0
+                eff_fp = fp / max(sp_w, 1e-12)
+                px = float(panel.unadj_close[b0 + t_loc])
+                if px > 0.0 and px <= eff_fp:
+                    entries.append({
+                        "symbol": sym,
+                        "stock_idx": s,
+                        "cp_idx": k,
+                        "t0_date": i32_to_iso(int(panel.date_i32[b0 + t_loc])),
+                        "market": panel.markets[s],
+                        "group": panel.groups[s],
+                        "split": panel.splits[s],
+                        "tier": "FORTRESS" if int(psig.quality_tier[slot]) == 2 else "STANDARD",
+                        "discount_ratio": round(px / eff_fp, 4),
+                    })
+                    found = True
+                    break
+            if found:
                 break
 
     entries.sort(key=lambda x: (x["t0_date"], x["symbol"]))
+    random.Random(int(shuffle_seed)).shuffle(entries)
+
     manifest_rows: list[dict[str, Any]] = []
     key_rows: list[dict[str, Any]] = []
     for idx, ent in enumerate(entries, 1):
@@ -256,21 +315,22 @@ def _export_first_entries(panel_npz: Path, out_dir: Path, v2_path: Path, meta_pa
         s = ent["stock_idx"]
         cp = panel.checkpoints[s][ent["cp_idx"]]
         ev = v2_mod.evaluate_v2_checkpoint(cp, mode="dcf")
-        cap = build_t0_blind_capsule(cp, capsule_id=cid, market_label=market_label_map.get(ent["market"], "EQUITY"), evaluation=ev)
+        cap = build_t0_blind_capsule(cp, capsule_id=cid, market_label="EQUITY", evaluation=ev)
         md = render_blind_capsule_md(cap)
         toks = [ent["symbol"], ent["symbol"][2:] if len(ent["symbol"]) > 4 else ""]
-        if ent["symbol"] in name_map:
-            toks.append(name_map[ent["symbol"]])
+        toks.extend(sorted(name_map.get(ent["symbol"], set())))
         assert_zero_identity_leak(md, forbidden_tokens=[t for t in toks if len(t) >= 3])
         (out_dir / f"{cid}.json").write_text(json.dumps(cap, ensure_ascii=False, indent=2), encoding="utf-8")
         (out_dir / f"{cid}.md").write_text(md, encoding="utf-8")
-        manifest_rows.append({"capsule_id": cid, "md_file": f"{cid}.md", "json_file": f"{cid}.json", "market_region": cap["market_region"], "tier": ent["tier"], "discount_ratio": ent["discount_ratio"]})
-        key_rows.append({"capsule_id": cid, "symbol": ent["symbol"], "t0_date": ent["t0_date"], "group": ent["group"], "split": ent["split"]})
+        manifest_rows.append({"capsule_id": cid, "md_file": f"{cid}.md", "json_file": f"{cid}.json", "tier": ent["tier"], "discount_ratio": ent["discount_ratio"]})
+        key_rows.append({"capsule_id": cid, "symbol": ent["symbol"], "t0_date": ent["t0_date"], "market": ent["market"], "group": ent["group"], "split": ent["split"], "tier": ent["tier"]})
 
-    (out_dir / "capsules_manifest.json").write_text(json.dumps({"count": len(manifest_rows), "capsules": manifest_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
-    # Sealed answer key stored separately so blind reviewers only read CAP_*.md
-    (out_dir / "_answer_key_sealed.json").write_text(json.dumps({"count": len(key_rows), "keys": key_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"out_dir": str(out_dir), "count": len(manifest_rows), "zero_leak_verified": True}
+    (out_dir / "capsules_manifest.json").write_text(json.dumps({"count": len(manifest_rows), "shuffle_seed": int(shuffle_seed), "capsules": manifest_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Sealed answer key strictly stored OUTSIDE out_dir so capsule folder holds zero identity mappings
+    key_out = key_out_path if key_out_path is not None else (out_dir.parent / f"{out_dir.name}_sealed_key.json")
+    key_out.parent.mkdir(parents=True, exist_ok=True)
+    key_out.write_text(json.dumps({"count": len(key_rows), "shuffle_seed": int(shuffle_seed), "keys": key_rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"out_dir": str(out_dir), "sealed_key": str(key_out), "count": len(manifest_rows), "zero_leak_verified": True}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -281,9 +341,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ex.add_argument("--out-dir", required=True)
     p_ex.add_argument("--v2-path", default=str(SCRIPTS_DIR / "v2_fcf_valuation.py"))
     p_ex.add_argument("--meta-json", default="")
+    p_ex.add_argument("--key-out", default="")
+    p_ex.add_argument("--shuffle-seed", type=int, default=20261226)
     args = ap.parse_args(argv)
     if args.cmd == "export-first-entries":
-        res = _export_first_entries(Path(args.panel_npz), Path(args.out_dir), Path(args.v2_path), Path(args.meta_json) if args.meta_json else None)
+        res = _export_first_entries(
+            Path(args.panel_npz),
+            Path(args.out_dir),
+            Path(args.v2_path),
+            args.meta_json or None,
+            key_out_path=Path(args.key_out) if args.key_out else None,
+            shuffle_seed=int(args.shuffle_seed),
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     return 1

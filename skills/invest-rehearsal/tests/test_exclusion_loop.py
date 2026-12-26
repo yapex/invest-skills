@@ -358,19 +358,211 @@ def test_blind_capsule_anonymizer_strips_identity_and_normalizes_scale():
     bc.assert_zero_identity_leak(md, forbidden_tokens=["SYN_SECRET", "SECRET_CORP"])
 
 
+def test_blind_capsule_hides_country_and_rf_and_seals_key_outside_out_dir():
+    import tempfile
+    import blind_capsule as bc
+    import pit_backtest as pb
+
+    fys = []
+    for i in range(10):
+        yr = 2010 + i
+        rev = 500.0 * (1.05 ** i)
+        fys.append({
+            "fy": yr,
+            "period_end": f"{yr}-12-31",
+            "filed": f"{yr + 1}-02-15",
+            "revenue": rev,
+            "operating_profit": rev * 0.25,
+            "net_income": rev * 0.20,
+            "gross_profit": rev * 0.60,
+            "ocf": rev * 0.26,
+            "capex": rev * 0.04,
+            "fcf": rev * 0.22,
+            "sbc": rev * 0.02,
+            "equity": rev * 0.70,
+            "total_debt": rev * 0.10,
+            "broad_cash": rev * 0.50,
+            "accounts_receivable": rev * 0.12,
+            "inventories": rev * 0.05,
+            "fixed_assets": rev * 0.20,
+            "shares_norm": 10.0 * (0.98 ** i),
+        })
+    last = fys[-1]
+    cp = {
+        "period_end": "2019-12-31",
+        "filed_date": "2020-02-16",
+        "rf_10y": 0.016,
+        "financials": {
+            "ttm_revenue": last["revenue"],
+            "ttm_operating_profit": last["operating_profit"],
+            "ttm_net_income": last["net_income"],
+            "ttm_gross_profit": last["gross_profit"],
+            "ttm_ocf": last["ocf"],
+            "ttm_capex": last["capex"],
+            "ttm_fcf": last["fcf"],
+            "ttm_sbc": last["sbc"],
+            "total_assets": last["revenue"] * 1.4,
+            "total_liabilities": last["revenue"] * 0.7,
+            "total_equity": last["equity"],
+            "total_debt": last["total_debt"],
+            "cash_and_equivalents": last["broad_cash"],
+            "accounts_receivable": last["accounts_receivable"],
+            "inventories": last["inventories"],
+            "fixed_assets": last["fixed_assets"],
+            "total_shares": last["shares_norm"],
+        },
+        "fy_history": fys,
+    }
+    cap = bc.build_t0_blind_capsule(cp, capsule_id="CAP_001", market_label="US_EQUITY")
+    md = bc.render_blind_capsule_md(cap)
+    for forbidden in ("US_EQUITY", "美股口径", "A股口径", "港股口径", "十年期无风险利率"):
+        assert forbidden not in md
+    assert "股东权益" in md
+    assert "固定资产/营收" in md
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        bars_a = _make_bars("2020-02-14", 20, px=80.0)
+        bars_b = _make_bars("2020-02-14", 20, px=120.0)
+        for k in range(5, 20):
+            bars_b[k]["unadj_close"] = 80.0
+            bars_b[k]["adj_close"] = 80.0
+        uni = [
+            {"symbol": "SYN_A", "market": "us", "group": "A_quality", "split": "train"},
+            {"symbol": "SYN_B", "market": "cn", "group": "C_value_trap", "split": "blind_gen_1"},
+        ]
+        panel = pb.compile_panel(uni, {"SYN_A": bars_a, "SYN_B": bars_b}, {"SYN_A": [cp], "SYN_B": [cp]})
+        npz_path = td / "panel.npz"
+        pb.save_panel_npz(panel, npz_path)
+        v2_stub = td / "v2_stub.py"
+        v2_stub.write_text(
+            "def evaluate_v2_checkpoint(cp, rf_10y=0.03, mode='dcf'):\n"
+            "    return {'qualified': True, 'moat_status': 'INTACT', 'quality_tier': 'FORTRESS', 'red_flags': [], 'fair_buy_line': 100.0, 'metrics': {'median_fcf_roic': 0.25, 'fcf_to_ni': 1.0, 'capex_to_ocf': 0.15}}\n",
+            encoding="utf-8",
+        )
+        out_dir = td / "capsules"
+        # Pre-plant stale key inside out_dir to confirm cleanup
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "_answer_key_sealed.json").write_text("{}", encoding="utf-8")
+        res = bc._export_first_entries(npz_path, out_dir, v2_stub)
+        assert res["count"] == 2
+        assert (out_dir / "_answer_key_sealed.json").exists() is False
+        ext_key = td / "capsules_sealed_key.json"
+        assert ext_key.is_file() is True
+        key_obj = json.loads(ext_key.read_text(encoding="utf-8"))
+        assert key_obj["count"] == 2
+        assert {k["symbol"] for k in key_obj["keys"]} == {"SYN_A", "SYN_B"}
+
+
+def test_evaluate_stage3_gate2_audit_and_matrix():
+    import tempfile
+    import evaluate_stage3_gate2 as es
+
+    parsed = es.parse_verdict_json(
+        '```json\n[{"capsule_id":"CAP_001","verdict":"PASS_HIGH_CONVICTION","confidence":0.9,"archetype":"高毛利轻资产消费品","reasons":["证据1","证据2","证据3"]}]\n```'
+    )
+    assert len(parsed) == 1
+    assert parsed[0]["verdict"] == "PASS_HIGH_CONVICTION"
+
+    mat = es.build_classification_matrix([
+        {"group": "A_quality", "verdict": "PASS_HIGH_CONVICTION"},
+        {"group": "C_value_trap", "verdict": "REJECT_QUALITATIVE"},
+        {"group": "B_cyclical", "verdict": "PASS_STANDARD"},
+    ])
+    assert mat["A_quality"]["PASS_HIGH_CONVICTION"] == 1
+    assert mat["ALL_NEG"]["REJECT_QUALITATIVE"] == 1
+    assert mat["ALL_NEG"]["PASS_STANDARD"] == 1
+    assert mat["ALL"]["total"] == 3
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        clean_t = td / "clean.jsonl"
+        clean_t.write_text(
+            json.dumps({"role": "assistant", "content": "OK no leaks"}) + "\n",
+            encoding="utf-8",
+        )
+        res_clean = es.audit_subagent_transcripts([clean_t], ["SYN_SECRET", "SECRET_CORP"])
+        assert res_clean["passed"] is True
+        assert res_clean["total_tool_calls"] == 0
+
+        dirty_tc = td / "tool.jsonl"
+        dirty_tc.write_text(
+            json.dumps({"role": "assistant", "tool_calls": [{"name": "read_file"}]}) + "\n",
+            encoding="utf-8",
+        )
+        res_tc = es.audit_subagent_transcripts([dirty_tc], [])
+        assert res_tc["passed"] is False
+        assert res_tc["total_tool_calls"] == 1
+
+        dirty_yr = td / "year.jsonl"
+        dirty_yr.write_text(
+            json.dumps({"role": "assistant", "content": "Looks like 2019 peak"}) + "\n",
+            encoding="utf-8",
+        )
+        res_yr = es.audit_subagent_transcripts([dirty_yr], [])
+        assert res_yr["passed"] is False
+        assert "2019" in res_yr["year_leaks"]
+
+        dirty_tok = td / "tok.jsonl"
+        dirty_tok.write_text(
+            json.dumps({"role": "assistant", "content": "Must be SYN_SECRET"}) + "\n",
+            encoding="utf-8",
+        )
+        res_tok = es.audit_subagent_transcripts([dirty_tok], ["SYN_SECRET"])
+        assert res_tok["passed"] is False
+        assert "SYN_SECRET" in res_tok["identity_leaks"]
+
+        # Harness timestamp lines (SYSTEM_MESSAGE / GENERIC) + send_message transport must pass,
+        # while thinking/Message year leak or read_file must still fail closed.
+        harness_ok = td / "harness_ok.jsonl"
+        harness_ok.write_text(
+            "\n".join([
+                json.dumps({"type": "SYSTEM_MESSAGE", "source": "MODEL", "content": "timestamp=2026-12-26T04:12:20Z"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "source": "MODEL", "tool_calls": [{"name": "send_message", "args": {"Message": "clean verdict"}}]}),
+                json.dumps({"type": "GENERIC", "source": "MODEL", "content": "Created At: 2026-12-26T12:15:41+08:00"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        res_hok = es.audit_subagent_transcripts([harness_ok], ["SYN_SECRET"])
+        assert res_hok["passed"] is True
+        assert res_hok["total_tool_calls"] == 0
+        assert res_hok["total_transport_calls"] == 1
+        assert res_hok["year_leaks"] == []
+
+        think_leak = td / "think_leak.jsonl"
+        think_leak.write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "source": "MODEL", "thinking": "looks like 2021 boom", "tool_calls": [{"name": "send_message", "args": {"Message": "ok"}}]}) + "\n",
+            encoding="utf-8",
+        )
+        res_tl = es.audit_subagent_transcripts([think_leak], [])
+        assert res_tl["passed"] is False
+        assert "2021" in res_tl["year_leaks"]
+
+        non_tr = td / "read_file.jsonl"
+        non_tr.write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "source": "MODEL", "tool_calls": [{"name": "read_file", "args": {"Path": "/x"}}]}) + "\n",
+            encoding="utf-8",
+        )
+        res_nt = es.audit_subagent_transcripts([non_tr], [])
+        assert res_nt["passed"] is False
+        assert res_nt["total_tool_calls"] == 1
+        assert "read_file" in res_nt["disallowed_tools"]
+
+
 def test_exclusion_loop_source_has_zero_hardcoded_real_tickers():
-    src_path = SCRIPTS_DIR / "exclusion_loop.py"
-    src = src_path.read_text(encoding="utf-8")
-    tree = ast.parse(src, filename=str(src_path))
-    doc_ids: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
-                if isinstance(node.body[0].value.value, str):
-                    doc_ids.add(id(node.body[0].value))
     pat = re.compile(r"^(?:us[A-Z][A-Z0-9.-]{0,5}|(?:sh|sz)\d{6}|hk\d{5})$")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
-            val = node.value.strip()
-            assert pat.match(val) is None, f"Hardcoded ticker in exclusion_loop.py: {val!r}"
-            assert re.match(r"^\d{10}$", val) is None, f"Hardcoded CIK in exclusion_loop.py: {val!r}"
+    for fname in ("exclusion_loop.py", "blind_capsule.py", "evaluate_stage3_gate2.py"):
+        src_path = SCRIPTS_DIR / fname
+        src = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(src_path))
+        doc_ids: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
+                    if isinstance(node.body[0].value.value, str):
+                        doc_ids.add(id(node.body[0].value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+                val = node.value.strip()
+                assert pat.match(val) is None, f"Hardcoded ticker in {fname}: {val!r}"
+                assert re.match(r"^\d{10}$", val) is None, f"Hardcoded CIK in {fname}: {val!r}"
