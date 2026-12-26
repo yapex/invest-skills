@@ -49,9 +49,14 @@ def _resolve_root_dirs() -> tuple[Path, Path, Path, Path]:
 
 
 REH_SCRIPTS, DP_SCRIPTS, VAL_SCRIPTS, SHARED_SCRIPTS = _resolve_root_dirs()
-for _p in reversed((str(SCRIPTS_DIR), str(REH_SCRIPTS), str(DP_SCRIPTS), str(VAL_SCRIPTS))):
+for _p in (str(REH_SCRIPTS), str(DP_SCRIPTS), str(VAL_SCRIPTS)):
     if _p not in sys.path:
-        sys.path.insert(0, _p)
+        sys.path.append(_p)
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+elif sys.path[0] != str(SCRIPTS_DIR):
+    sys.path.remove(str(SCRIPTS_DIR))
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 import blind_capsule as bc  # noqa: E402
 import buffett_20r_loop as bl  # noqa: E402
