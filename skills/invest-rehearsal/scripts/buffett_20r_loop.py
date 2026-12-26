@@ -560,27 +560,40 @@ def cmd_build_universe(args: argparse.Namespace) -> dict[str, Any]:
         })
         sp_rem_cnt += 1
 
-    # 4) Hang Seng Flagship (~100): HSI + HSCEI + HSTECH
-    hk_cnt = 0
-    hsi_data = _fetch_wiki_json(WIKI_EN_API, "Hang_Seng_Index", "wikitext", uc / "hsi_wiki.json")
-    hsi_wt = hsi_data["parse"]["wikitext"]["*"]
-    in_finance_sec = False
-    for line in hsi_wt.splitlines():
-        if re.match(r"^=+\s*.*?\b(Finance|Financial)\b", line, re.IGNORECASE):
-            in_finance_sec = True
-        elif re.match(r"^==\s*", line):
-            in_finance_sec = False
-        m_code = re.search(r"\{\{\s*SEHK\s*\|\s*0*(\d{1,5})\s*\}\}", line, re.IGNORECASE)
-        if m_code and not in_finance_sec:
+    # 4) Hang Seng Flagship (~100): HSI + HSCEI + HSTECH (parse multi-line wikitables for name + sector)
+    def _parse_sehk_wikitext(wt_text: str, source_idx: str) -> list[dict[str, Any]]:
+        out_rows: list[dict[str, Any]] = []
+        wlines = wt_text.splitlines()
+        i = 0
+        while i < len(wlines):
+            m_code = re.search(r"\{\{\s*SEHK\s*\|\s*0*(\d{1,5})\s*\}\}", wlines[i], re.IGNORECASE)
+            if not m_code:
+                i += 1
+                continue
             code5 = m_code.group(1).zfill(5)
-            # Try extracting company name from wiki link on same line
-            m_nm = re.search(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", line)
+            # Gather remaining cells in the same table row up to next `|-` or `|}`
+            row_cells: list[str] = [wlines[i]]
+            j = i + 1
+            while j < len(wlines) and j <= i + 6:
+                nxt = wlines[j].strip()
+                if nxt.startswith("|-") or nxt.startswith("|}") or re.search(r"\{\{\s*SEHK\s*\|", nxt, re.IGNORECASE):
+                    break
+                row_cells.append(wlines[j])
+                j += 1
+            joined = " | ".join(row_cells)
+            # Skip Finance / Financials sub-index or category
+            if re.search(r"(?:^|\|)\s*(?:Finance|Financials?)\s*(?:\||$)", joined, re.IGNORECASE):
+                i = j
+                continue
+            m_nm = re.search(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", joined)
             nm_en = m_nm.group(1).strip() if m_nm else f"HK {code5}"
-            if not is_financial_entity(name_en=nm_en):
-                raw_candidates.append({
+            # Also capture explicit sector word if present
+            sec_txt = "Financials" if re.search(r"\b(?:Finance|Financials?|Banking|Insurance)\b", joined, re.IGNORECASE) else ""
+            if not is_financial_entity(name_en=nm_en, sector=sec_txt):
+                out_rows.append({
                     "symbol": f"hk{code5}",
                     "market": "hk",
-                    "source_index": "hsi",
+                    "source_index": source_idx,
                     "cohort": "current",
                     "name_zh": "",
                     "name_en": nm_en,
@@ -588,30 +601,19 @@ def cmd_build_universe(args: argparse.Namespace) -> dict[str, Any]:
                     "filings_per_year": 2,
                     "delisted": False,
                 })
-                hk_cnt += 1
+            i = j
+        return out_rows
+
+    hk_cnt = 0
+    hsi_data = _fetch_wiki_json(WIKI_EN_API, "Hang_Seng_Index", "wikitext", uc / "hsi_wiki.json")
+    hsi_rows = _parse_sehk_wikitext(hsi_data["parse"]["wikitext"]["*"], "hsi")
+    raw_candidates.extend(hsi_rows)
+    hk_cnt += len(hsi_rows)
 
     hscei_data = _fetch_wiki_json(WIKI_EN_API, "Hang_Seng_China_Enterprises_Index", "wikitext", uc / "hscei_wiki.json")
-    hscei_wt = hscei_data["parse"]["wikitext"]["*"]
-    for line in hscei_wt.splitlines():
-        m_code = re.search(r"\{\{\s*SEHK\s*\|\s*0*(\d{1,5})\s*\}\}", line, re.IGNORECASE)
-        if not m_code:
-            continue
-        code5 = m_code.group(1).zfill(5)
-        m_nm = re.search(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", line)
-        nm_en = m_nm.group(1).strip() if m_nm else f"HK {code5}"
-        if not is_financial_entity(name_en=nm_en):
-            raw_candidates.append({
-                "symbol": f"hk{code5}",
-                "market": "hk",
-                "source_index": "hscei",
-                "cohort": "current",
-                "name_zh": "",
-                "name_en": nm_en,
-                "company": nm_en,
-                "filings_per_year": 2,
-                "delisted": False,
-            })
-            hk_cnt += 1
+    hscei_rows = _parse_sehk_wikitext(hscei_data["parse"]["wikitext"]["*"], "hscei")
+    raw_candidates.extend(hscei_rows)
+    hk_cnt += len(hscei_rows)
 
     hstech_data = _fetch_wiki_json(WIKI_ZH_API, "恒生科技指數", "wikitext", uc / "hstech_zh_wiki.json")
     hstech_wt = hstech_data["parse"]["wikitext"]["*"]
