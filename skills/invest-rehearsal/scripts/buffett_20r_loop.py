@@ -1900,7 +1900,7 @@ def cmd_gate_buffett_verdict(args: argparse.Namespace) -> dict[str, Any]:
     label = args.label or f"gate_b_{'_'.join(primary_blinds)}_{cand_sha[:8]}"
     ledger.append(
         label=label,
-        splits=tuple(sorted(set(primary_blinds) | set(all_blinds))),
+        splits=tuple(sorted(set(primary_blinds))),
         unlock_holdout=True,
         params={"baseline": str(base_path), "candidate": str(cand_path), "primary_blinds": primary_blinds},
         summary={"decision": decision, "base_tr": s_b, "cand_tr": s_c, "reasons": reasons},
@@ -2007,6 +2007,7 @@ def cmd_render_final_report(args: argparse.Namespace) -> dict[str, Any]:
         "其余缩写：自由现金流（FCF，经营现金流减资本开支）、企业价值（EV，市值减保守净现金）。",
         "公认会计准则（GAAP，报表净利润口径）、时间点防前视（PIT，仅使用当日已披露财报）。",
         "投入资本回报率（ROIC）、滚动十二个月（TTM）、抽象语法树（AST，源码结构检查）。",
+        "自由现金流折现（DCF，未来现金流折现估值）。",
         "",
         "## 二、总池双口径排除率与达标率总表",
         "",
