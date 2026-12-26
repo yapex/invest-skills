@@ -571,15 +571,16 @@ def evaluate_v2_checkpoint(
         if not qualified:
             quality_tier = "REJECT"
             result["quality_tier"] = quality_tier
-        # Filter 3 (Operating EV / FCF <= 15x hard ceiling on cycle-normalized FCF margin, zero DCF terminal assumptions)
+        # Filter 3 (TRUE Operating EV / FCF <= 15x hard ceiling on cycle-normalized FCF, deducting net debt)
         e_op_c = e_op_fcf
         if fcf_med_full > 0.0 and rev_med_full > 0.0 and ttm_rev > 0.0:
             norm_cap = fcf_med_full * _clamp(ttm_rev / rev_med_full, 0.80, 3.0) * 1.10
             e_op_c = min(e_op_fcf, max(fcf_base * 0.50, norm_cap - interest_deduct))
-        v_stay_ps = (12.0 * e_op_c + nfa_conserv) / shares
+        ev_nfa_c = nfa_conserv - net_debt
+        v_stay_ps = max(0.0, (12.0 * e_op_c + ev_nfa_c) / shares)
         heavy_buy_line = v_stay_ps if quality_tier == "FORTRESS" else (0.95 * v_stay_ps)
-        fair_buy_line = ((15.0 * e_op_c + nfa_conserv) / shares) if quality_tier == "FORTRESS" else ((13.5 * e_op_c + nfa_conserv) / shares)
-        sell_line = ((30.0 * e_op_c + nfa_conserv) / shares) if quality_tier == "FORTRESS" else ((25.0 * e_op_c + nfa_conserv) / shares)
+        fair_buy_line = max(0.0, ((15.0 * e_op_c + ev_nfa_c) / shares) if quality_tier == "FORTRESS" else ((13.5 * e_op_c + ev_nfa_c) / shares))
+        sell_line = max(fair_buy_line, ((30.0 * e_op_c + ev_nfa_c) / shares) if quality_tier == "FORTRESS" else ((25.0 * e_op_c + ev_nfa_c) / shares))
         v_dcf_neutral_ps = fair_buy_line
     else:
         # V_stay: zero-growth FCF perpetuity + conservative net cash & non-cash equity investments
