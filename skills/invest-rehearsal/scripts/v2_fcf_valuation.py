@@ -510,10 +510,30 @@ def evaluate_v2_checkpoint(
         and owner_fcf_3y > 0.0
         and ttm_owner_fcf < 0.60 * owner_fcf_3y
     )
+    peak_boom_rollover = (
+        len(win) >= 5
+        and (
+            (
+                win[-5]["operating_profit"] > 0.0
+                and win[-1]["operating_profit"] >= 2.5 * win[-5]["operating_profit"]
+                and ttm_op < 0.97 * win[-1]["operating_profit"]
+            )
+            or (
+                owner_fcf_med_full > 0.0
+                and rev_med_full > 0.0
+                and win[-1]["revenue"] > 0.0
+                and (win[-1]["owner_fcf"] / win[-1]["revenue"]) >= 1.25 * (owner_fcf_med_full / rev_med_full)
+                and win[-1]["owner_fcf"] > 0.0
+                and ttm_owner_fcf < 0.80 * win[-1]["owner_fcf"]
+                and not wc_timing_only
+            )
+        )
+    )
     if broken_shrink or broken_debt or broken_neg_fcf:
         moat_status = "BROKEN"
     elif (
         capex_blowout
+        or peak_boom_rollover
         or (len(win) >= 3 and win[-1]["revenue"] < win[-2]["revenue"] < win[-3]["revenue"])
         or (fcf_3y > 0.0 and ttm_fcf < 0.70 * fcf_3y and not wc_timing_only)
     ):
