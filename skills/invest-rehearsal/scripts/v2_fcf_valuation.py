@@ -244,7 +244,9 @@ def evaluate_v2_checkpoint(
         else:
             ar_now = fin.get("accounts_receivable")
             inv_now = fin.get("inventories")
-            if isinstance(ar_now, (int, float)) or isinstance(inv_now, (int, float)):
+            # Zero-net-debt central clearing / custodial platforms carry symmetric settlement receivables with negligible inventory
+            custodial_clearing_ar = custodial_cash_machine and float(inv_now or 0.0) <= 0.02 * ttm_rev
+            if not custodial_clearing_ar and (isinstance(ar_now, (int, float)) or isinstance(inv_now, (int, float))):
                 wc_now = (float(ar_now or 0.0) + float(inv_now or 0.0)) / ttm_rev
                 hist_wc = [
                     (float(r["accounts_receivable"] or 0.0) + float(r["inventories"] or 0.0)) / r["revenue"]

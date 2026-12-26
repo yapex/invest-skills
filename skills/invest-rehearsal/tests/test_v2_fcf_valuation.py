@@ -1099,3 +1099,71 @@ def test_v26_cash_debt_wc_trap_goodwill_payback_and_refranchising_exemption():
         hist_ref[i]["capex"] = round(hist_ref[i]["ocf"] * 0.08, 4)
         hist_ref[i]["fcf"] = round(hist_ref[i]["ocf"] - hist_ref[i]["capex"], 4)
     assert "RED_CHRONIC_DECAY" not in v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_ref))["red_flags"]
+
+
+def test_v261_custodial_clearinghouse_receivable_surge_exempt_while_commercial_ar_trap_flagged():
+    hist = _make_fy_history(10, rev_start=100.0, rev_growth=0.0, ni_margin=0.50, ocf_to_ni=1.05, capex_to_ocf=0.05)
+    for r in hist:
+        r["accounts_receivable"] = round(r["revenue"] * 1.8, 4)
+        r["inventories"] = 0.0
+
+    # Positive: zero-net-debt custodial clearing platform with zero inventory and surging settlement AR
+    # Interim cashflow lags surging TTM NI (ttm_fcf=35.0, ttm_fcf/rev=0.35>=0.30, ttm_fcf/ni=0.538<0.65)
+    cp_clearing = _make_v2_checkpoint(
+        fy_history=hist,
+        cash_eq=300.0,
+        total_debt=5.0,
+        total_assets=800.0,
+        total_liabilities=400.0,
+        total_equity=400.0,
+        ttm_rev=100.0,
+        ttm_op=72.0,
+        ttm_ni=65.0,
+        ttm_ocf=38.0,
+        ttm_capex=3.0,
+    )
+    cp_clearing["financials"]["accounts_receivable"] = 300.0
+    cp_clearing["financials"]["inventories"] = 0.0
+    ev_clearing = v2_fcf_valuation.evaluate_v2_checkpoint(cp_clearing)
+    assert "RED_WORKING_CAPITAL_TRAP" not in ev_clearing["red_flags"]
+    assert ev_clearing["qualified"] is True
+
+    # Negative 1: commercial/inventory-bearing company (inventories = 8.0 > 0.02 * ttm_rev) is NOT exempt
+    cp_commercial = _make_v2_checkpoint(
+        fy_history=hist,
+        cash_eq=300.0,
+        total_debt=5.0,
+        total_assets=800.0,
+        total_liabilities=400.0,
+        total_equity=400.0,
+        ttm_rev=100.0,
+        ttm_op=72.0,
+        ttm_ni=65.0,
+        ttm_ocf=38.0,
+        ttm_capex=3.0,
+    )
+    cp_commercial["financials"]["accounts_receivable"] = 300.0
+    cp_commercial["financials"]["inventories"] = 8.0
+    ev_commercial = v2_fcf_valuation.evaluate_v2_checkpoint(cp_commercial)
+    assert "RED_WORKING_CAPITAL_TRAP" in ev_commercial["red_flags"]
+    assert ev_commercial["qualified"] is False
+
+    # Negative 2: other_receivables / total_assets > 0.08 is NEVER exempt even for custodial platforms
+    cp_or_bad = _make_v2_checkpoint(
+        fy_history=hist,
+        cash_eq=300.0,
+        total_debt=5.0,
+        total_assets=800.0,
+        total_liabilities=400.0,
+        total_equity=400.0,
+        ttm_rev=100.0,
+        ttm_op=72.0,
+        ttm_ni=65.0,
+        ttm_ocf=38.0,
+        ttm_capex=3.0,
+    )
+    cp_or_bad["financials"]["accounts_receivable"] = 300.0
+    cp_or_bad["financials"]["inventories"] = 0.0
+    cp_or_bad["financials"]["other_receivables"] = 90.0
+    ev_or_bad = v2_fcf_valuation.evaluate_v2_checkpoint(cp_or_bad)
+    assert "RED_WORKING_CAPITAL_TRAP" in ev_or_bad["red_flags"]

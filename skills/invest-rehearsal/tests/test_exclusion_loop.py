@@ -239,6 +239,33 @@ def test_verify_train_physical_blind_isolation_and_gate_verdict_ratchet(tmp_path
     assert v2["decision"] == "KEEP"
 
 
+def test_gate_verdict_allow_neutral_train_accepts_non_regressing_false_kill_fix(tmp_path: Path):
+    loop_dir = _build_synthetic_loop(tmp_path / "neutral", poison_blind_fraud=False)
+    base_py = _write_candidate(tmp_path / "base.py", mode="base")
+    neutral_py = _write_candidate(tmp_path / "neutral.py", mode="base")
+    neutral_py.write_text(neutral_py.read_text(encoding="utf-8") + "\n# neutral false-kill fix\n", encoding="utf-8")
+
+    # Default mode rejects non-improving train score
+    v_strict = el.cmd_gate_verdict(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), baseline=str(base_py),
+        candidate=str(neutral_py), gen="latest", label="gv_strict", max_ast_branches=50,
+        max_unseals_per_gen=1, allow_recheck_burned_holdout=False,
+        skip_pytest=True, deliver_inbox=False,
+    ))
+    assert v_strict["decision"] == "DISCARD"
+    assert "训练评分未提升" in v_strict["reasons"]
+
+    # Adding --allow-neutral-train accepts a non-regressing false-kill fix on a fresh candidate/override
+    v_neutral = el.cmd_gate_verdict(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), baseline=str(base_py),
+        candidate=str(neutral_py), gen="latest", label="gv_neutral", max_ast_branches=50,
+        max_unseals_per_gen=1, allow_recheck_burned_holdout=True, allow_neutral_train=True,
+        skip_pytest=True, deliver_inbox=False,
+    ))
+    assert v_neutral["decision"] == "KEEP"
+    assert v_neutral["reasons"] == []
+
+
 def test_exclusion_loop_source_has_zero_hardcoded_real_tickers():
     src_path = SCRIPTS_DIR / "exclusion_loop.py"
     src = src_path.read_text(encoding="utf-8")

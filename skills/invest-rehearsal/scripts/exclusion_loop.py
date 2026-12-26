@@ -1252,7 +1252,14 @@ def cmd_gate_verdict(args: argparse.Namespace) -> dict[str, Any]:
         reasons.append("回归单测未过")
     if tr_c["hard_fraud_buy_cps"] > 0:
         reasons.append("训练硬伤雷股漏网")
-    if s_c <= s_b:
+    if getattr(args, "allow_neutral_train", False):
+        if (
+            tr_c["neg_buy_rate"] > tr_b["neg_buy_rate"]
+            or tr_c["all_buy_disaster_num"] > tr_b["all_buy_disaster_num"]
+            or tr_c["a8_green_rate"] < tr_b["a8_green_rate"]
+        ):
+            reasons.append("训练排雷指标回退")
+    elif s_c <= s_b:
         reasons.append("训练评分未提升")
     if bl_c["d_fraud_buy_cps"] > 0 or ba_c["d_fraud_buy_cps"] > ba_b["d_fraud_buy_cps"]:
         reasons.append("盲测欺诈违约漏网")
@@ -1464,6 +1471,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_gv.add_argument("--max-ast-branches", type=int, default=280)
     p_gv.add_argument("--max-unseals-per-gen", type=int, default=1)
     p_gv.add_argument("--allow-recheck-burned-holdout", action="store_true")
+    p_gv.add_argument("--allow-neutral-train", action="store_true")
     p_gv.add_argument("--skip-pytest", action="store_true")
     p_gv.add_argument("--deliver-inbox", action="store_true")
 
