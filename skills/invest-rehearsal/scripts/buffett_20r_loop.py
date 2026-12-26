@@ -1379,24 +1379,6 @@ def _fetch_one_stock(
                 "last_date": mb[-1]["date"],
             }, None
 
-        # Priority 1: read-only reuse from existing exclusion_loop store
-        if ex_bars_p.is_file() and ex_cps_p.is_file() and ex_bars_p.stat().st_size > 200 and ex_cps_p.stat().st_size > 200:
-            mb = json.loads(ex_bars_p.read_text(encoding="utf-8"))
-            cps = json.loads(ex_cps_p.read_text(encoding="utf-8"))
-            is_del = bool(row.get("delisted", False)) or (mb[-1]["date"] < delist_cutoff)
-            mat_n = _count_matured_5y_quick(mb, cps, is_del)
-            if len(mb) < 200 or len(cps) < 4 or mat_n < 1:
-                raise RuntimeError(f"cached_insufficient bars={len(mb)} cps={len(cps)} mat5y={mat_n}")
-            shutil.copy2(ex_bars_p, bars_dir / f"{sym}.json")
-            shutil.copy2(ex_cps_p, cps_dir / f"{sym}.json")
-            return {
-                "symbol": sym, "company": comp, "market": mkt, "group": grp, "cohort": cohort,
-                "source_index": row.get("source_index", ""), "filings_per_year": fpy,
-                "delisted": is_del, "delisted_residual_ratio": 0.0 if is_del else 1.0,
-                "source": "exclusion_loop_cache", "bars": len(mb), "cps": len(cps), "mat5y": mat_n,
-                "last_date": mb[-1]["date"],
-            }, None
-
         import pit_cn_hk_data
         import val_backtest
         from core.http_client import http_get
@@ -1430,31 +1412,27 @@ def _fetch_one_stock(
             ex_xp = ex_raw / "xbrl_cache" / f"{sym}_companyfacts.json"
             if not (xp.is_file() and xp.stat().st_size > 1000):
                 if ex_xp.is_file() and ex_xp.stat().st_size > 1000:
-                    xp = ex_xp
+                    shutil.copy2(ex_xp, xp)
                 else:
                     _rate_wait(_SEC_LOCK, _SEC_LAST_TS, 0.22)
                     raw_txt = http_get(SEC_COMPANYFACTS_URL.format(cik=cik10), headers=sec._sec_headers(), timeout=25.0, use_proxy=bool(cfg.proxy), proxy=cfg.proxy)
                     xp.write_text(raw_txt, encoding="utf-8")
             kp = raw_cache / "sina_kline_cache" / f"{sym}.json"
             ex_kp = ex_raw / "sina_kline_cache" / f"{sym}.json"
+            if not (kp.is_file() and kp.stat().st_size > 100) and ex_kp.is_file() and ex_kp.stat().st_size > 100:
+                shutil.copy2(ex_kp, kp)
             if kp.is_file() and kp.stat().st_size > 100:
                 sina_bars = json.loads(kp.read_text(encoding="utf-8"))
-            elif ex_kp.is_file() and ex_kp.stat().st_size > 100:
-                sina_bars = json.loads(ex_kp.read_text(encoding="utf-8"))
             else:
                 env = sina.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
                 sina_bars = sorted([dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")], key=lambda x: str(x["date"]))
                 kp.write_text(json.dumps(sina_bars, ensure_ascii=False), encoding="utf-8")
             splits: dict[str, float] = {}
             yp = raw_cache / "yahoo_cache" / f"{yt}.json"
-            ex_yp = ex_raw / "yahoo_cache" / f"{yt}.json"
             try:
-                if ex_yp.is_file() and ex_yp.stat().st_size > 1000:
-                    y_raw = json.loads(ex_yp.read_text(encoding="utf-8"))
-                else:
-                    if not (yp.is_file() and yp.stat().st_size > 1000):
-                        _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
-                    y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
+                if not (yp.is_file() and yp.stat().st_size > 1000):
+                    _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
+                y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
                 y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
                 mb, _ = val_backtest._merge_daily_bars(y_rows, splits, sina_bars, sp_rows, us10y_pts, us3m_pts=us3m_pts, end_date=end_date)
                 src_note = "yahoo+sina"
@@ -1469,10 +1447,10 @@ def _fetch_one_stock(
         else:
             ws_p = raw_cache / "westock_cache" / f"{sym}.json"
             ex_ws_p = ex_raw / "westock_cache" / f"{sym}.json"
+            if not (ws_p.is_file() and ws_p.stat().st_size > 200) and ex_ws_p.is_file() and ex_ws_p.stat().st_size > 200:
+                shutil.copy2(ex_ws_p, ws_p)
             if ws_p.is_file() and ws_p.stat().st_size > 200:
                 ws_t = json.loads(ws_p.read_text(encoding="utf-8"))
-            elif ex_ws_p.is_file() and ex_ws_p.stat().st_size > 200:
-                ws_t = json.loads(ex_ws_p.read_text(encoding="utf-8"))
             else:
                 ws_t = dict(ws.fetch("financials", sym, years=20).data or {})
                 ws_p.write_text(json.dumps(ws_t, ensure_ascii=False), encoding="utf-8")
@@ -1480,10 +1458,10 @@ def _fetch_one_stock(
                 raise RuntimeError("empty westock income")
             tk_p = raw_cache / "tk_none_cache" / f"{sym}.json"
             ex_tk_p = ex_raw / "tk_none_cache" / f"{sym}.json"
+            if not (tk_p.is_file() and tk_p.stat().st_size > 100) and ex_tk_p.is_file() and ex_tk_p.stat().st_size > 100:
+                shutil.copy2(ex_tk_p, tk_p)
             if tk_p.is_file() and tk_p.stat().st_size > 100:
                 tk_bars = json.loads(tk_p.read_text(encoding="utf-8"))
-            elif ex_tk_p.is_file() and ex_tk_p.stat().st_size > 100:
-                tk_bars = json.loads(ex_tk_p.read_text(encoding="utf-8"))
             else:
                 _rate_wait(_TK_LOCK, _TK_LAST_TS, 0.20)
                 env = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
@@ -1499,14 +1477,10 @@ def _fetch_one_stock(
             splits = {}
             y_divs: list[tuple[str, float]] = []
             yp = raw_cache / "yahoo_cache" / f"{yt}.json"
-            ex_yp = ex_raw / "yahoo_cache" / f"{yt}.json"
             try:
-                if ex_yp.is_file() and ex_yp.stat().st_size > 1000:
-                    y_raw = json.loads(ex_yp.read_text(encoding="utf-8"))
-                else:
-                    if not (yp.is_file() and yp.stat().st_size > 1000):
-                        _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
-                    y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
+                if not (yp.is_file() and yp.stat().st_size > 1000):
+                    _rate_wait(_YAHOO_LOCK, _YAHOO_LAST_TS, 0.22)
+                y_raw = el._fetch_yahoo_json(yt, yp, p1_ts, p2_ts, retries=1)
                 y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
                 y_divs = pit_cn_hk_data.parse_yahoo_dividends(y_raw)
                 mb, _ = pit_cn_hk_data.merge_cn_hk_daily_bars(
@@ -3115,6 +3089,150 @@ def cmd_probe_random_batch(args: argparse.Namespace) -> dict[str, Any]:
     return payload
 
 
+def cmd_expand_oos_pool(args: argparse.Namespace) -> dict[str, Any]:
+    """Drain remaining 3-index universe candidates into new probe_oos_4+ splits without touching base files."""
+    import copy
+
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    base_reg_p = Path(args.base_registry).expanduser().resolve() if getattr(args, "base_registry", "") else (loop_dir / "pool_registry.json")
+    out_reg_p = Path(args.out_registry).expanduser().resolve() if getattr(args, "out_registry", "") else (loop_dir / "pool_registry_expanded.json")
+    out_panel_p = Path(args.out_panel).expanduser().resolve() if getattr(args, "out_panel", "") else (loop_dir / "panel_master_expanded_splitfixed.npz")
+    out_audit_p = Path(args.out_audit).expanduser().resolve() if getattr(args, "out_audit", "") else (loop_dir / "experiments" / "splitfix_expanded_panel_audit.json")
+
+    if out_reg_p.resolve() == base_reg_p.resolve():
+        raise ValueError("Refusing to overwrite base pool_registry.json; use a separate --out-registry.")
+    if out_panel_p.resolve() in {(loop_dir / "panel_master.npz").resolve(), (loop_dir / "panel_master_splitfixed.npz").resolve()}:
+        raise ValueError("Refusing to overwrite original panel_master*.npz; use a separate --out-panel.")
+
+    for d in ("bars_store", "checkpoints_store", "experiments", "raw_cache/xbrl_cache", "raw_cache/sina_kline_cache", "raw_cache/westock_cache", "raw_cache/tk_none_cache", "raw_cache/tk_qfq_cache", "raw_cache/yahoo_cache"):
+        (loop_dir / d).mkdir(parents=True, exist_ok=True)
+
+    reg = copy.deepcopy(json.loads((out_reg_p if out_reg_p.is_file() else base_reg_p).read_text(encoding="utf-8")))
+    uni = json.loads((loop_dir / "universe_master.json").read_text(encoding="utf-8"))
+    all_cands: list[dict[str, Any]] = list(uni["candidates"])
+
+    base_failed_p = loop_dir / "failed_symbols.json"
+    exp_failed_p = loop_dir / "failed_symbols_expanded.json"
+    if exp_failed_p.is_file():
+        failed_syms: set[str] = set(json.loads(exp_failed_p.read_text(encoding="utf-8")))
+    elif base_failed_p.is_file():
+        failed_syms = set(json.loads(base_failed_p.read_text(encoding="utf-8")))
+    else:
+        failed_syms = set()
+
+    existing_probe_nums = [
+        int(str(s["split"]).split("_")[-1])
+        for s in reg.get("stocks") or []
+        if str(s.get("split") or "").startswith("probe_oos_") and str(s["split"]).split("_")[-1].isdigit()
+    ]
+    next_probe_idx = max(existing_probe_nums + [3]) + 1
+
+    target_new = int(getattr(args, "target_new_stocks", 500) or 500)
+    batch_size = max(1, int(getattr(args, "batch_size", 20) or 20))
+    workers = max(1, int(getattr(args, "workers", 5) or 5))
+    seed = int(getattr(args, "seed", 20261228) or 20261228)
+    end_date = str(getattr(args, "end_date", "2025-12-31") or "2025-12-31")
+
+    shared_ctx: Optional[dict[str, Any]] = None
+    p1_ts = p2_ts = 0
+    attempted_this_run: set[str] = set()
+    pending_batch: list[dict[str, Any]] = []
+    added_total = 0
+    new_splits: list[str] = []
+    transient_errors: list[dict[str, str]] = []
+    wave_idx = 0
+
+    def _flush_batch(rows: list[dict[str, Any]], sp_idx: int) -> None:
+        sp_lbl = f"probe_oos_{sp_idx}"
+        cur_gen = int(reg.get("current_generation") or 0)
+        for r in rows:
+            r["split"] = sp_lbl
+            r["generation"] = cur_gen
+            r["probe_batch"] = sp_idx
+        reg["stocks"].extend(rows)
+        reg["split_counts"] = dict(Counter(r["split"] for r in reg["stocks"]))
+        reg["total_stocks"] = len(reg["stocks"])
+        reg["updated_at"] = _now_iso()
+        out_reg_p.parent.mkdir(parents=True, exist_ok=True)
+        out_reg_p.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+        exp_failed_p.write_text(json.dumps(sorted(failed_syms), ensure_ascii=False, indent=2), encoding="utf-8")
+        new_splits.append(sp_lbl)
+        mk_cnt = dict(Counter(r["market"] for r in rows))
+        print(json.dumps({"probe_split": sp_lbl, "added": len(rows), "total": len(reg["stocks"]), "markets": mk_cnt}, ensure_ascii=False), flush=True)
+
+    while added_total < target_new:
+        used_syms = {str(s["symbol"]) for s in reg["stocks"]} | failed_syms | attempted_this_run
+        remaining = [c for c in all_cands if str(c["symbol"]) not in used_syms]
+        if not remaining:
+            break
+        wave_idx += 1
+        wave_cap = min(len(remaining), max(batch_size, 25))
+        wave = _pick_round_candidates(remaining, round_num=200 + wave_idx, batch_size=batch_size, seed=seed, max_attempts=wave_cap)
+        if not wave:
+            break
+        for c in wave:
+            attempted_this_run.add(str(c["symbol"]))
+
+        if shared_ctx is None and any(not _has_local_cache(str(r["symbol"]), loop_dir, work_root) for r in wave):
+            shared_ctx, p1_ts, p2_ts = _init_shared_fetch_ctx(work_root, loop_dir, end_date)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [
+                pool.submit(
+                    _fetch_one_stock, row,
+                    loop_dir=loop_dir, work_root=work_root, end_date=end_date,
+                    p1_ts=p1_ts, p2_ts=p2_ts, shared_ctx=shared_ctx or {},
+                )
+                for row in wave
+            ]
+            for f in futs:
+                ok_row, err_row = f.result()
+                if ok_row is not None and added_total < target_new:
+                    pending_batch.append(ok_row)
+                    added_total += 1
+                    if len(pending_batch) >= batch_size:
+                        _flush_batch(pending_batch, next_probe_idx)
+                        next_probe_idx += 1
+                        pending_batch = []
+                elif err_row is not None:
+                    if _PERMANENT_FAIL_RE.search(err_row.get("error", "")):
+                        failed_syms.add(err_row["symbol"])
+                    else:
+                        transient_errors.append(err_row)
+
+    if pending_batch:
+        _flush_batch(pending_batch, next_probe_idx)
+        pending_batch = []
+    exp_failed_p.write_text(json.dumps(sorted(failed_syms), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    import gate2_buffett_funnel as g2
+    sf_res = g2.build_splitfixed_panel_from_registry(
+        loop_dir=loop_dir,
+        reg=reg,
+        out_panel_p=out_panel_p,
+        out_audit_p=out_audit_p,
+        end_date=end_date,
+    )
+    reg["expanded_panel_source_sha256"] = sf_res["splitfixed_source_sha256"]
+    reg["expanded_panel_file_sha256"] = sf_res["splitfixed_panel_file_sha256"]
+    out_reg_p.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "out_registry": str(out_reg_p),
+        "out_panel": str(out_panel_p),
+        "out_audit": str(out_audit_p),
+        "added_total": added_total,
+        "total_stocks": len(reg["stocks"]),
+        "new_splits": new_splits,
+        "failed_total": len(failed_syms),
+        "transient_error_count": len(transient_errors),
+        "transient_errors_sample": transient_errors[:15],
+        "splitfix_adjusted_count": sf_res["adjusted_count"],
+        "splitfix_warning_count": sf_res["warning_count"],
+        "splitfixed_panel_file_sha256": sf_res["splitfixed_panel_file_sha256"],
+    }
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Automated 20-round Buffett 3-criteria reverse-exclusion & autoresearch engine.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -3206,6 +3324,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_pb.add_argument("--bootstrap-iters", type=int, default=200)
     p_pb.add_argument("--bootstrap-size", type=int, default=20)
 
+    p_eo = sub.add_parser("expand-oos-pool")
+    p_eo.add_argument("--work-root", default="")
+    p_eo.add_argument("--loop-dir", default="")
+    p_eo.add_argument("--base-registry", default="")
+    p_eo.add_argument("--out-registry", default="")
+    p_eo.add_argument("--out-panel", default="")
+    p_eo.add_argument("--out-audit", default="")
+    p_eo.add_argument("--target-new-stocks", type=int, default=500)
+    p_eo.add_argument("--batch-size", type=int, default=20)
+    p_eo.add_argument("--workers", type=int, default=5)
+    p_eo.add_argument("--seed", type=int, default=20261228)
+    p_eo.add_argument("--end-date", default="2025-12-31")
+
     args = ap.parse_args(argv)
     if args.cmd == "build-universe":
         print(json.dumps(cmd_build_universe(args), ensure_ascii=False, indent=2))
@@ -3233,6 +3364,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.cmd == "probe-random-batch":
         print(json.dumps(cmd_probe_random_batch(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "expand-oos-pool":
+        print(json.dumps(cmd_expand_oos_pool(args), ensure_ascii=False, indent=2))
         return 0
     return 1
 

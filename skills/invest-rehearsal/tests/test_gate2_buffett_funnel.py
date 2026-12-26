@@ -355,3 +355,173 @@ def test_evaluate_gate2_funnel_custom_panel_path_and_recomputed_episode_buys(tmp
     assert res["ste_lint"]["violation_count"] == 0
     assert res["w1_lint"] == []
 
+
+def test_multi_wave_expansion_capsules_and_funnel_eval(tmp_path: Path):
+    loop_dir, v2_path = _build_syn_gate2_loop(tmp_path)
+    # Wave 1: original 5 episodes (CAP_001..CAP_005)
+    g2.cmd_extract_episodes(argparse.Namespace(loop_dir=str(loop_dir), v2_path=str(v2_path)))
+    ep1 = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    base_facts = {
+        "product_and_revenue_model": "通用主营产品与服务。",
+        "customer_and_channel_structure": "分散客户群体。",
+        "competition_and_substitution_exposure": "常规市场竞争。",
+        "pricing_power_and_recurrence": "中等复购。",
+        "growth_driver_and_capital_allocation": "自然经营驱动。",
+        "top3_disclosed_operating_risks": "需求周期波动风险。",
+    }
+    facts1_p = loop_dir / "gate2_sealed" / "deidentified_facts.json"
+    facts1_p.write_text(json.dumps({ep["ep_key"]: base_facts for ep in ep1["episodes"]}, ensure_ascii=False), encoding="utf-8")
+    g2.cmd_build_blind_capsules(argparse.Namespace(
+        loop_dir=str(loop_dir), v2_path=str(v2_path), facts_json=str(facts1_p), shuffle_seed=20261226,
+    ))
+    key1 = json.loads((loop_dir / "gate2_sealed" / "gate2_sealed_key.json").read_text(encoding="utf-8"))
+    v1_p = loop_dir / "experiments" / "gate2_raw_verdicts.json"
+    v1_p.write_text(json.dumps([
+        {
+            "capsule_id": k["capsule_id"],
+            "verdict": "REJECT_QUALITATIVE" if "TRAP" in k["symbol"] else "PASS_STANDARD",
+            "confidence": 0.80,
+            "archetype": "脆弱渠道" if "TRAP" in k["symbol"] else "稳健复利",
+            "reasons": ["渠道偏弱"] if "TRAP" in k["symbol"] else ["现金流稳健"],
+        }
+        for k in key1["keys"]
+    ], ensure_ascii=False), encoding="utf-8")
+    tr1 = tmp_path / "wave1_tr.jsonl"
+    tr1.write_text(json.dumps({"role": "assistant", "content": "已完成首轮盲评。"}) + "\n", encoding="utf-8")
+
+    # Build expanded registry & panel adding probe_oos_1 and probe_oos_4
+    reg_exp = bl.el._load_registry(loop_dir)
+    bars_long = _make_bars_series("2013-01-01", 3900, base_px=100.0)
+    extra_specs = [
+        ("SYN_PRB1", "Echo Prior Corp", "us", "probe_oos_1", _make_pair_cps(tag="qual", fcf0=10.0, fcf5=16.0, n_qtrs=2)),
+        ("SYN_EXP_WIN", "Foxtrot Exp Ltd", "us", "probe_oos_4", _make_pair_cps(tag="qual", fcf0=10.0, fcf5=18.0, n_qtrs=2)),
+        ("SYN_EXP_TRAP", "Golf Exp Inc", "cn", "probe_oos_4", _make_pair_cps(tag="trap", fcf0=10.0, fcf5=5.0, n_qtrs=2)),
+    ]
+    for sym, comp, mkt, sp, cps in extra_specs:
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_long), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(json.dumps(cps), encoding="utf-8")
+        reg_exp["stocks"].append({
+            "symbol": sym, "company": comp, "market": mkt, "group": "INDEX_POOL",
+            "cohort": "current", "split": sp, "generation": 20,
+            "filings_per_year": 4, "delisted": False, "delisted_residual_ratio": 1.0,
+        })
+    reg_exp_p = loop_dir / "pool_registry_expanded.json"
+    reg_exp_p.write_text(json.dumps(reg_exp, ensure_ascii=False, indent=2), encoding="utf-8")
+    bars_map = {r["symbol"]: json.loads((loop_dir / "bars_store" / f"{r['symbol']}.json").read_text(encoding="utf-8")) for r in reg_exp["stocks"]}
+    cps_map = {r["symbol"]: json.loads((loop_dir / "checkpoints_store" / f"{r['symbol']}.json").read_text(encoding="utf-8")) for r in reg_exp["stocks"]}
+    uni = [{
+        "symbol": r["symbol"], "market": r["market"], "group": r["group"], "split": r["split"],
+        "filings_per_year": r["filings_per_year"], "delisted": False, "delisted_residual_ratio": 1.0,
+    } for r in reg_exp["stocks"]]
+    panel_exp_p = loop_dir / "panel_master_expanded_splitfixed.npz"
+    bl.pb.save_panel_npz(bl.pb.compile_panel(uni, bars_map, cps_map), panel_exp_p)
+
+    # Wave 2: extract strictly oos_expansion with ep_offset=100
+    idx_exp_p = loop_dir / "gate2_sealed_exp" / "episodes_index_sealed.json"
+    ex2 = g2.cmd_extract_episodes(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        registry_path=str(reg_exp_p),
+        panel_path=str(panel_exp_p),
+        only_splits="oos_expansion",
+        ep_offset=100,
+        out_index=str(idx_exp_p),
+    ))
+    assert ex2["episode_count"] == 2
+    ep2 = json.loads(idx_exp_p.read_text(encoding="utf-8"))
+    assert [e["ep_key"] for e in ep2["episodes"]] == ["EP_101", "EP_102"]
+
+    facts2_p = loop_dir / "gate2_sealed_exp" / "deidentified_facts.json"
+    facts2_p.write_text(json.dumps({e["ep_key"]: base_facts for e in ep2["episodes"]}, ensure_ascii=False), encoding="utf-8")
+    cap_exp_dir = loop_dir / "gate2_blind_capsules_exp"
+    key2_p = loop_dir / "gate2_sealed_exp" / "gate2_sealed_key.json"
+    extra_tok_p = loop_dir / "gate2_sealed_exp" / "extra_forbidden_tokens.json"
+    extra_tok_p.write_text(json.dumps(["SecretExpBrand"]), encoding="utf-8")
+
+    bc2 = g2.cmd_build_blind_capsules(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        registry_path=str(reg_exp_p),
+        panel_path=str(panel_exp_p),
+        index_json=str(idx_exp_p),
+        facts_json=str(facts2_p),
+        extra_tokens_json=str(extra_tok_p),
+        capsules_dir=str(cap_exp_dir),
+        out_sealed_key=str(key2_p),
+        capsule_offset=100,
+        shuffle_seed=20261228,
+    ))
+    assert bc2["count"] == 2
+    assert sorted(p.name for p in cap_exp_dir.glob("CAP_*.md")) == ["CAP_101.md", "CAP_102.md"]
+
+    key2 = json.loads(key2_p.read_text(encoding="utf-8"))
+    v2_p = loop_dir / "experiments" / "gate2_expansion_raw_verdicts.json"
+    v2_p.write_text(json.dumps([
+        {
+            "capsule_id": k["capsule_id"],
+            "verdict": "REJECT_QUALITATIVE" if "TRAP" in k["symbol"] else "PASS_HIGH_CONVICTION",
+            "confidence": 0.90,
+            "archetype": "周期陷阱" if "TRAP" in k["symbol"] else "持久护城河",
+            "reasons": ["需求萎缩"] if "TRAP" in k["symbol"] else ["现金流持续增长"],
+        }
+        for k in key2["keys"]
+    ], ensure_ascii=False), encoding="utf-8")
+    tr2_ok = tmp_path / "wave2_tr_ok.jsonl"
+    tr2_ok.write_text(json.dumps({"role": "assistant", "content": "已完成二轮盲评。"}) + "\n", encoding="utf-8")
+    extra_waves_p = loop_dir / "experiments" / "gate2_extra_waves.json"
+    extra_waves_p.write_text(json.dumps([{
+        "verdicts_json": str(v2_p),
+        "sealed_key_json": str(key2_p),
+        "transcripts": str(tr2_ok),
+        "extra_tokens_json": str(extra_tok_p),
+    }], ensure_ascii=False), encoding="utf-8")
+
+    out_md = loop_dir / "experiments" / "report_step2_gate2_funnel_expanded.md"
+    out_js = loop_dir / "experiments" / "report_step2_gate2_funnel_expanded.json"
+    res = g2.cmd_evaluate_gate2_funnel(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        registry_path=str(reg_exp_p),
+        panel_path=str(panel_exp_p),
+        verdicts_json=str(v1_p),
+        sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
+        transcripts=str(tr1),
+        extra_waves_json=str(extra_waves_p),
+        out_md=str(out_md),
+        out_json=str(out_js),
+    ))
+    assert res["anti_cheat_audit"]["passed"] is True
+    assert res["anti_cheat_audit"]["transcript_count"] == 2
+    assert res["anti_cheat_audit"]["total_tool_calls"] == 0
+    for pk in ("oos_prior", "oos_expansion", "oos_all", "all"):
+        assert pk in res["pools"]
+    assert res["pools"]["oos_expansion"]["funnel_gate2_pass_all"]["fcf"]["post_5y_up"] == 1.0
+    assert res["pools"]["oos_expansion"]["funnel_gate2_pass_all"]["fcf"]["cheap_trap_cp_excl_rate"] == 1.0
+    assert res["ste_lint"]["violation_count"] == 0
+    assert res["w1_lint"] == []
+
+    # Dirty Wave-2 transcript with a tool call MUST fail closed
+    tr2_bad = tmp_path / "wave2_tr_bad.jsonl"
+    tr2_bad.write_text(json.dumps({"type": "tool_call", "name": "read_file", "args": {}}) + "\n", encoding="utf-8")
+    extra_waves_bad = loop_dir / "experiments" / "gate2_extra_waves_bad.json"
+    extra_waves_bad.write_text(json.dumps([{
+        "verdicts_json": str(v2_p),
+        "sealed_key_json": str(key2_p),
+        "transcripts": str(tr2_bad),
+        "extra_tokens_json": str(extra_tok_p),
+    }], ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="audit failed"):
+        g2.cmd_evaluate_gate2_funnel(argparse.Namespace(
+            loop_dir=str(loop_dir),
+            v2_path=str(v2_path),
+            registry_path=str(reg_exp_p),
+            panel_path=str(panel_exp_p),
+            verdicts_json=str(v1_p),
+            sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
+            transcripts=str(tr1),
+            extra_waves_json=str(extra_waves_bad),
+            out_md=str(out_md),
+            out_json=str(out_js),
+        ))
+
+

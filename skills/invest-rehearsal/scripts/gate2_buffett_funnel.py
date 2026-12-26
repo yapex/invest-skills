@@ -158,6 +158,19 @@ def _collect_forbidden_tokens(
     return sorted(toks)
 
 
+def _expansion_splits(all_splits: set[str]) -> set[str]:
+    return {
+        s for s in all_splits
+        if s.startswith("probe_oos_") and s.split("_")[-1].isdigit() and int(s.split("_")[-1]) >= 4
+    }
+
+
+def _load_registry_from_args(loop_dir: Path, registry_path: str = "") -> dict[str, Any]:
+    if registry_path:
+        return json.loads(Path(registry_path).expanduser().resolve().read_text(encoding="utf-8"))
+    return el._load_registry(loop_dir)
+
+
 def extract_survivor_episodes(
     panel: Any,
     v2_mod: Any,
@@ -165,6 +178,7 @@ def extract_survivor_episodes(
     *,
     allow_splits: Optional[set[str]] = None,
     mode: str = "combs_15x",
+    ep_offset: int = 0,
 ) -> list[dict[str, Any]]:
     """Extract >400d independent matured buy episodes matching `evaluate_buffett_panel` 1-for-1."""
     if allow_splits is None:
@@ -202,7 +216,7 @@ def extract_survivor_episodes(
                 last_fy = int(fys[-1]["fy"]) if fys and fys[-1].get("fy") is not None else int(fd[:4]) - 1
                 last_pe = str(fys[-1].get("period_end") or "") if fys else f"{last_fy}-12-31"
                 cur_ep = {
-                    "ep_key": f"EP_{ep_num:02d}",
+                    "ep_key": f"EP_{ep_num + int(ep_offset):02d}",
                     "symbol": sym,
                     "company": str(m.get("company") or sym),
                     "market": str(panel.markets[s_idx]).lower(),
@@ -228,17 +242,41 @@ def extract_survivor_episodes(
 
 def cmd_extract_episodes(args: argparse.Namespace) -> dict[str, Any]:
     loop_dir = Path(args.loop_dir).expanduser().resolve()
-    reg = el._load_registry(loop_dir)
-    panel = bl.pb.load_panel_npz(loop_dir / "panel_master.npz")
+    reg = _load_registry_from_args(loop_dir, str(getattr(args, "registry_path", "") or ""))
+    panel_p = (
+        Path(args.panel_path).expanduser().resolve()
+        if getattr(args, "panel_path", "")
+        else (loop_dir / "panel_master.npz")
+    )
+    panel = bl.pb.load_panel_npz(panel_p)
     v2_path = Path(args.v2_path or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
     v2_mod = el._load_v2_module(v2_path)
-    episodes = extract_survivor_episodes(panel, v2_mod, reg, mode="combs_15x")
-    out_p = loop_dir / "gate2_sealed" / "episodes_index_sealed.json"
+    all_splits = {str(s["split"]) for s in reg.get("stocks") or []}
+    only_raw = str(getattr(args, "only_splits", "") or "").strip()
+    if only_raw == "oos_expansion":
+        allow_splits = _expansion_splits(all_splits)
+    elif only_raw:
+        allow_splits = {x.strip() for x in only_raw.split(",") if x.strip()} & all_splits
+    else:
+        allow_splits = all_splits
+    ep_offset = int(getattr(args, "ep_offset", 0) or 0)
+    episodes = extract_survivor_episodes(
+        panel, v2_mod, reg, allow_splits=allow_splits, mode="combs_15x", ep_offset=ep_offset
+    )
+    out_p = (
+        Path(args.out_index).expanduser().resolve()
+        if getattr(args, "out_index", "")
+        else (loop_dir / "gate2_sealed" / "episodes_index_sealed.json")
+    )
     out_p.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "generated_at": _now_iso(),
         "v2_path": str(v2_path),
         "v2_sha256": el._sha256_file(v2_path),
+        "panel_path": str(panel_p),
+        "panel_file_sha256": el._sha256_file(panel_p),
+        "only_splits": sorted(allow_splits),
+        "ep_offset": ep_offset,
         "episode_count": len(episodes),
         "company_count": len({e["symbol"] for e in episodes}),
         "total_buy_cps": sum(len(e["episode_cp_indices"]) for e in episodes),
@@ -393,10 +431,10 @@ def _fetch_us_t0(ep: Mapping[str, Any], loop_dir: Path, gate2_ir: Path, cfg: Any
     if not cik:
         raise RuntimeError(f"SEC CIK missing for {sym}")
 
-    rows = sec_prov._listing(cik, ("10-K", "20-F"))
+    rows = sec_prov._listing(cik, ("10-K", "20-F", "40-F"))
     pre_rows = [r for r in rows if r[0] and r[0] <= t0]
     if not pre_rows:
-        raise RuntimeError(f"No SEC 10-K/20-F filed <= {t0} for {sym} (CIK={cik})")
+        raise RuntimeError(f"No SEC 10-K/20-F/40-F filed <= {t0} for {sym} (CIK={cik})")
     fdate, acc, doc, rdate, matched_form = pre_rows[0]
     acc_nodash = acc.replace("-", "")
     url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc_nodash}/{doc}"
@@ -571,10 +609,19 @@ def cmd_fetch_t0_filings(args: argparse.Namespace) -> dict[str, Any]:
     from storage.ir_materials import IrMaterialsStore
 
     loop_dir = Path(args.loop_dir).expanduser().resolve()
-    idx_obj = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    idx_p = (
+        Path(args.index_json).expanduser().resolve()
+        if getattr(args, "index_json", "")
+        else (loop_dir / "gate2_sealed" / "episodes_index_sealed.json")
+    )
+    idx_obj = json.loads(idx_p.read_text(encoding="utf-8"))
     episodes: list[dict[str, Any]] = idx_obj["episodes"]
     gate2_ir = loop_dir / "gate2_ir"
-    exc_dir = loop_dir / "gate2_sealed" / "raw_excerpts"
+    exc_dir = (
+        Path(args.excerpts_dir).expanduser().resolve()
+        if getattr(args, "excerpts_dir", "")
+        else (loop_dir / "gate2_sealed" / "raw_excerpts")
+    )
     gate2_ir.mkdir(parents=True, exist_ok=True)
     exc_dir.mkdir(parents=True, exist_ok=True)
 
@@ -655,11 +702,22 @@ def _render_capsule_with_facts(base_md: str, fact_sheet: Mapping[str, Any]) -> s
 
 def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
     loop_dir = Path(args.loop_dir).expanduser().resolve()
-    reg = el._load_registry(loop_dir)
-    panel = bl.pb.load_panel_npz(loop_dir / "panel_master.npz")
+    reg = _load_registry_from_args(loop_dir, str(getattr(args, "registry_path", "") or ""))
+    panel_p = (
+        Path(args.panel_path).expanduser().resolve()
+        if getattr(args, "panel_path", "")
+        else (loop_dir / "panel_master.npz")
+    )
+    panel = bl.pb.load_panel_npz(panel_p)
+    sym_to_idx = {str(panel.symbols[i]): i for i in range(panel.n_stocks)}
     v2_path = Path(args.v2_path or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
     v2_mod = el._load_v2_module(v2_path)
-    idx_obj = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    idx_p = (
+        Path(args.index_json).expanduser().resolve()
+        if getattr(args, "index_json", "")
+        else (loop_dir / "gate2_sealed" / "episodes_index_sealed.json")
+    )
+    idx_obj = json.loads(idx_p.read_text(encoding="utf-8"))
     episodes: list[dict[str, Any]] = list(idx_obj["episodes"])
     facts_path = Path(args.facts_json or (loop_dir / "gate2_sealed" / "deidentified_facts.json")).resolve()
     facts_map: dict[str, dict[str, Any]] = json.loads(facts_path.read_text(encoding="utf-8"))
@@ -668,15 +726,24 @@ def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
     if missing_keys:
         raise ValueError(f"Missing de-identified facts for episodes: {missing_keys}")
 
-    extra_tok_p = loop_dir / "gate2_sealed" / "extra_forbidden_tokens.json"
+    extra_tok_p = (
+        Path(args.extra_tokens_json).expanduser().resolve()
+        if getattr(args, "extra_tokens_json", "")
+        else (loop_dir / "gate2_sealed" / "extra_forbidden_tokens.json")
+    )
     forbidden = _collect_forbidden_tokens(reg, [ep["symbol"] for ep in episodes], extra_tok_p)
 
-    # Shuffle ALL train + OOS episodes together before assigning CAP_001..CAP_N
+    # Shuffle ALL episodes together before assigning CAP_(offset+1)..CAP_(offset+N)
     rng = random.Random(int(args.shuffle_seed))
     shuffled = list(episodes)
     rng.shuffle(shuffled)
+    cap_offset = int(getattr(args, "capsule_offset", 0) or 0)
 
-    cap_dir = loop_dir / "gate2_blind_capsules"
+    cap_dir = (
+        Path(args.capsules_dir).expanduser().resolve()
+        if getattr(args, "capsules_dir", "")
+        else (loop_dir / "gate2_blind_capsules")
+    )
     cap_dir.mkdir(parents=True, exist_ok=True)
     for old_f in cap_dir.glob("CAP_*"):
         old_f.unlink()
@@ -687,8 +754,8 @@ def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
     rendered_pairs: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = []
 
     for idx, ep in enumerate(shuffled, 1):
-        cid = f"CAP_{idx:03d}"
-        s_idx = int(ep["stock_idx"])
+        cid = f"CAP_{idx + cap_offset:03d}"
+        s_idx = sym_to_idx.get(str(ep["symbol"]), int(ep["stock_idx"]))
         cp_idx = int(ep["entry_cp_idx"])
         cp = panel.checkpoints[s_idx][cp_idx]
         rf0 = float(cp.get("rf_10y") or 0.03)
@@ -723,12 +790,17 @@ def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
         })
 
     (cap_dir / "capsules_manifest.json").write_text(
-        json.dumps({"count": len(manifest_rows), "shuffle_seed": int(args.shuffle_seed), "capsules": manifest_rows}, ensure_ascii=False, indent=2),
+        json.dumps({"count": len(manifest_rows), "shuffle_seed": int(args.shuffle_seed), "capsule_offset": cap_offset, "capsules": manifest_rows}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    key_out = loop_dir / "gate2_sealed" / "gate2_sealed_key.json"
+    key_out = (
+        Path(args.out_sealed_key).expanduser().resolve()
+        if getattr(args, "out_sealed_key", "")
+        else (loop_dir / "gate2_sealed" / "gate2_sealed_key.json")
+    )
+    key_out.parent.mkdir(parents=True, exist_ok=True)
     key_out.write_text(
-        json.dumps({"count": len(key_rows), "shuffle_seed": int(args.shuffle_seed), "keys": key_rows}, ensure_ascii=False, indent=2),
+        json.dumps({"count": len(key_rows), "shuffle_seed": int(args.shuffle_seed), "capsule_offset": cap_offset, "keys": key_rows}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return {
@@ -740,25 +812,19 @@ def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
-    """Build a traceable split-calibrated panel without modifying original stores or registry."""
+def build_splitfixed_panel_from_registry(
+    *,
+    loop_dir: Path,
+    reg: Mapping[str, Any],
+    out_panel_p: Path,
+    out_audit_p: Path,
+    end_date: str = "2025-12-31",
+) -> dict[str, Any]:
+    """Build a traceable, idempotent split-calibrated panel without modifying original stores."""
     import val_backtest
 
-    loop_dir = Path(args.loop_dir).expanduser().resolve()
-    reg = el._load_registry(loop_dir)
     orig_panel_p = loop_dir / "panel_master.npz"
-    out_panel_p = (
-        Path(args.out_panel).expanduser().resolve()
-        if getattr(args, "out_panel", "")
-        else (loop_dir / "panel_master_splitfixed.npz")
-    )
-    out_audit_p = (
-        Path(args.out_audit).expanduser().resolve()
-        if getattr(args, "out_audit", "")
-        else (loop_dir / "experiments" / "splitfix_panel_audit.json")
-    )
-    end_date = str(getattr(args, "end_date", "") or "2025-12-31")
-    if out_panel_p == orig_panel_p.resolve():
+    if out_panel_p.resolve() == orig_panel_p.resolve():
         raise ValueError("Refusing to overwrite original panel_master.npz; use a separate --out-panel.")
 
     raw_cache = loop_dir / "raw_cache"
@@ -809,21 +875,42 @@ def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
                     "warning": splice_warn,
                 })
             elif fb_scale != 1.0 and fb_indices:
-                fb_set = set(fb_indices)
-                new_bars = [
-                    ({**b, "unadj_close": float(b["unadj_close"]) * fb_scale} if i in fb_set else b)
-                    for i, b in enumerate(bars)
-                ]
-                adjusted_stocks.append({
-                    "symbol": sym,
-                    "market": mkt,
-                    "split": str(row.get("split") or ""),
-                    "scale": round(fb_scale, 6),
-                    "fallback_days": len(fb_indices),
-                    "first_fallback_date": str(bars[fb_indices[0]]["date"]),
-                    "last_fallback_date": str(bars[fb_indices[-1]]["date"]),
-                })
-                bars = new_bars
+                # Build absolute target unadjusted price map from Yahoo so calibration is strictly idempotent
+                y_unadj_raw_map: dict[str, float] = {}
+                for yr in y_rows:
+                    d_y = str(yr["date"])
+                    if d_y > end_date:
+                        continue
+                    fut_mult = 1.0
+                    for sd, ratio in sorted_splits:
+                        if sd > d_y:
+                            fut_mult *= ratio
+                        else:
+                            break
+                    y_unadj_raw_map[d_y] = float(yr["y_close"]) * fut_mult
+
+                changed_indices: list[int] = []
+                new_bars = list(bars)
+                for i in fb_indices:
+                    d_b = str(bars[i]["date"])[:10]
+                    if d_b not in y_unadj_raw_map:
+                        continue
+                    target_px = y_unadj_raw_map[d_b] * fb_scale
+                    cur_px = float(bars[i]["unadj_close"])
+                    if abs(cur_px - target_px) / max(abs(target_px), 1e-12) > 1e-3:
+                        new_bars[i] = {**bars[i], "unadj_close": target_px}
+                        changed_indices.append(i)
+                if changed_indices:
+                    adjusted_stocks.append({
+                        "symbol": sym,
+                        "market": mkt,
+                        "split": str(row.get("split") or ""),
+                        "scale": round(fb_scale, 6),
+                        "fallback_days": len(changed_indices),
+                        "first_fallback_date": str(bars[changed_indices[0]]["date"]),
+                        "last_fallback_date": str(bars[changed_indices[-1]]["date"]),
+                    })
+                    bars = new_bars
         bars_map[sym] = bars
         cps_map[sym] = cps
         uni.append({
@@ -845,7 +932,7 @@ def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
         "end_date": end_date,
         "total_stocks": len(uni),
         "orig_panel_path": str(orig_panel_p),
-        "orig_panel_file_sha256": el._sha256_file(orig_panel_p),
+        "orig_panel_file_sha256": el._sha256_file(orig_panel_p) if orig_panel_p.is_file() else "",
         "orig_panel_source_sha256": str(reg.get("panel_sha256") or ""),
         "splitfixed_panel_path": str(out_panel_p),
         "splitfixed_panel_file_sha256": el._sha256_file(out_panel_p),
@@ -869,9 +956,33 @@ def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
+    """Build a traceable split-calibrated panel without modifying original stores or registry."""
+    loop_dir = Path(args.loop_dir).expanduser().resolve()
+    reg = _load_registry_from_args(loop_dir, str(getattr(args, "registry_path", "") or ""))
+    out_panel_p = (
+        Path(args.out_panel).expanduser().resolve()
+        if getattr(args, "out_panel", "")
+        else (loop_dir / "panel_master_splitfixed.npz")
+    )
+    out_audit_p = (
+        Path(args.out_audit).expanduser().resolve()
+        if getattr(args, "out_audit", "")
+        else (loop_dir / "experiments" / "splitfix_panel_audit.json")
+    )
+    end_date = str(getattr(args, "end_date", "") or "2025-12-31")
+    return build_splitfixed_panel_from_registry(
+        loop_dir=loop_dir,
+        reg=reg,
+        out_panel_p=out_panel_p,
+        out_audit_p=out_audit_p,
+        end_date=end_date,
+    )
+
+
 def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
     loop_dir = Path(args.loop_dir).expanduser().resolve()
-    reg = el._load_registry(loop_dir)
+    reg = _load_registry_from_args(loop_dir, str(getattr(args, "registry_path", "") or ""))
     panel_path = (
         Path(args.panel_path).expanduser().resolve()
         if getattr(args, "panel_path", "")
@@ -882,21 +993,72 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
     v2_path = Path(args.v2_path or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
     v2_mod = el._load_v2_module(v2_path)
 
-    raw_v = json.loads(Path(args.verdicts_json).read_text(encoding="utf-8"))
-    verdicts = raw_v["verdicts"] if (isinstance(raw_v, dict) and "verdicts" in raw_v) else raw_v
-    verdicts = es3.parse_verdict_json(json.dumps(verdicts, ensure_ascii=False))
-    sealed_keys = json.loads(Path(args.sealed_key_json).read_text(encoding="utf-8"))["keys"]
+    waves: list[dict[str, str]] = [{
+        "wave": "wave_1",
+        "verdicts_json": str(args.verdicts_json),
+        "sealed_key_json": str(args.sealed_key_json),
+        "transcripts": str(args.transcripts or ""),
+        "extra_tokens_json": str(getattr(args, "extra_tokens_json", "") or (loop_dir / "gate2_sealed" / "extra_forbidden_tokens.json")),
+    }]
+    extra_waves_arg = str(getattr(args, "extra_waves_json", "") or "").strip()
+    if extra_waves_arg:
+        raw_ew = json.loads(Path(extra_waves_arg).expanduser().resolve().read_text(encoding="utf-8"))
+        for wi, ew in enumerate(raw_ew, 2):
+            waves.append({
+                "wave": str(ew.get("wave") or f"wave_{wi}"),
+                "verdicts_json": str(ew["verdicts_json"]),
+                "sealed_key_json": str(ew["sealed_key_json"]),
+                "transcripts": str(ew.get("transcripts") or ""),
+                "extra_tokens_json": str(ew.get("extra_tokens_json") or ""),
+            })
 
-    vmap = {r["capsule_id"]: r for r in verdicts}
-    kmap = {r["capsule_id"]: r for r in sealed_keys}
-    if set(vmap) != set(kmap):
-        raise ValueError(f"Capsule ID mismatch: missing={sorted(set(kmap) - set(vmap))}, extra={sorted(set(vmap) - set(kmap))}")
+    vmap: dict[str, dict[str, Any]] = {}
+    kmap: dict[str, dict[str, Any]] = {}
+    wave_audits: list[dict[str, Any]] = []
+    all_passed = True
+    total_tr_cnt = 0
+    total_tc = 0
+    all_yr_leaks: list[str] = []
+    all_id_leaks: list[str] = []
 
-    extra_tok_p = loop_dir / "gate2_sealed" / "extra_forbidden_tokens.json"
-    forbidden = _collect_forbidden_tokens(reg, [r["symbol"] for r in sealed_keys], extra_tok_p) + list(_GEO_CURRENCY_TOKENS)
-    t_paths = [Path(x.strip()) for x in str(args.transcripts or "").split(",") if x.strip()]
-    resp_texts = [json.dumps(verdicts, ensure_ascii=False)]
-    audit = es3.audit_subagent_transcripts(t_paths, forbidden, response_texts=resp_texts)
+    for w in waves:
+        raw_v = json.loads(Path(w["verdicts_json"]).expanduser().resolve().read_text(encoding="utf-8"))
+        w_verdicts = raw_v["verdicts"] if (isinstance(raw_v, dict) and "verdicts" in raw_v) else raw_v
+        w_verdicts = es3.parse_verdict_json(json.dumps(w_verdicts, ensure_ascii=False))
+        w_keys = json.loads(Path(w["sealed_key_json"]).expanduser().resolve().read_text(encoding="utf-8"))["keys"]
+
+        wvmap = {r["capsule_id"]: r for r in w_verdicts}
+        wkmap = {r["capsule_id"]: r for r in w_keys}
+        if set(wvmap) != set(wkmap):
+            raise ValueError(f"Capsule ID mismatch in {w['wave']}: missing={sorted(set(wkmap) - set(wvmap))}, extra={sorted(set(wvmap) - set(wkmap))}")
+        dup_cids = sorted(set(kmap) & set(wkmap))
+        if dup_cids:
+            raise ValueError(f"Duplicate capsule_id across waves in {w['wave']}: {dup_cids}")
+
+        extra_tok_p = Path(w["extra_tokens_json"]).expanduser().resolve() if w["extra_tokens_json"] else None
+        forbidden = _collect_forbidden_tokens(reg, [r["symbol"] for r in w_keys], extra_tok_p) + list(_GEO_CURRENCY_TOKENS)
+        t_paths = [Path(x.strip()) for x in w["transcripts"].split(",") if x.strip()]
+        resp_texts = [json.dumps(w_verdicts, ensure_ascii=False)]
+        w_audit = es3.audit_subagent_transcripts(t_paths, forbidden, response_texts=resp_texts)
+        wave_audits.append({"wave": w["wave"], **w_audit})
+        if not w_audit["passed"]:
+            all_passed = False
+        total_tr_cnt += int(w_audit["transcript_count"])
+        total_tc += int(w_audit["total_tool_calls"])
+        all_yr_leaks.extend(w_audit.get("year_leaks") or [])
+        all_id_leaks.extend(w_audit.get("identity_leaks") or [])
+
+        vmap.update(wvmap)
+        kmap.update(wkmap)
+
+    audit: dict[str, Any] = {
+        "transcript_count": total_tr_cnt,
+        "total_tool_calls": total_tc,
+        "year_leaks": sorted(set(all_yr_leaks)),
+        "identity_leaks": sorted(set(all_id_leaks)),
+        "passed": all_passed,
+        "waves": wave_audits,
+    }
     if not audit["passed"]:
         raise RuntimeError(f"Anti-cheat audit failed: {json.dumps(audit, ensure_ascii=False)}")
 
@@ -931,14 +1093,21 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
 
     all_splits = {str(s["split"]) for s in reg["stocks"]}
     fresh_blinds = {f"blind_gen_{i}" for i in range(13, 21)} & all_splits
+    exp_splits = _expansion_splits(all_splits)
     pools_spec: list[tuple[str, str, set[str]]] = [
         ("train", "训练池", bl._resolve_split_names("train", reg)),
         ("blind_new", "新开封盲测池", fresh_blinds if fresh_blinds else bl._resolve_split_names("blind_all", reg)),
         ("blind_all", "全量盲测池", bl._resolve_split_names("blind_all", reg)),
         ("probe_all", "随机探针池", bl._resolve_split_names("probe_all", reg)),
+    ]
+    if exp_splits:
+        prior_oos = bl._resolve_split_names("blind_all", reg) | ({f"probe_oos_{i}" for i in (1, 2, 3)} & all_splits)
+        pools_spec.append(("oos_prior", "原样本外池", prior_oos))
+        pools_spec.append(("oos_expansion", "新增扩容样本外池", exp_splits))
+    pools_spec.extend([
         ("oos_all", "合并样本外池", bl._resolve_split_names("oos_all", reg)),
         ("all", "全库总池", bl._resolve_split_names("all", reg)),
-    ]
+    ])
 
     variants = [
         ("gate1_v262_only", "第一关 V2.6.2", None),
@@ -1123,20 +1292,35 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ex = sub.add_parser("extract-episodes")
     p_ex.add_argument("--loop-dir", required=True)
     p_ex.add_argument("--v2-path", default="")
+    p_ex.add_argument("--registry-path", default="")
+    p_ex.add_argument("--panel-path", default="")
+    p_ex.add_argument("--only-splits", default="")
+    p_ex.add_argument("--ep-offset", type=int, default=0)
+    p_ex.add_argument("--out-index", default="")
 
     p_ft = sub.add_parser("fetch-t0-filings")
     p_ft.add_argument("--loop-dir", required=True)
+    p_ft.add_argument("--index-json", default="")
+    p_ft.add_argument("--excerpts-dir", default="")
     p_ft.add_argument("--only", default="")
     p_ft.add_argument("--force", action="store_true")
 
     p_bc = sub.add_parser("build-blind-capsules")
     p_bc.add_argument("--loop-dir", required=True)
     p_bc.add_argument("--v2-path", default="")
+    p_bc.add_argument("--registry-path", default="")
+    p_bc.add_argument("--panel-path", default="")
+    p_bc.add_argument("--index-json", default="")
     p_bc.add_argument("--facts-json", default="")
+    p_bc.add_argument("--extra-tokens-json", default="")
+    p_bc.add_argument("--capsules-dir", default="")
+    p_bc.add_argument("--out-sealed-key", default="")
+    p_bc.add_argument("--capsule-offset", type=int, default=0)
     p_bc.add_argument("--shuffle-seed", type=int, default=20261226)
 
     p_sf = sub.add_parser("build-splitfixed-panel")
     p_sf.add_argument("--loop-dir", required=True)
+    p_sf.add_argument("--registry-path", default="")
     p_sf.add_argument("--out-panel", default="")
     p_sf.add_argument("--out-audit", default="")
     p_sf.add_argument("--end-date", default="2025-12-31")
@@ -1144,11 +1328,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ev = sub.add_parser("evaluate-gate2-funnel")
     p_ev.add_argument("--loop-dir", required=True)
     p_ev.add_argument("--v2-path", default="")
+    p_ev.add_argument("--registry-path", default="")
     p_ev.add_argument("--panel-path", default="")
     p_ev.add_argument("--out-md", default="")
     p_ev.add_argument("--out-json", default="")
     p_ev.add_argument("--verdicts-json", required=True)
     p_ev.add_argument("--sealed-key-json", required=True)
+    p_ev.add_argument("--extra-tokens-json", default="")
+    p_ev.add_argument("--extra-waves-json", default="")
     p_ev.add_argument("--transcripts", default="")
 
     args = ap.parse_args(argv)

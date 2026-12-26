@@ -830,3 +830,99 @@ def test_render_step1_report_generates_ste_clean_comparison(tmp_path: Path):
     assert out["ste_lint"].get("violation_count", -1) == 0
 
 
+def test_expand_oos_pool_preserves_base_registry_and_avoids_double_split_scaling(tmp_path: Path):
+    import hashlib
+    from datetime import datetime, timezone
+
+    loop_dir, _frozen_py = _build_synthetic_buffett_loop(tmp_path, poison_blind_trap=False)
+    for d in ("raw_cache/yahoo_cache", "raw_cache/sina_kline_cache"):
+        (loop_dir / d).mkdir(parents=True, exist_ok=True)
+
+    # Create 2 remaining synthetic US candidates in universe_master.json with a 25x post-cutoff split
+    # SYN_EX_PRE: already scaled to 100.0 in bars_store (must NOT become 2500.0!)
+    # SYN_EX_RAW: unscaled 4.0 on first 3 fallback days in bars_store (must become 100.0!)
+    bars_base = _make_bars_series("2013-01-01", 3200, base_px=100.0)
+    yahoo_ts = [int(datetime.fromisoformat(b["date"]).replace(tzinfo=timezone.utc).timestamp()) for b in bars_base]
+    yahoo_payload = {
+        "chart": {
+            "result": [{
+                "timestamp": yahoo_ts,
+                "indicators": {
+                    "quote": [{"close": [4.0] * len(bars_base)}],
+                    "adjclose": [{"adjclose": [4.0] * len(bars_base)}],
+                },
+                "events": {},
+            }]
+        }
+    }
+    sina_bars = [{"date": b["date"], "last": 100.0} for b in bars_base[3:]]
+    cps_ok = _make_5y_pair_cps(tag="qual", fcf0=10.0, fcf5=16.0)
+
+    bars_raw = [dict(b) for b in bars_base]
+    for i in range(3):
+        bars_raw[i]["unadj_close"] = 4.0
+
+    for sym, bars_obj in (("SYN_EX_PRE", bars_base), ("SYN_EX_RAW", bars_raw)):
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_obj), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(json.dumps(cps_ok), encoding="utf-8")
+        bare = sym[2:] if sym.startswith("us") else sym
+        (loop_dir / "raw_cache" / "yahoo_cache" / f"{bare}.json").write_text(json.dumps(yahoo_payload), encoding="utf-8")
+        (loop_dir / "raw_cache" / "sina_kline_cache" / f"{sym}.json").write_text(json.dumps(sina_bars), encoding="utf-8")
+
+    uni = {
+        "candidates": [
+            {"symbol": "SYN_EX_PRE", "company": "Syn Pre Co", "market": "us", "cohort": "current", "source_index": "SYN"},
+            {"symbol": "SYN_EX_RAW", "company": "Syn Raw Co", "market": "us", "cohort": "current", "source_index": "SYN"},
+        ]
+    }
+    (loop_dir / "universe_master.json").write_text(json.dumps(uni), encoding="utf-8")
+
+    base_reg_p = loop_dir / "pool_registry.json"
+    base_panel_p = loop_dir / "panel_master.npz"
+    base_reg_sha = hashlib.sha256(base_reg_p.read_bytes()).hexdigest()
+    base_panel_sha = hashlib.sha256(base_panel_p.read_bytes()).hexdigest()
+
+    out_reg_p = loop_dir / "pool_registry_expanded.json"
+    out_panel_p = loop_dir / "panel_master_expanded_splitfixed.npz"
+    out_audit_p = loop_dir / "experiments" / "splitfix_expanded_panel_audit.json"
+
+    res = bl.cmd_expand_oos_pool(argparse.Namespace(
+        work_root=str(tmp_path),
+        loop_dir=str(loop_dir),
+        base_registry=str(base_reg_p),
+        out_registry=str(out_reg_p),
+        out_panel=str(out_panel_p),
+        out_audit=str(out_audit_p),
+        target_new_stocks=10,
+        batch_size=20,
+        workers=2,
+        seed=20261228,
+        end_date="2025-12-31",
+    ))
+
+    # Original files must remain completely untouched
+    assert hashlib.sha256(base_reg_p.read_bytes()).hexdigest() == base_reg_sha
+    assert hashlib.sha256(base_panel_p.read_bytes()).hexdigest() == base_panel_sha
+    assert res["added_total"] == 2
+    assert res["total_stocks"] == 8
+
+    exp_reg = json.loads(out_reg_p.read_text(encoding="utf-8"))
+    new_splits = {s["symbol"]: s["split"] for s in exp_reg["stocks"] if s["symbol"].startswith("SYN_EX_")}
+    assert new_splits == {"SYN_EX_PRE": "probe_oos_4", "SYN_EX_RAW": "probe_oos_4"}
+
+    panel = bl.pb.load_panel_npz(out_panel_p)
+    sym_to_idx = {str(panel.symbols[i]): i for i in range(panel.n_stocks)}
+    for sym in ("SYN_EX_PRE", "SYN_EX_RAW"):
+        si = sym_to_idx[sym]
+        b0, b1 = int(panel.bar_offsets[si]), int(panel.bar_offsets[si + 1])
+        first3 = [float(panel.unadj_close[k]) for k in range(b0, b0 + 3)]
+        assert all(px == pytest.approx(100.0, rel=1e-6) for px in first3), f"{sym} bad first3={first3}"
+        assert b1 - b0 == len(bars_base)
+
+    # Audit should only record SYN_EX_RAW as modified (SYN_EX_PRE already matched 100.0!)
+    audit = json.loads(out_audit_p.read_text(encoding="utf-8"))
+    adj_syms = {r["symbol"] for r in audit["adjusted_stocks"]}
+    assert adj_syms == {"SYN_EX_RAW"}
+
+
+
