@@ -272,3 +272,86 @@ def test_evaluate_gate2_funnel_blocks_rejected_episodes_and_audits_transcripts(t
             sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
             transcripts=str(bad_tr),
         ))
+
+
+def test_evaluate_gate2_funnel_custom_panel_path_and_recomputed_episode_buys(tmp_path: Path):
+    loop_dir, v2_path = _build_syn_gate2_loop(tmp_path)
+    g2.cmd_extract_episodes(argparse.Namespace(loop_dir=str(loop_dir), v2_path=str(v2_path)))
+    ep_data = json.loads((loop_dir / "gate2_sealed" / "episodes_index_sealed.json").read_text(encoding="utf-8"))
+    facts = {
+        ep["ep_key"]: {
+            "product_and_revenue_model": "通用主营产品与服务。",
+            "customer_and_channel_structure": "分散客户群体。",
+            "competition_and_substitution_exposure": "常规市场竞争。",
+            "pricing_power_and_recurrence": "中等复购。",
+            "growth_driver_and_capital_allocation": "自然经营驱动。",
+            "top3_disclosed_operating_risks": "需求周期波动风险。",
+        }
+        for ep in ep_data["episodes"]
+    }
+    facts_p = loop_dir / "gate2_sealed" / "deidentified_facts.json"
+    facts_p.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    g2.cmd_build_blind_capsules(argparse.Namespace(
+        loop_dir=str(loop_dir), v2_path=str(v2_path), facts_json=str(facts_p), shuffle_seed=20261226,
+    ))
+    sealed_key = json.loads((loop_dir / "gate2_sealed" / "gate2_sealed_key.json").read_text(encoding="utf-8"))
+    verdicts = [
+        {
+            "capsule_id": k["capsule_id"],
+            "verdict": "REJECT_QUALITATIVE" if "TRAP" in k["symbol"] else "PASS_STANDARD",
+            "confidence": 0.80,
+            "archetype": "fragile_channel" if "TRAP" in k["symbol"] else "steady_compounder",
+            "reasons": ["渠道脆弱"] if "TRAP" in k["symbol"] else ["现金流稳健"],
+        }
+        for k in sealed_key["keys"]
+    ]
+    v_p = loop_dir / "experiments" / "gate2_raw_verdicts.json"
+    v_p.write_text(json.dumps(verdicts, ensure_ascii=False), encoding="utf-8")
+    clean_tr = tmp_path / "clean_transcript.jsonl"
+    clean_tr.write_text(json.dumps({"role": "assistant", "content": "已完成盲评并输出JSON。"}) + "\n", encoding="utf-8")
+
+    # Build an alternate panel where SYN_TRAP_BL unadj_close is 25x higher (above fair_buy_line=200.0)
+    reg = bl.el._load_registry(loop_dir)
+    bars_map = {}
+    cps_map = {}
+    uni = []
+    for row in reg["stocks"]:
+        sym = row["symbol"]
+        bars = json.loads((loop_dir / "bars_store" / f"{sym}.json").read_text(encoding="utf-8"))
+        if sym == "SYN_TRAP_BL":
+            bars = [{**b, "unadj_close": b["unadj_close"] * 25.0} for b in bars]
+        bars_map[sym] = bars
+        cps_map[sym] = json.loads((loop_dir / "checkpoints_store" / f"{sym}.json").read_text(encoding="utf-8"))
+        uni.append({
+            "symbol": sym, "market": row["market"], "group": row["group"], "split": row["split"],
+            "filings_per_year": row["filings_per_year"], "delisted": False, "delisted_residual_ratio": 1.0,
+        })
+    alt_panel = bl.pb.compile_panel(uni, bars_map, cps_map)
+    alt_panel_p = loop_dir / "panel_master_splitfixed.npz"
+    bl.pb.save_panel_npz(alt_panel, alt_panel_p)
+
+    orig_md = loop_dir / "experiments" / "report_step2_gate2_funnel.md"
+    orig_js = loop_dir / "experiments" / "report_step2_gate2_funnel.json"
+    alt_md = loop_dir / "experiments" / "report_step2_gate2_funnel_splitfixed.md"
+    alt_js = loop_dir / "experiments" / "report_step2_gate2_funnel_splitfixed.json"
+
+    res = g2.cmd_evaluate_gate2_funnel(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        v2_path=str(v2_path),
+        verdicts_json=str(v_p),
+        sealed_key_json=str(loop_dir / "gate2_sealed" / "gate2_sealed_key.json"),
+        transcripts=str(clean_tr),
+        panel_path=str(alt_panel_p),
+        out_md=str(alt_md),
+        out_json=str(alt_js),
+    ))
+    assert not orig_md.exists() and not orig_js.exists()
+    assert alt_md.is_file() and alt_js.is_file()
+    assert res["panel_file_sha256"] == bl.el._sha256_file(alt_panel_p)
+    assert res["panel_path"] == str(alt_panel_p.resolve())
+    trap_ep = [j for j in res["episodes_joined"] if j["symbol"] == "SYN_TRAP_BL"][0]
+    assert trap_ep["buys_in_episode"] == 0
+    assert trap_ep["original_episode_buys"] == 3
+    assert res["ste_lint"]["violation_count"] == 0
+    assert res["w1_lint"] == []
+

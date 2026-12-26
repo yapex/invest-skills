@@ -16,6 +16,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -940,6 +941,13 @@ def merge_cn_hk_daily_bars(
     }
     tr_map = {r["date"]: float(r["close"]) for r in h00300_rows}
     sorted_splits = sorted(splits_by_date.items(), key=lambda x: x[0], reverse=True)
+    import val_backtest
+
+    fb_scale, splice_warn = val_backtest.calibrate_yahoo_fallback_scale(
+        yahoo_rows, sorted_splits, tk_map, end_date=end_date
+    )
+    if splice_warn:
+        warnings.warn(splice_warn, UserWarning, stacklevel=2)
 
     rf_idx = 0
     rf_cur = cn10y_pts[0][1] if cn10y_pts else 0.03
@@ -985,7 +993,7 @@ def merge_cn_hk_daily_bars(
                 fut_mult *= ratio
             else:
                 break
-        y_unadj = r["y_close"] * fut_mult
+        y_unadj = r["y_close"] * fut_mult * fb_scale
         t_px = tk_map.get(d)
         if t_px and t_px > 0:
             unadj = t_px
@@ -1021,5 +1029,7 @@ def merge_cn_hk_daily_bars(
         "median_src_vs_yahoo_unadj_diff": round(med_diff, 5) if med_diff is not None else None,
         "splits_count": len(splits_by_date),
         "max_abs_daily_tr_move": round(max_jmp, 4),
+        "yahoo_fallback_scale": round(fb_scale, 6),
+        "splice_warning": splice_warn,
     }
     return merged, audit

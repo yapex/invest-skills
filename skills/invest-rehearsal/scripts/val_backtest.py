@@ -30,9 +30,10 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import warnings
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
@@ -898,6 +899,72 @@ def _load_us10y_map(years: list[int], bt_treasury: Path, cal_treasury: Path) -> 
     return pts_10y
 
 
+def yahoo_events_p2_ts(end_dt: date, *, now_ts: Optional[int] = None) -> int:
+    """Return Yahoo `period2` timestamp extending past `end_date` to capture post-cutoff splits.
+
+    Yahoo retroactively divides historical `quote.close` for splits occurring after `end_date`,
+    but omits those events from `events.splits` when `period2 <= split_date`. Extending `period2`
+    to at least today (+5d buffer) keeps `events.splits` aligned with `quote.close`, while the
+    bar merger still filters daily bars strictly to `date <= end_date`.
+    """
+    end_p2 = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    cur = int(time.time()) if now_ts is None else int(now_ts)
+    return max(end_p2, cur + 5 * 86400)
+
+
+def calibrate_yahoo_fallback_scale(
+    yahoo_rows: Sequence[dict[str, Any]],
+    sorted_splits: Sequence[tuple[str, float]],
+    primary_unadj_map: Mapping[str, float],
+    *,
+    end_date: str,
+    min_overlap: int = 5,
+    dev_tol: float = 0.08,
+    iqr_tol: float = 0.05,
+) -> tuple[float, Optional[str]]:
+    """Calibrate constant-factor mismatch between primary unadjusted bars and Yahoo fallback bars.
+
+    Returns `(scale, None)` when overlapping `primary / y_unadj` ratios deviate from 1.0 by more
+    than `dev_tol` and stay tightly constant (`rel_iqr < iqr_tol`). When the ratio deviates yet
+    is non-constant (e.g., ticker reuse or mixed history), returns `(1.0, warning_msg)` without
+    corrupting fallback prices.
+    """
+    ratios: list[float] = []
+    for r in yahoo_rows:
+        d = str(r["date"])
+        if d > end_date:
+            continue
+        p_px = primary_unadj_map.get(d)
+        if not p_px or p_px <= 0:
+            continue
+        fut_mult = 1.0
+        for sd, ratio in sorted_splits:
+            if sd > d:
+                fut_mult *= ratio
+            else:
+                break
+        y_unadj = float(r["y_close"]) * fut_mult
+        if y_unadj > 0:
+            ratios.append(float(p_px) / y_unadj)
+    if len(ratios) < min_overlap:
+        return 1.0, None
+    ratios.sort()
+    n = len(ratios)
+    med = ratios[n // 2] if (n % 2 == 1) else 0.5 * (ratios[n // 2 - 1] + ratios[n // 2])
+    if med <= 0 or abs(med - 1.0) <= dev_tol:
+        return 1.0, None
+    q25 = ratios[n // 4]
+    q75 = ratios[(3 * n) // 4]
+    rel_iqr = (q75 - q25) / med
+    if rel_iqr < iqr_tol:
+        return float(med), None
+    warn_msg = (
+        f"Non-constant primary/Yahoo unadjusted ratio (n={n}, median={med:.4f}, "
+        f"IQR=[{q25:.4f}, {q75:.4f}], rel_iqr={rel_iqr:.4f}); leaving Yahoo fallback unscaled."
+    )
+    return 1.0, warn_msg
+
+
 def _merge_daily_bars(
     yahoo_rows: list[dict[str, Any]],
     splits_by_date: dict[str, float],
@@ -919,6 +986,12 @@ def _merge_daily_bars(
 
     # Precompute future split multiplier (product of splits strictly after date d)
     sorted_splits = sorted(splits_by_date.items(), key=lambda x: x[0], reverse=True)
+    fb_scale, splice_warn = calibrate_yahoo_fallback_scale(
+        yahoo_rows, sorted_splits, sina_map, end_date=end_date
+    )
+    if splice_warn:
+        warnings.warn(splice_warn, UserWarning, stacklevel=2)
+
     merged: list[dict[str, Any]] = []
     diffs: list[float] = []
     sina_hits = 0
@@ -949,7 +1022,7 @@ def _merge_daily_bars(
                 fut_mult *= ratio
             else:
                 break
-        y_unadj = r["y_close"] * fut_mult
+        y_unadj = r["y_close"] * fut_mult * fb_scale
         s_px = sina_map.get(d)
         if s_px and s_px > 0:
             unadj = s_px
@@ -984,6 +1057,8 @@ def _merge_daily_bars(
         "median_sina_vs_yahoo_unadj_diff": round(med_diff, 5) if med_diff is not None else None,
         "splits_count": len(splits_by_date),
         "max_abs_daily_tr_move": round(max_split_jump, 4),
+        "yahoo_fallback_scale": round(fb_scale, 6),
+        "splice_warning": splice_warn,
     }
     return merged, audit
 
@@ -1456,7 +1531,7 @@ def _fetch_us_backtest_data(reg: dict[str, Any], *, work_root: Path) -> dict[str
     end_dt = date.fromisoformat(end_date[:10])
     min_start_yr = min(int(str(r["start_date"])[:4]) for r in reg["universe"])
     p1_ts = int(datetime(min_start_yr - 1, 1, 1, tzinfo=timezone.utc).timestamp())
-    p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    p2_ts = yahoo_events_p2_ts(end_dt)
     sina_fresh_cutoff = date.fromordinal(end_dt.toordinal() - 5).isoformat()
 
     us10y_pts, us3m_pts = _load_us_rates_map(

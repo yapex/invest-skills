@@ -687,7 +687,7 @@ def cmd_ingest(args: argparse.Namespace) -> dict[str, Any]:
     end_date = str(args.end_date)
     end_dt = date.fromisoformat(end_date)
     p1_ts = int(datetime(2012, 1, 1, tzinfo=timezone.utc).timestamp())
-    p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    p2_ts = val_backtest.yahoo_events_p2_ts(end_dt)
 
     b1_shared = work_root / "val_backtest"
     cal_shared = work_root / "val_calibration"

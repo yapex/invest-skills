@@ -854,3 +854,81 @@ def test_sell_ablation_runner_selects_us_winner_and_evaluates_holdout():
     assert "S0_base" in md and "S5_wide_core25_t65" in md and out["selected_arm"] in md
 
 
+def test_yahoo_events_p2_ts_extends_past_end_date_to_capture_post_cutoff_splits():
+    from datetime import datetime, timezone
+
+    end_dt = date(2025, 12, 31)
+    future_now = int(datetime(2026, 12, 26, tzinfo=timezone.utc).timestamp())
+    p2_future = val_backtest.yahoo_events_p2_ts(end_dt, now_ts=future_now)
+    assert p2_future >= future_now + 5 * 86400
+
+    # When end_date is already ahead of now_ts, preserve end_date + 5d buffer
+    past_now = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp())
+    end_ts = int(datetime(2025, 12, 31, tzinfo=timezone.utc).timestamp())
+    p2_end = val_backtest.yahoo_events_p2_ts(end_dt, now_ts=past_now)
+    assert p2_end == end_ts + 5 * 86400
+
+
+def test_merge_daily_bars_calibrates_constant_post_cutoff_split_and_warns_on_nonconstant():
+    import pit_cn_hk_data
+
+    # 10 overlapping trading days + 3 pre-primary fallback days
+    dates = [f"2020-01-{d:02d}" for d in range(2, 15)]
+    # Post-cutoff 1-for-25 split missing from events.splits: Yahoo close is divided by 25 across all days
+    yahoo_rows = [{"date": d, "y_close": 4.0, "adj_close": 4.0} for d in dates]
+    primary_bars = [{"date": d, "last": 100.0} for d in dates[3:]]
+    sp_rows = [{"date": d, "adj_close": 1000.0} for d in dates]
+    h300_rows = [{"date": d, "close": 3000.0} for d in dates]
+    rf_pts = [("2020-01-01", 0.03)]
+
+    mb_us, audit_us = val_backtest._merge_daily_bars(
+        yahoo_rows, {}, primary_bars, sp_rows, rf_pts, end_date="2020-01-31"
+    )
+    assert len(mb_us) == len(dates)
+    assert audit_us["yahoo_fallback_scale"] == pytest.approx(25.0, rel=1e-6)
+    assert audit_us["splice_warning"] is None
+    assert all(b["unadj_close"] == pytest.approx(100.0, rel=1e-6) for b in mb_us)
+
+    mb_cn, audit_cn = pit_cn_hk_data.merge_cn_hk_daily_bars(
+        market="cn",
+        yahoo_rows=yahoo_rows,
+        splits_by_date={},
+        tk_bars=primary_bars,
+        h00300_rows=h300_rows,
+        cn10y_pts=rf_pts,
+        end_date="2020-01-31",
+    )
+    assert len(mb_cn) == len(dates)
+    assert audit_cn["yahoo_fallback_scale"] == pytest.approx(25.0, rel=1e-6)
+    assert audit_cn["splice_warning"] is None
+    assert all(b["unadj_close"] == pytest.approx(100.0, rel=1e-6) for b in mb_cn)
+
+    # Non-constant ticker-reuse ratios must emit UserWarning and leave fallback unscaled (scale == 1.0)
+    mixed_primary = [
+        {"date": d, "last": 100.0 * (0.35 if i % 2 == 0 else 1.25)}
+        for i, d in enumerate(dates[3:])
+    ]
+    with pytest.warns(UserWarning, match="Non-constant"):
+        mb_warn_us, audit_warn_us = val_backtest._merge_daily_bars(
+            yahoo_rows, {}, mixed_primary, sp_rows, rf_pts, end_date="2020-01-31"
+        )
+    assert audit_warn_us["yahoo_fallback_scale"] == 1.0
+    assert audit_warn_us["splice_warning"] is not None
+    assert all(b["unadj_close"] == pytest.approx(4.0, rel=1e-6) for b in mb_warn_us[:3])
+
+    with pytest.warns(UserWarning, match="Non-constant"):
+        mb_warn_cn, audit_warn_cn = pit_cn_hk_data.merge_cn_hk_daily_bars(
+            market="cn",
+            yahoo_rows=yahoo_rows,
+            splits_by_date={},
+            tk_bars=mixed_primary,
+            h00300_rows=h300_rows,
+            cn10y_pts=rf_pts,
+            end_date="2020-01-31",
+        )
+    assert audit_warn_cn["yahoo_fallback_scale"] == 1.0
+    assert audit_warn_cn["splice_warning"] is not None
+    assert all(b["unadj_close"] == pytest.approx(4.0, rel=1e-6) for b in mb_warn_cn[:3])
+
+
+

@@ -740,10 +740,145 @@ def cmd_build_blind_capsules(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def cmd_build_splitfixed_panel(args: argparse.Namespace) -> dict[str, Any]:
+    """Build a traceable split-calibrated panel without modifying original stores or registry."""
+    import val_backtest
+
+    loop_dir = Path(args.loop_dir).expanduser().resolve()
+    reg = el._load_registry(loop_dir)
+    orig_panel_p = loop_dir / "panel_master.npz"
+    out_panel_p = (
+        Path(args.out_panel).expanduser().resolve()
+        if getattr(args, "out_panel", "")
+        else (loop_dir / "panel_master_splitfixed.npz")
+    )
+    out_audit_p = (
+        Path(args.out_audit).expanduser().resolve()
+        if getattr(args, "out_audit", "")
+        else (loop_dir / "experiments" / "splitfix_panel_audit.json")
+    )
+    end_date = str(getattr(args, "end_date", "") or "2025-12-31")
+    if out_panel_p == orig_panel_p.resolve():
+        raise ValueError("Refusing to overwrite original panel_master.npz; use a separate --out-panel.")
+
+    raw_cache = loop_dir / "raw_cache"
+    bars_dir = loop_dir / "bars_store"
+    cps_dir = loop_dir / "checkpoints_store"
+
+    uni: list[dict[str, Any]] = []
+    bars_map: dict[str, list[dict[str, Any]]] = {}
+    cps_map: dict[str, list[dict[str, Any]]] = {}
+    adjusted_stocks: list[dict[str, Any]] = []
+    warnings_out: list[dict[str, Any]] = []
+
+    for row in reg["stocks"]:
+        sym = str(row["symbol"])
+        mkt = str(row["market"]).lower()
+        bars = json.loads((bars_dir / f"{sym}.json").read_text(encoding="utf-8"))
+        cps = json.loads((cps_dir / f"{sym}.json").read_text(encoding="utf-8"))
+        yt = str(row.get("yahoo_ticker") or el.derive_yahoo_ticker(sym, mkt))
+        yp = raw_cache / "yahoo_cache" / f"{yt}.json"
+        prim_p = (
+            (raw_cache / "sina_kline_cache" / f"{sym}.json")
+            if mkt == "us"
+            else (raw_cache / "tk_none_cache" / f"{sym}.json")
+        )
+        if yp.is_file() and prim_p.is_file():
+            y_raw = json.loads(yp.read_text(encoding="utf-8"))
+            y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
+            prim_bars = json.loads(prim_p.read_text(encoding="utf-8"))
+            prim_map = {
+                str(b["date"])[:10]: float(b.get("last") or b.get("close") or 0.0)
+                for b in prim_bars
+                if isinstance(b, dict) and b.get("date")
+            }
+            sorted_splits = sorted(splits.items(), key=lambda x: x[0], reverse=True)
+            fb_scale, splice_warn = val_backtest.calibrate_yahoo_fallback_scale(
+                y_rows, sorted_splits, prim_map, end_date=end_date
+            )
+            fb_indices = [
+                i for i, b in enumerate(bars)
+                if not prim_map.get(str(b["date"])[:10]) or prim_map[str(b["date"])[:10]] <= 0
+            ]
+            if splice_warn:
+                warnings_out.append({
+                    "symbol": sym,
+                    "market": mkt,
+                    "split": str(row.get("split") or ""),
+                    "fallback_days": len(fb_indices),
+                    "warning": splice_warn,
+                })
+            elif fb_scale != 1.0 and fb_indices:
+                fb_set = set(fb_indices)
+                new_bars = [
+                    ({**b, "unadj_close": float(b["unadj_close"]) * fb_scale} if i in fb_set else b)
+                    for i, b in enumerate(bars)
+                ]
+                adjusted_stocks.append({
+                    "symbol": sym,
+                    "market": mkt,
+                    "split": str(row.get("split") or ""),
+                    "scale": round(fb_scale, 6),
+                    "fallback_days": len(fb_indices),
+                    "first_fallback_date": str(bars[fb_indices[0]]["date"]),
+                    "last_fallback_date": str(bars[fb_indices[-1]]["date"]),
+                })
+                bars = new_bars
+        bars_map[sym] = bars
+        cps_map[sym] = cps
+        uni.append({
+            "symbol": sym,
+            "market": row["market"],
+            "group": row["group"],
+            "split": row["split"],
+            "filings_per_year": int(row.get("filings_per_year") or 4),
+            "delisted": bool(row.get("delisted", False)),
+            "delisted_residual_ratio": float(row.get("delisted_residual_ratio", 0.0 if row.get("delisted") else 1.0)),
+        })
+
+    panel = bl.pb.compile_panel(uni, bars_map, cps_map)
+    out_panel_p.parent.mkdir(parents=True, exist_ok=True)
+    bl.pb.save_panel_npz(panel, out_panel_p)
+
+    audit_payload = {
+        "generated_at": _now_iso(),
+        "end_date": end_date,
+        "total_stocks": len(uni),
+        "orig_panel_path": str(orig_panel_p),
+        "orig_panel_file_sha256": el._sha256_file(orig_panel_p),
+        "orig_panel_source_sha256": str(reg.get("panel_sha256") or ""),
+        "splitfixed_panel_path": str(out_panel_p),
+        "splitfixed_panel_file_sha256": el._sha256_file(out_panel_p),
+        "splitfixed_source_sha256": panel.source_sha256,
+        "adjusted_count": len(adjusted_stocks),
+        "adjusted_stocks": adjusted_stocks,
+        "warning_count": len(warnings_out),
+        "warnings": warnings_out,
+    }
+    out_audit_p.parent.mkdir(parents=True, exist_ok=True)
+    out_audit_p.write_text(json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "out_panel": str(out_panel_p),
+        "out_audit": str(out_audit_p),
+        "adjusted_count": len(adjusted_stocks),
+        "adjusted_stocks": adjusted_stocks,
+        "warning_count": len(warnings_out),
+        "warnings": warnings_out,
+        "splitfixed_panel_file_sha256": audit_payload["splitfixed_panel_file_sha256"],
+        "splitfixed_source_sha256": audit_payload["splitfixed_source_sha256"],
+    }
+
+
 def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
     loop_dir = Path(args.loop_dir).expanduser().resolve()
     reg = el._load_registry(loop_dir)
-    panel = bl.pb.load_panel_npz(loop_dir / "panel_master.npz")
+    panel_path = (
+        Path(args.panel_path).expanduser().resolve()
+        if getattr(args, "panel_path", "")
+        else (loop_dir / "panel_master.npz")
+    )
+    panel_file_sha = el._sha256_file(panel_path)
+    panel = bl.pb.load_panel_npz(panel_path)
     v2_path = Path(args.v2_path or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
     v2_mod = el._load_v2_module(v2_path)
 
@@ -828,11 +963,18 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
     cp_map = {(str(r["symbol"]), str(r["filed"])): r for r in ev_full["checkpoint_samples"]}
     for item in joined:
         kr = kmap[item["capsule_id"]]
-        ep_rows = [cp_map[(kr["symbol"], fd)] for fd in kr["episode_filed_dates"] if (kr["symbol"], fd) in cp_map]
-        item["fcf_5y_up_buys"] = sum(1 for r in ep_rows if r["fcf_up_ok"])
-        item["fcf_5y_7pct_buys"] = sum(1 for r in ep_rows if r["fcf_7pct_ok"])
-        item["first_buy_5y_up"] = bool(ep_rows[0]["fcf_up_ok"]) if ep_rows else False
-        item["first_buy_5y_7pct"] = bool(ep_rows[0]["fcf_7pct_ok"]) if ep_rows else False
+        orig_fds = list(kr["episode_filed_dates"])
+        ep_buy_rows = [
+            cp_map[(kr["symbol"], fd)]
+            for fd in orig_fds
+            if (kr["symbol"], fd) in cp_map and cp_map[(kr["symbol"], fd)]["buy_ok"]
+        ]
+        item["original_episode_buys"] = len(orig_fds)
+        item["buys_in_episode"] = len(ep_buy_rows)
+        item["fcf_5y_up_buys"] = sum(1 for r in ep_buy_rows if r["fcf_up_ok"])
+        item["fcf_5y_7pct_buys"] = sum(1 for r in ep_buy_rows if r["fcf_7pct_ok"])
+        item["first_buy_5y_up"] = bool(ep_buy_rows[0]["fcf_up_ok"]) if ep_buy_rows else False
+        item["first_buy_5y_7pct"] = bool(ep_buy_rows[0]["fcf_7pct_ok"]) if ep_buy_rows else False
 
     # STE-clean, W1-compliant Markdown report
     fmt = bl._fmt_pct
@@ -916,13 +1058,19 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
         "| --- | --- |",
         f"| 第一关模型校验值 | `{el._sha256_file(v2_path)[:16]}` |",
         f"| 总池数据指纹 | `{reg.get('panel_sha256', '')[:16]}` |",
+        f"| 面板文件 | `{panel_path.name}` |",
+        f"| 面板文件校验值 | `{panel_file_sha[:16]}` |",
         f"| 转录本审计数 | `{audit['transcript_count']}` |",
         f"| 非传输工具调用 | `{audit['total_tool_calls']}` |",
         f"| 报告生成时间 | `{_now_iso()}` |",
         "",
     ])
     md_txt = "\n".join(md_lines)
-    md_p = loop_dir / "experiments" / "report_step2_gate2_funnel.md"
+    md_p = (
+        Path(args.out_md).expanduser().resolve()
+        if getattr(args, "out_md", "")
+        else (loop_dir / "experiments" / "report_step2_gate2_funnel.md")
+    )
     md_p.parent.mkdir(parents=True, exist_ok=True)
     md_p.write_text(md_txt, encoding="utf-8")
 
@@ -947,6 +1095,8 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
     payload = {
         "generated_at": _now_iso(),
         "total_library_stocks": len(reg["stocks"]),
+        "panel_path": str(panel_path),
+        "panel_file_sha256": panel_file_sha,
         "anti_cheat_audit": audit,
         "verdict_counts": {"PASS_HIGH_CONVICTION": n_hc, "PASS_STANDARD": n_std, "REJECT_QUALITATIVE": n_rej},
         "pools": pools_out,
@@ -955,7 +1105,12 @@ def cmd_evaluate_gate2_funnel(args: argparse.Namespace) -> dict[str, Any]:
         "w1_lint": w1_res,
         "report_path": str(md_p),
     }
-    js_p = loop_dir / "experiments" / "report_step2_gate2_funnel.json"
+    js_p = (
+        Path(args.out_json).expanduser().resolve()
+        if getattr(args, "out_json", "")
+        else (loop_dir / "experiments" / "report_step2_gate2_funnel.json")
+    )
+    js_p.parent.mkdir(parents=True, exist_ok=True)
     js_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     payload["json_path"] = str(js_p)
     return payload
@@ -980,9 +1135,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_bc.add_argument("--facts-json", default="")
     p_bc.add_argument("--shuffle-seed", type=int, default=20261226)
 
+    p_sf = sub.add_parser("build-splitfixed-panel")
+    p_sf.add_argument("--loop-dir", required=True)
+    p_sf.add_argument("--out-panel", default="")
+    p_sf.add_argument("--out-audit", default="")
+    p_sf.add_argument("--end-date", default="2025-12-31")
+
     p_ev = sub.add_parser("evaluate-gate2-funnel")
     p_ev.add_argument("--loop-dir", required=True)
     p_ev.add_argument("--v2-path", default="")
+    p_ev.add_argument("--panel-path", default="")
+    p_ev.add_argument("--out-md", default="")
+    p_ev.add_argument("--out-json", default="")
     p_ev.add_argument("--verdicts-json", required=True)
     p_ev.add_argument("--sealed-key-json", required=True)
     p_ev.add_argument("--transcripts", default="")
@@ -997,6 +1161,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0 if res["fail_count"] == 0 else 1
     if args.cmd == "build-blind-capsules":
         print(json.dumps(cmd_build_blind_capsules(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "build-splitfixed-panel":
+        print(json.dumps(cmd_build_splitfixed_panel(args), ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "evaluate-gate2-funnel":
         res = cmd_evaluate_gate2_funnel(args)
