@@ -809,6 +809,7 @@ def extract_cn_hk_checkpoints(
                 "filed": fr["_filed"],
                 "revenue": round(rv / YI, 4),
                 "operating_profit": round((opv or 0.0) / YI, 4),
+                "op_reported": opv is not None,
                 "gross_profit": round(gp_fy / YI, 4) if gp_fy is not None else None,
                 "net_income": round(nv / YI, 4),
             }
@@ -886,6 +887,7 @@ def extract_cn_hk_checkpoints(
                 "ttm_net_income": round((ttm_ni or 0.0) / YI, 4),
                 "ttm_revenue": round((ttm_rev or 0.0) / YI, 4),
                 "ttm_operating_profit": round((ttm_op or 0.0) / YI, 4),
+                "ttm_op_reported": ttm_op is not None,
                 "ttm_gross_profit": round(ttm_gp / YI, 4) if ttm_gp is not None else None,
                 "ttm_interest_expense": round(max(0.0, ttm_int or 0.0) / YI, 4),
                 "ttm_ocf": round(ttm_ocf / YI, 4) if ttm_ocf is not None else None,

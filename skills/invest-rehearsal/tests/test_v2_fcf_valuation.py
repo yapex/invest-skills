@@ -1167,3 +1167,104 @@ def test_v261_custodial_clearinghouse_receivable_surge_exempt_while_commercial_a
     cp_or_bad["financials"]["other_receivables"] = 90.0
     ev_or_bad = v2_fcf_valuation.evaluate_v2_checkpoint(cp_or_bad)
     assert "RED_WORKING_CAPITAL_TRAP" in ev_or_bad["red_flags"]
+
+
+def test_v27_sbc_deducted_from_owner_fcf_valuation_and_flags_fake_fcf_dilution_trap():
+    # 1) High SBC (OCF=30, CapEx=5, SBC=10 -> FCF=25, Owner FCF=15) vs zero SBC / None SBC
+    hist_base = _make_fy_history(10, rev_start=100.0, rev_growth=0.04, ni_margin=0.20, ocf_to_ni=1.20, capex_to_ocf=0.10)
+    hist_sbc = [dict(r, sbc=round(r["ocf"] * 0.35, 4)) for r in hist_base]
+    hist_none = [dict(r, sbc=None) for r in hist_base]
+    cp_none = _make_v2_checkpoint(fy_history=hist_none, ttm_ocf=hist_base[-1]["ocf"], ttm_capex=hist_base[-1]["capex"])
+    cp_zero = _make_v2_checkpoint(fy_history=[dict(r, sbc=0.0) for r in hist_base], ttm_ocf=hist_base[-1]["ocf"], ttm_capex=hist_base[-1]["capex"])
+    cp_zero["financials"]["ttm_sbc"] = 0.0
+    cp_sbc = _make_v2_checkpoint(fy_history=hist_sbc, ttm_ocf=hist_base[-1]["ocf"], ttm_capex=hist_base[-1]["capex"])
+    cp_sbc["financials"]["ttm_sbc"] = hist_sbc[-1]["sbc"]
+
+    ev_none = v2_fcf_valuation.evaluate_v2_checkpoint(cp_none)
+    ev_zero = v2_fcf_valuation.evaluate_v2_checkpoint(cp_zero)
+    ev_sbc = v2_fcf_valuation.evaluate_v2_checkpoint(cp_sbc)
+    assert ev_none["fair_buy_line"] == pytest.approx(ev_zero["fair_buy_line"], rel=1e-4)
+    assert ev_sbc["e_op_fcf"] < ev_zero["e_op_fcf"] * 0.72
+    assert ev_sbc["fair_buy_line"] < ev_zero["fair_buy_line"] * 0.75
+
+    # 2) Fake FCF company: positive OCF but massive SBC > 18% rev + share dilution -> RED_POOR_FCF
+    hist_fake = _make_fy_history(10, rev_start=100.0, rev_growth=0.05, ni_margin=0.05, ocf_to_ni=3.0, capex_to_ocf=0.15)
+    for i, r in enumerate(hist_fake):
+        r["sbc"] = round(r["revenue"] * 0.22, 4)
+        r["shares_norm"] = round(10.0 * (1.03 ** i), 4)
+    cp_fake = _make_v2_checkpoint(fy_history=hist_fake, ttm_ocf=hist_fake[-1]["ocf"], ttm_capex=hist_fake[-1]["capex"])
+    cp_fake["financials"]["ttm_sbc"] = hist_fake[-1]["sbc"]
+    ev_fake = v2_fcf_valuation.evaluate_v2_checkpoint(cp_fake)
+    assert "RED_POOR_FCF" in ev_fake["red_flags"]
+    assert ev_fake["qualified"] is False
+
+
+def test_v27_non_debt_client_float_exempt_from_heavy_liab_while_leveraged_developer_flagged():
+    # 1) Non-debt client float platform (tl/ta=0.89>0.78, tl/rev=3.55>2.8, (ca-bc)/rev=3.09>1.5, low interest debt, 0 inventory, FCF/rev >= 12%, 0 neg FCF years)
+    hist_fl = _make_fy_history(10, rev_start=100.0, rev_growth=0.05, ni_margin=0.18, ocf_to_ni=1.10, capex_to_ocf=0.10)
+    cp_fl = _make_v2_checkpoint(
+        fy_history=hist_fl,
+        cash_eq=20.0,
+        total_debt=25.0,
+        total_assets=620.0,
+        total_liabilities=550.0,
+        total_equity=70.0,
+        ca=500.0,
+        cl=500.0,
+        ttm_rev=hist_fl[-1]["revenue"],
+        ttm_op=hist_fl[-1]["operating_profit"],
+        ttm_ni=hist_fl[-1]["net_income"],
+        ttm_ocf=hist_fl[-1]["ocf"],
+        ttm_capex=hist_fl[-1]["capex"],
+        ttm_int=1.0,
+    )
+    cp_fl["financials"]["inventories"] = 0.0
+    ev_fl = v2_fcf_valuation.evaluate_v2_checkpoint(cp_fl)
+    assert "RED_FRAGILE_DEBT" not in ev_fl["red_flags"]
+
+    # 2) Slow-turn leveraged property developer (high inventory, same balance sheet ratios) -> RED_FRAGILE_DEBT
+    cp_dev = _make_v2_checkpoint(
+        fy_history=hist_fl,
+        cash_eq=20.0,
+        total_debt=25.0,
+        total_assets=620.0,
+        total_liabilities=550.0,
+        total_equity=70.0,
+        ca=500.0,
+        cl=500.0,
+        ttm_rev=hist_fl[-1]["revenue"],
+        ttm_op=hist_fl[-1]["operating_profit"],
+        ttm_ni=hist_fl[-1]["net_income"],
+        ttm_ocf=hist_fl[-1]["ocf"],
+        ttm_capex=hist_fl[-1]["capex"],
+        ttm_int=1.0,
+    )
+    cp_dev["financials"]["inventories"] = round(hist_fl[-1]["revenue"] * 1.2, 4)
+    ev_dev = v2_fcf_valuation.evaluate_v2_checkpoint(cp_dev)
+    assert "RED_FRAGILE_DEBT" in ev_dev["red_flags"]
+
+
+def test_v27_forward_slope_caps_backward_g_org_and_capex_blowout_triggers_watch():
+    # 1) Early high growth then stalling last 3Y owner FCF <= prior 3Y median -> g_org capped at 0.0
+    hist_stall = _make_fy_history(10, rev_start=100.0, rev_growth=0.14, ni_margin=0.20, ocf_to_ni=1.05, capex_to_ocf=0.10)
+    base_mid = hist_stall[5]["fcf"]  # exact median of win[-6:-3] = indices 4, 5, 6
+    for i in (7, 8, 9):
+        hist_stall[i]["fcf"] = round(base_mid * (0.95 if i == 9 else 0.98), 4)
+        hist_stall[i]["ocf"] = round(hist_stall[i]["fcf"] + hist_stall[i]["capex"], 4)
+    cp_stall = _make_v2_checkpoint(fy_history=hist_stall, ttm_ocf=hist_stall[-1]["ocf"], ttm_capex=hist_stall[-1]["capex"])
+    ev_stall = v2_fcf_valuation.evaluate_v2_checkpoint(cp_stall)
+    assert ev_stall["g_org"] == pytest.approx(0.0)
+
+    # 2) Historically asset-light company whose TTM CapEx spikes >= 65% of OCF and owner FCF drops < 60% of 3Y med -> WATCH
+    hist_cap = _make_fy_history(10, rev_start=100.0, rev_growth=0.06, ni_margin=0.20, ocf_to_ni=1.10, capex_to_ocf=0.15)
+    cp_cap = _make_v2_checkpoint(
+        fy_history=hist_cap,
+        ttm_rev=hist_cap[-1]["revenue"],
+        ttm_op=hist_cap[-1]["operating_profit"],
+        ttm_ni=hist_cap[-1]["net_income"],
+        ttm_ocf=hist_cap[-1]["ocf"],
+        ttm_capex=round(hist_cap[-1]["ocf"] * 0.72, 4),
+    )
+    ev_cap = v2_fcf_valuation.evaluate_v2_checkpoint(cp_cap)
+    assert ev_cap["moat_status"] == "WATCH"
+    assert ev_cap["g_org"] == pytest.approx(0.0)

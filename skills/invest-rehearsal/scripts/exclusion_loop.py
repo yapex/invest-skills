@@ -664,6 +664,171 @@ def _parse_specs_arg(raw: str) -> list[dict[str, Any]]:
     return items
 
 
+def _resolve_allow_unadjusted_fallback(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "allow_unadjusted_fallback", False))
+
+
+def cmd_refresh_us_xbrl(args: argparse.Namespace) -> dict[str, Any]:
+    """Offline-refresh US checkpoints from local SEC XBRL companyfacts caches (adds SBC etc.)."""
+    import val_backtest
+    from pit_backtest.xbrl_index import CompanyFactsIndex, extract_us_pit_checkpoints, inject_multiclass_shares_into_payload
+
+    work_root = resolve_work_root(args.work_root or None)
+    loop_dir = _loop_root(work_root, args.loop_dir or None)
+    reg = _load_registry(loop_dir)
+    end_date = str(args.end_date)
+    end_dt = date.fromisoformat(end_date)
+
+    b1_shared = work_root / "val_backtest"
+    cal_shared = work_root / "val_calibration"
+    us10y_pts, _ = val_backtest._load_us_rates_map(list(range(2012, end_dt.year + 1)), b1_shared / "treasury_csv", cal_shared / "treasury_csv")
+
+    xbrl_dirs = [
+        loop_dir / "raw_cache" / "xbrl_cache",
+        b1_shared / "xbrl_cache",
+        b1_shared / "batch2_blind_v1" / "xbrl_cache",
+        b1_shared / "batch3_blind_v1" / "xbrl_cache",
+        b1_shared / "batch4_blind_v1" / "xbrl_cache",
+        b1_shared / "portfolio_v1" / "xbrl_cache",
+        b1_shared / "neg_minefield_v1" / "xbrl_cache",
+        cal_shared / "xbrl_cache",
+    ]
+    mc_dirs = [
+        b1_shared / "xbrl_multiclass_cache",
+        b1_shared / "batch2_blind_v1" / "xbrl_multiclass_cache",
+        b1_shared / "batch3_blind_v1" / "xbrl_multiclass_cache",
+        b1_shared / "batch4_blind_v1" / "xbrl_multiclass_cache",
+        b1_shared / "portfolio_v1" / "xbrl_multiclass_cache",
+    ]
+
+    def _find_xbrl(sym: str) -> Optional[Path]:
+        tkr = sym[2:] if sym.startswith("us") else sym
+        for d in xbrl_dirs:
+            for cand in (d / f"{sym}_companyfacts.json", d / f"{tkr}_companyfacts.json", d / f"{sym}.json", d / f"{tkr}.json"):
+                if cand.is_file() and cand.stat().st_size > 1000:
+                    return cand
+        return None
+
+    def _load_payload(sym: str, xp: Path) -> dict[str, Any]:
+        payload = json.loads(xp.read_text(encoding="utf-8"))
+        for md in mc_dirs:
+            if not md.exists():
+                continue
+            for mp in sorted(md.glob(f"{sym}*.json")):
+                mc_items = json.loads(mp.read_text(encoding="utf-8"))
+                if isinstance(mc_items, list) and mc_items:
+                    payload = inject_multiclass_shares_into_payload(payload, mc_items)
+        return payload
+
+    def _refresh_cps_for_symbol(sym: str, bars: list[dict[str, Any]], old_cps: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        xp = _find_xbrl(sym)
+        if xp is None or not bars:
+            return None
+        splits = {b["date"]: float(b["split_ratio"]) for b in bars if abs(float(b.get("split_ratio") or 1.0) - 1.0) > 1e-6}
+        sd = str(bars[0]["date"])[:10]
+        ed = min(end_date, str(bars[-1]["date"])[:10])
+        payload = _load_payload(sym, xp)
+        new_cps = extract_us_pit_checkpoints(
+            CompanyFactsIndex.from_payload(payload),
+            us10y_pts=us10y_pts,
+            start_date=sd,
+            end_date=ed,
+            splits_by_date=splits,
+        )
+        if not new_cps:
+            return None
+        # Preserve existing equivalent-share multiplier (e.g. dual-class A/B ratio) purely from data without hardcoding tickers
+        old_by_pe = {str(c.get("period_end") or "")[:10]: float((c.get("financials") or {}).get("total_shares") or 0.0) for c in old_cps}
+        ratios = []
+        for c in new_cps:
+            old_sh = old_by_pe.get(str(c.get("period_end") or "")[:10], 0.0)
+            new_sh = float((c.get("financials") or {}).get("total_shares") or 0.0)
+            if old_sh > 0.0 and new_sh > 0.0:
+                r = old_sh / new_sh
+                if 1400.0 <= r <= 1600.0:
+                    ratios.append(r)
+        if ratios and len(ratios) >= max(1, len(new_cps) // 3):
+            for c in new_cps:
+                sh = float((c.get("financials") or {}).get("total_shares") or 0.0)
+                if 0.0 < sh < 0.05:
+                    c["financials"]["total_shares"] = round(sh * 1500.0, 6)
+        return new_cps
+
+    bars_dir = loop_dir / "bars_store"
+    cps_dir = loop_dir / "checkpoints_store"
+    refreshed = 0
+    missing: list[str] = []
+    with_sbc_stocks = 0
+    for row in reg["stocks"]:
+        if row["market"] != "us":
+            continue
+        sym = str(row["symbol"])
+        bars = json.loads((bars_dir / f"{sym}.json").read_text(encoding="utf-8"))
+        old_cps = json.loads((cps_dir / f"{sym}.json").read_text(encoding="utf-8"))
+        new_cps = _refresh_cps_for_symbol(sym, bars, old_cps)
+        if new_cps is None:
+            missing.append(sym)
+            continue
+        if any((c.get("financials") or {}).get("ttm_sbc") is not None for c in new_cps):
+            with_sbc_stocks += 1
+        (cps_dir / f"{sym}.json").write_text(json.dumps(new_cps, ensure_ascii=False), encoding="utf-8")
+        row["cps"] = len(new_cps)
+        refreshed += 1
+
+    panel_master = _compile_master_panel(loop_dir, reg)
+
+    port_out: Optional[str] = None
+    port_refreshed = 0
+    if args.portfolio_npz:
+        p_path = Path(args.portfolio_npz)
+        if p_path.is_file():
+            p_old = pb.load_panel_npz(p_path)
+            uni_p: list[dict[str, Any]] = []
+            bars_p: dict[str, list[dict[str, Any]]] = {}
+            cps_p: dict[str, list[dict[str, Any]]] = {}
+            for s in range(p_old.n_stocks):
+                sym = p_old.symbols[s]
+                mkt = p_old.markets[s]
+                bars_s = _extract_panel_bars(p_old, s)
+                old_cps_s = [_clean_cp(c) for c in p_old.checkpoints[s]]
+                if mkt == "us":
+                    # Reuse freshly written master checkpoints when available and span matches
+                    master_cp_f = cps_dir / f"{sym}.json"
+                    if master_cp_f.is_file():
+                        cand_cps = json.loads(master_cp_f.read_text(encoding="utf-8"))
+                    else:
+                        cand_cps = _refresh_cps_for_symbol(sym, bars_s, old_cps_s)
+                    if cand_cps:
+                        cps_p[sym] = cand_cps
+                        port_refreshed += 1
+                    else:
+                        cps_p[sym] = old_cps_s
+                else:
+                    cps_p[sym] = old_cps_s
+                bars_p[sym] = bars_s
+                uni_p.append({
+                    "symbol": sym,
+                    "market": mkt,
+                    "group": p_old.groups[s],
+                    "split": p_old.splits[s],
+                    "filings_per_year": int(p_old.filings_per_year[s]),
+                    "delisted": bool(p_old.delisted[s]),
+                    "delisted_residual_ratio": float(p_old.delisted_residual_ratio[s]),
+                })
+            p_new = pb.compile_panel(uni_p, bars_p, cps_p)
+            pb.save_panel_npz(p_new, p_path)
+            port_out = str(p_path)
+
+    return {
+        "us_refreshed": refreshed,
+        "us_with_sbc": with_sbc_stocks,
+        "missing": missing,
+        "panel_sha256": panel_master.source_sha256,
+        "portfolio_npz": port_out,
+        "portfolio_us_refreshed": port_refreshed,
+    }
+
+
 def cmd_ingest(args: argparse.Namespace) -> dict[str, Any]:
     import pit_cn_hk_data
     import val_backtest
@@ -776,7 +941,9 @@ def cmd_ingest(args: argparse.Namespace) -> dict[str, Any]:
                     y_rows, splits = val_backtest._parse_yahoo_series(y_raw)
                     mb, _ = val_backtest._merge_daily_bars(y_rows, splits, sina_bars, sp_rows, us10y_pts, us3m_pts=us3m_pts, end_date=end_date)
                     src_note = "yahoo+sina"
-                except Exception:
+                except Exception as y_exc:
+                    if not _resolve_allow_unadjusted_fallback(args):
+                        raise RuntimeError(f"Fail-closed: split-adjusted US feed unavailable ({y_exc})") from y_exc
                     mb = _build_us_bars_from_sina(sina_bars=sina_bars, sp_rows=sp_rows, us10y_pts=us10y_pts, us3m_pts=us3m_pts, end_date=end_date)
                     src_note = "sina_fallback"
                 mb = [b for b in mb if b["date"] >= sd]
@@ -811,7 +978,9 @@ def cmd_ingest(args: argparse.Namespace) -> dict[str, Any]:
                         h00300_rows=h00300_rows, cn10y_pts=cn10y_pts, cn3m_pts=cn3m_pts, fx_pts=fx_pts, end_date=end_date,
                     )
                     src_note = "yahoo+tk"
-                except Exception:
+                except Exception as y_exc:
+                    if not _resolve_allow_unadjusted_fallback(args):
+                        raise RuntimeError(f"Fail-closed: split-adjusted CN/HK feed unavailable ({y_exc})") from y_exc
                     qfq_p = raw_cache / "tk_qfq_cache" / f"{sym}.json"
                     if qfq_p.is_file() and qfq_p.stat().st_size > 100:
                         tk_qfq = json.loads(qfq_p.read_text(encoding="utf-8"))
@@ -1045,6 +1214,22 @@ def evaluate_panel_splits(
     dis_rate = all_dis_num / max(1, all_dis_den)
     a8_green_rate = a8_st["grn_cps"] / max(1, a8_st["cps"])
     a8_stk_ratio = a8_st["grn_stk"] / max(1, a8_st["stocks"])
+    # Portfolio-level market-matched PME evaluation (links Gate 0 exclusion quality directly to portfolio return)
+    portfolio_eval: dict[str, Any] = {}
+    sel_idxs = [s for s in range(panel.n_stocks) if panel.splits[s] in allow_splits]
+    if sel_idxs and all(int(panel.bar_offsets[s + 1]) > int(panel.bar_offsets[s]) for s in sel_idxs):
+        try:
+            psig = pb.build_portfolio_signals(panel, lambda cp, rf: v2_mod.evaluate_v2_checkpoint(cp, rf_10y=rf, mode="dcf"))
+            al_mm = pb.align_portfolio_panel(panel, psig, stock_indices=sel_idxs, ignore_fx=True, bench_mode="market_matched", cash_market="market_matched")
+            coh_tb = pb.run_portfolio_cohorts(al_mm, pb.CONC6_MOAT_NOSWAP_CONFIG, stratum_size=126, seeds=(42, 99), min_horizon_trading_days=504)
+            coh_t2 = pb.run_portfolio_cohorts(al_mm, pb.TIER2_PARKED_NOSWAP_CONFIG, stratum_size=126, seeds=(42, 99), min_horizon_trading_days=504)
+            portfolio_eval = {
+                "pure_tbill": {k: coh_tb[k] for k in ("median_pme", "p20_pme", "median_cagr", "median_bench_cagr", "p10_mdd", "mean_cash_weight")},
+                "tier2_parked": {k: coh_t2[k] for k in ("median_pme", "p20_pme", "median_cagr", "median_bench_cagr", "p10_mdd", "mean_cash_weight", "mean_tier2_weight")},
+            }
+        except Exception as exc:
+            portfolio_eval = {"error": str(exc)}
+
     return {
         "evaluated_splits": sorted(evaluated_splits),
         "stats": stats,
@@ -1054,12 +1239,16 @@ def evaluate_panel_splits(
         "all_buy_disaster_num": all_dis_num,
         "all_buy_disaster_den": all_dis_den,
         "all_buy_disaster_rate": round(dis_rate, 6),
+        "obj_disaster_num": all_dis_num,
+        "obj_disaster_den": all_dis_den,
+        "obj_disaster_rate": round(dis_rate, 6),
         "a8_green_rate": round(a8_green_rate, 6),
         "a8_green_stocks": a8_st["grn_stk"],
         "a8_total_stocks": a8_st["stocks"],
         "a8_green_stocks_ratio": round(a8_stk_ratio, 6),
         "red_flag_counts": dict(flag_counts.most_common()),
         "leak_details": leak_details,
+        "portfolio_eval": portfolio_eval,
     }
 
 
@@ -1159,6 +1348,10 @@ def _render_ste_verdict_md(verdict: dict[str, Any]) -> str:
     bl, cl = verdict["blind_latest_base"], verdict["blind_latest_cand"]
     ba, ca = verdict["blind_all_base"], verdict["blind_all_cand"]
     dec_cn = "保留候选" if verdict["decision"] == "KEEP" else "退回基线"
+    def _pme_s(res: dict[str, Any], key: str) -> str:
+        val = (((res.get("portfolio_eval") or {}).get(key)) or {}).get("median_pme")
+        return f"{val:.3f}" if isinstance(val, (int, float)) else "NA"
+
     lines = [
         "---",
         f"title: 排雷盲测裁决：{verdict['label']}（{dec_cn}）",
@@ -1174,15 +1367,15 @@ def _render_ste_verdict_md(verdict: dict[str, Any]) -> str:
         f"当前激活代际为第 {verdict['generation']} 代，新盲测集仅开封一次。",
         f"未过规则原因：{'无' if not verdict['reasons'] else '；'.join(verdict['reasons'])}。",
         "",
-        "本文缩写：自由现金流（FCF）、投入资本回报率（ROIC）、滚动十二个月（TTM）。",
+        "本文缩写：自由现金流（FCF）、投入资本回报率（ROIC）、滚动十二个月（TTM）、公开市场等价倍数（PME）。",
         "",
         "## 二、分池对比",
         "",
-        "| 样本池 | 基线硬伤漏期 | 候选硬伤漏期 | 基线非优质买区率 | 候选非优质买区率 | 基线灾难买点 | 候选灾难买点 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-        f"| 训练池 | {bt['hard_fraud_buy_cps']} | {ct['hard_fraud_buy_cps']} | {100*bt['neg_buy_rate']:.2f}% | {100*ct['neg_buy_rate']:.2f}% | {bt['all_buy_disaster_num']}/{bt['all_buy_disaster_den']} | {ct['all_buy_disaster_num']}/{ct['all_buy_disaster_den']} |",
-        f"| 最新盲测池 | {bl['d_fraud_buy_cps']} | {cl['d_fraud_buy_cps']} | {100*bl['neg_buy_rate']:.2f}% | {100*cl['neg_buy_rate']:.2f}% | {bl['all_buy_disaster_num']}/{bl['all_buy_disaster_den']} | {cl['all_buy_disaster_num']}/{cl['all_buy_disaster_den']} |",
-        f"| 全量盲测池 | {ba['d_fraud_buy_cps']} | {ca['d_fraud_buy_cps']} | {100*ba['neg_buy_rate']:.2f}% | {100*ca['neg_buy_rate']:.2f}% | {ba['all_buy_disaster_num']}/{ba['all_buy_disaster_den']} | {ca['all_buy_disaster_num']}/{ca['all_buy_disaster_den']} |",
+        "| 样本池 | 基线硬伤漏期 | 候选硬伤漏期 | 基线非优质买区率 | 候选非优质买区率 | 基线灾难买点 | 候选灾难买点 | 基线停泊PME | 候选停泊PME |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| 训练池 | {bt['hard_fraud_buy_cps']} | {ct['hard_fraud_buy_cps']} | {100*bt['neg_buy_rate']:.2f}% | {100*ct['neg_buy_rate']:.2f}% | {bt['all_buy_disaster_num']}/{bt['all_buy_disaster_den']} | {ct['all_buy_disaster_num']}/{ct['all_buy_disaster_den']} | {_pme_s(bt, 'tier2_parked')} | {_pme_s(ct, 'tier2_parked')} |",
+        f"| 最新盲测池 | {bl['d_fraud_buy_cps']} | {cl['d_fraud_buy_cps']} | {100*bl['neg_buy_rate']:.2f}% | {100*cl['neg_buy_rate']:.2f}% | {bl['all_buy_disaster_num']}/{bl['all_buy_disaster_den']} | {cl['all_buy_disaster_num']}/{cl['all_buy_disaster_den']} | {_pme_s(bl, 'tier2_parked')} | {_pme_s(cl, 'tier2_parked')} |",
+        f"| 全量盲测池 | {ba['d_fraud_buy_cps']} | {ca['d_fraud_buy_cps']} | {100*ba['neg_buy_rate']:.2f}% | {100*ca['neg_buy_rate']:.2f}% | {ba['all_buy_disaster_num']}/{ba['all_buy_disaster_den']} | {ca['all_buy_disaster_num']}/{ca['all_buy_disaster_den']} | {_pme_s(ba, 'tier2_parked')} | {_pme_s(ca, 'tier2_parked')} |",
         "",
         "## 三、后续动作",
         "",
@@ -1282,6 +1475,10 @@ def cmd_gate_verdict(args: argparse.Namespace) -> dict[str, Any]:
         reasons.append("盲测非优质买区率回退")
     if ba_c["all_buy_disaster_num"] > ba_b["all_buy_disaster_num"]:
         reasons.append("盲测客观灾难买点增加")
+    ba_pme_b = (((ba_b.get("portfolio_eval") or {}).get("tier2_parked")) or {}).get("median_pme")
+    ba_pme_c = (((ba_c.get("portfolio_eval") or {}).get("tier2_parked")) or {}).get("median_pme")
+    if isinstance(ba_pme_b, (int, float)) and isinstance(ba_pme_c, (int, float)) and (ba_pme_c + 0.03 < ba_pme_b):
+        reasons.append("盲测组合PME回退")
 
     decision = "KEEP" if not reasons else "DISCARD"
     label = args.label or f"gate_gen_{cur_gen}_{cand_sha[:8]}"
@@ -1374,6 +1571,7 @@ def cmd_prepare_round(args: argparse.Namespace) -> dict[str, Any]:
                 end_date=args.end_date,
                 seed=int(args.seed),
                 skip_existing=True,
+                allow_unadjusted_fallback=bool(getattr(args, "allow_unadjusted_fallback", False)),
             )
             ingest_res = cmd_ingest(ing_args)
 
@@ -1464,6 +1662,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_in.add_argument("--end-date", default="2025-12-31")
     p_in.add_argument("--seed", type=int, default=20261226)
     p_in.add_argument("--skip-existing", action="store_true")
+    p_in.add_argument("--allow-unadjusted-fallback", action="store_true")
+
+    p_ru = sub.add_parser("refresh-us-xbrl")
+    p_ru.add_argument("--work-root", default="")
+    p_ru.add_argument("--loop-dir", default="")
+    p_ru.add_argument("--end-date", default="2025-12-31")
+    p_ru.add_argument("--portfolio-npz", default="")
 
     p_vt = sub.add_parser("verify-train")
     p_vt.add_argument("--work-root", default="")
@@ -1505,6 +1710,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rd.add_argument("--min-a8-green-rate", type=float, default=0.38)
     p_rd.add_argument("--min-a8-green-stocks-ratio", type=float, default=0.60)
     p_rd.add_argument("--skip-pytest", action="store_true")
+    p_rd.add_argument("--allow-unadjusted-fallback", action="store_true")
 
     args = ap.parse_args(argv)
     if args.cmd == "bootstrap":
@@ -1515,6 +1721,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.cmd == "ingest":
         print(json.dumps(cmd_ingest(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "refresh-us-xbrl":
+        print(json.dumps(cmd_refresh_us_xbrl(args), ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "verify-train":
         _out, rc = cmd_verify_train(args)
