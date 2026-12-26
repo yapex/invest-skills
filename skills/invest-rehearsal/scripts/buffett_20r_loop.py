@@ -92,6 +92,12 @@ _SEC_LOCK = threading.Lock()
 _SEC_LAST_TS = [0.0]
 _YAHOO_LOCK = threading.Lock()
 _YAHOO_LAST_TS = [0.0]
+_TK_LOCK = threading.Lock()
+_TK_LAST_TS = [0.0]
+_PERMANENT_FAIL_RE = re.compile(
+    r"insufficient_5y|bars=|empty westock|SEC CIK missing|cached_insufficient",
+    re.IGNORECASE,
+)
 
 
 def _now_iso() -> str:
@@ -1331,8 +1337,16 @@ def _fetch_one_stock(
             elif ex_tk_p.is_file() and ex_tk_p.stat().st_size > 100:
                 tk_bars = json.loads(ex_tk_p.read_text(encoding="utf-8"))
             else:
+                _rate_wait(_TK_LOCK, _TK_LAST_TS, 0.20)
                 env = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
                 tk_bars = [dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
+                if not tk_bars:
+                    time.sleep(0.6)
+                    _rate_wait(_TK_LOCK, _TK_LAST_TS, 0.20)
+                    env = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="none")
+                    tk_bars = [dict(b) for b in ((env.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
+                if not tk_bars:
+                    raise RuntimeError("transient_empty_tk_none")
                 tk_p.write_text(json.dumps(tk_bars, ensure_ascii=False), encoding="utf-8")
             splits = {}
             y_divs: list[tuple[str, float]] = []
@@ -1357,9 +1371,16 @@ def _fetch_one_stock(
                 if qfq_p.is_file() and qfq_p.stat().st_size > 100:
                     tk_qfq = json.loads(qfq_p.read_text(encoding="utf-8"))
                 else:
+                    _rate_wait(_TK_LOCK, _TK_LAST_TS, 0.20)
                     eq = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="qfq")
                     tk_qfq = [dict(b) for b in ((eq.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
-                    qfq_p.write_text(json.dumps(tk_qfq, ensure_ascii=False), encoding="utf-8")
+                    if not tk_qfq:
+                        time.sleep(0.6)
+                        _rate_wait(_TK_LOCK, _TK_LAST_TS, 0.20)
+                        eq = tk.fetch("kline", sym, start="2012-01-01", end=end_date, fq="qfq")
+                        tk_qfq = [dict(b) for b in ((eq.data or {}).get("bars") or []) if isinstance(b, dict) and b.get("date")]
+                    if tk_qfq:
+                        qfq_p.write_text(json.dumps(tk_qfq, ensure_ascii=False), encoding="utf-8")
                 mb = el._build_cn_hk_bars_from_tencent(
                     market=mkt, tk_none_bars=tk_bars, tk_qfq_bars=tk_qfq,
                     h00300_rows=h00300_rows, cn10y_pts=cn10y_pts, cn3m_pts=cn3m_pts, fx_pts=fx_pts, end_date=end_date,
@@ -1589,16 +1610,40 @@ def cmd_ingest_rounds(args: argparse.Namespace) -> dict[str, Any]:
     for r_num in range(int(args.start_round), int(args.end_round) + 1):
         used_syms = {s["symbol"] for s in reg["stocks"]} | failed_syms
         remaining = [c for c in all_cands if c["symbol"] not in used_syms]
-        queue = _pick_round_candidates(remaining, round_num=r_num, batch_size=batch_size, seed=int(args.seed), max_attempts=max_attempts)
-
+        target_mkt = {"us": int(round(batch_size * 0.40)), "hk": max(2, int(round(batch_size * 0.20)))}
+        target_mkt["cn"] = max(1, batch_size - target_mkt["us"] - target_mkt["hk"])
+        queue = _pick_round_candidates(remaining, round_num=r_num, batch_size=batch_size, seed=int(args.seed), max_attempts=max_attempts + 20)
+        attempted_syms: set[str] = set()
         ingested: list[dict[str, Any]] = []
+        mkt_ingested: Counter = Counter()
         round_fails: list[dict[str, str]] = []
-        idx = 0
-        # Pull in waves of up to 8 using 4 concurrent workers
-        while len(ingested) < batch_size and idx < len(queue):
-            need = batch_size - len(ingested)
-            wave = queue[idx : idx + min(max(need, 4), 8)]
-            idx += len(wave)
+
+        # Pull waves respecting per-market target quotas (cross-market fallback only when a market queue runs dry)
+        while len(ingested) < batch_size:
+            need_total = batch_size - len(ingested)
+            wave: list[dict[str, Any]] = []
+            # First pass: pick candidates from markets still below target quota
+            for m_key in ("us", "hk", "cn"):
+                m_need = max(0, target_mkt[m_key] - mkt_ingested[m_key])
+                if m_need <= 0:
+                    continue
+                m_cands = [c for c in queue if c["market"] == m_key and c["symbol"] not in attempted_syms]
+                for cand in m_cands[:m_need]:
+                    if len(wave) >= min(max(need_total, 4), 8):
+                        break
+                    wave.append(cand)
+                    attempted_syms.add(cand["symbol"])
+            # Fallback pass: fill remaining wave slots from any unattempted market
+            if len(wave) < min(max(need_total, 4), 8):
+                for cand in queue:
+                    if cand["symbol"] in attempted_syms:
+                        continue
+                    wave.append(cand)
+                    attempted_syms.add(cand["symbol"])
+                    if len(wave) >= min(max(need_total, 4), 8):
+                        break
+            if not wave:
+                break
             with concurrent.futures.ThreadPoolExecutor(max_workers=int(args.workers)) as pool:
                 futs = [
                     pool.submit(
@@ -1611,11 +1656,14 @@ def cmd_ingest_rounds(args: argparse.Namespace) -> dict[str, Any]:
                 for f in futs:
                     ok_row, err_row = f.result()
                     if ok_row is not None:
-                        if len(ingested) < batch_size:
+                        m_ok = ok_row["market"]
+                        if len(ingested) < batch_size and (mkt_ingested[m_ok] < target_mkt[m_ok] or not any(c["market"] != m_ok and mkt_ingested[c["market"]] < target_mkt[c["market"]] and c["symbol"] not in attempted_syms for c in queue)):
                             ingested.append(ok_row)
+                            mkt_ingested[m_ok] += 1
                     elif err_row is not None:
                         round_fails.append(err_row)
-                        failed_syms.add(err_row["symbol"])
+                        if _PERMANENT_FAIL_RE.search(err_row.get("error", "")):
+                            failed_syms.add(err_row["symbol"])
 
         failed_p.write_text(json.dumps(sorted(failed_syms), ensure_ascii=False, indent=2), encoding="utf-8")
         if not ingested:
