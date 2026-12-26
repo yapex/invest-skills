@@ -925,4 +925,23 @@ def test_expand_oos_pool_preserves_base_registry_and_avoids_double_split_scaling
     assert adj_syms == {"SYN_EX_RAW"}
 
 
+def test_is_financial_entity_catches_managed_health_care_subindustry():
+    assert bl.is_financial_entity(
+        name_en="Care Plan Corp",
+        sector="Health Care",
+        sub_industry="Managed Health Care",
+    ) is True
+    assert bl.is_financial_entity(
+        name_en="Health Plans Holdings",
+        sector="Health Care",
+        sub_industry="Health Care Plans",
+    ) is True
+    assert bl.is_financial_entity(
+        name_en="Device Maker Corp",
+        sector="Health Care",
+        sub_industry="Health Care Equipment",
+    ) is False
+
+
+
 

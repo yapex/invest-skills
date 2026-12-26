@@ -13,7 +13,7 @@ VAL_SCRIPTS = VAL_SKILL / "scripts"
 R3_SCRIPTS = VAL_SKILL.parent / "3r-framework" / "scripts"
 SAMPLE_BUNDLE = VAL_SKILL.parent / "3r-framework" / "examples" / "sample-bundle.json"
 
-NAMES = ("dcf_scenario", "implied_growth_revalue", "g3_valuation", "pe_percentile")
+NAMES = ("dcf_scenario", "implied_growth_revalue", "g3_valuation", "pe_percentile", "combs_fcf_screen")
 
 
 def _load_fresh(path: Path, name: str):
@@ -67,7 +67,7 @@ def test_valuation_all_four_clis_run():
 
 
 def test_valuation_no_reverse_dependency_on_3r_framework():
-    for py_name in ("_val_common.py", "dcf_scenario.py", "implied_growth_revalue.py", "g3_valuation.py", "pe_percentile.py"):
+    for py_name in ("_val_common.py", "dcf_scenario.py", "implied_growth_revalue.py", "g3_valuation.py", "pe_percentile.py", "combs_fcf_screen.py"):
         src = (VAL_SCRIPTS / py_name).read_text(encoding="utf-8")
         assert "3r-framework" not in src, f"{py_name} unexpectedly references 3r-framework"
     skill_md = (VAL_SKILL / "SKILL.md").read_text(encoding="utf-8")

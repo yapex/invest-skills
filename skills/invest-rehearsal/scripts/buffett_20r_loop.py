@@ -35,15 +35,39 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
+def _resolve_repo_checkout_root(start: Path) -> Path:
+    cur = start.resolve()
+    for p in (cur, *cur.parents):
+        git_marker = p / ".git"
+        if git_marker.is_dir():
+            return p
+        if git_marker.is_file():
+            try:
+                txt = git_marker.read_text(encoding="utf-8", errors="ignore")
+                if txt.startswith("gitdir:"):
+                    gd = Path(txt.split(":", 1)[1].strip())
+                    if not gd.is_absolute():
+                        gd = (p / gd).resolve()
+                    if len(gd.parents) >= 3:
+                        return gd.parents[2]
+            except OSError:
+                pass
+            return p
+    return cur
+
+
 def _resolve_sibling_scripts_dirs(scripts_dir: Path, env_root: Optional[str] = None) -> tuple[Path, Path, Path]:
     """Locate valuation, data-pipeline, and invest-shared scripts even when run from code_snapshot/."""
     candidates: list[Path] = []
     if env_root is None:
         env_root = os.environ.get("INVEST_SKILLS_ROOT", "")
     if env_root:
-        candidates.append(Path(env_root))
+        er = Path(env_root).expanduser()
+        candidates.append(er)
+        candidates.append(er / "skills")
     candidates.append(scripts_dir.parent.parent)
-    candidates.append(Path("/Users/Shared/workspace/invest-skills/skills"))
+    candidates.append(_resolve_repo_checkout_root(scripts_dir) / "skills")
+    candidates.append(Path.home() / "workspace" / "invest-skills" / "skills")
     for root in candidates:
         val_d = root / "valuation" / "scripts"
         dp_d = root / "data-pipeline" / "scripts"
@@ -92,7 +116,10 @@ FIN_EN_RE = re.compile(
     r"\b(?:bank|banks|banking|bancorp|insurance|assurance|insurer|reinsurance|securities|brokerage|financial|financials|exchange|trust|life)\b",
     re.IGNORECASE,
 )
-FIN_SECTOR_RE = re.compile(r"\b(?:financials?|banking|insurance)\b", re.IGNORECASE)
+FIN_SECTOR_RE = re.compile(
+    r"\b(?:financials?|banking|insurance|reinsurance|managed\s+health\s+care|health\s+care\s+plans?|consumer\s+finance|capital\s+markets|mortgage\s+reits?|thrifts)\b",
+    re.IGNORECASE,
+)
 
 ZH_TRAD_MAP = str.maketrans({
     "集": "集", "團": "团", "銀": "银", "證": "证", "國": "国", "際": "际", "企": "企", "業": "业",
@@ -306,8 +333,10 @@ def parse_ole2_biff8_table(raw: bytes) -> list[list[str]]:
 # Financial Filtering & Cross-Market A/H Deduplication
 # ---------------------------------------------------------------------------
 
-def is_financial_entity(*, name_zh: str = "", name_en: str = "", sector: str = "") -> bool:
+def is_financial_entity(*, name_zh: str = "", name_en: str = "", sector: str = "", sub_industry: str = "") -> bool:
     if sector and FIN_SECTOR_RE.search(sector):
+        return True
+    if sub_industry and FIN_SECTOR_RE.search(sub_industry):
         return True
     if name_zh and FIN_ZH_RE.search(name_zh):
         return True
@@ -542,7 +571,8 @@ def cmd_build_universe(args: argparse.Namespace) -> dict[str, Any]:
         if len(row) < 4:
             continue
         tk_raw, sec_name, gics_sector = row[0].strip(), row[1].strip(), row[2].strip()
-        if is_financial_entity(name_en=sec_name, sector=gics_sector):
+        sub_ind = row[3].strip() if len(row) >= 4 else ""
+        if is_financial_entity(name_en=sec_name, sector=gics_sector, sub_industry=sub_ind):
             continue
         sym_key = tk_raw.upper().replace(".", "-")
         sym = "us" + sym_key
@@ -2383,7 +2413,7 @@ def cmd_archive_library(args: argparse.Namespace) -> dict[str, Any]:
         "## 一、离线秒级重用评估（零联网、不动盲测预算锁）",
         "",
         "```bash",
-        "UV_PY='/opt/homebrew/bin/uv run --project /Users/Shared/workspace/invest-skills/skills/data-pipeline python'",
+        f"UV_PY='{sys.executable}'",
         f"$UV_PY {snap_dir / 'buffett_20r_loop.py'} eval-reusable-library \\",
         f"  --loop-dir {loop_dir} \\",
         f"  --candidate {champ_dst} \\",

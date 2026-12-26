@@ -36,8 +36,38 @@ SKILL_DIR = SCRIPTS_DIR.parent
 REPO_SKILLS = SKILL_DIR.parent
 
 
+def _resolve_repo_checkout_root(start: Path) -> Path:
+    cur = start.resolve()
+    for p in (cur, *cur.parents):
+        git_marker = p / ".git"
+        if git_marker.is_dir():
+            return p
+        if git_marker.is_file():
+            try:
+                txt = git_marker.read_text(encoding="utf-8", errors="ignore")
+                if txt.startswith("gitdir:"):
+                    gd = Path(txt.split(":", 1)[1].strip())
+                    if not gd.is_absolute():
+                        gd = (p / gd).resolve()
+                    if len(gd.parents) >= 3:
+                        return gd.parents[2]
+            except OSError:
+                pass
+            return p
+    return cur
+
+
 def _resolve_root_dirs() -> tuple[Path, Path, Path, Path]:
-    candidates = [REPO_SKILLS, Path("/Users/Shared/workspace/invest-skills/skills")]
+    env_root = os.environ.get("INVEST_SKILLS_ROOT", "").strip()
+    candidates: list[Path] = []
+    if env_root:
+        er = Path(env_root).expanduser()
+        candidates.extend([er, er / "skills"])
+    candidates.extend([
+        REPO_SKILLS,
+        _resolve_repo_checkout_root(REPO_SKILLS) / "skills",
+        Path.home() / "workspace" / "invest-skills" / "skills",
+    ])
     for root in candidates:
         dp = root / "data-pipeline" / "scripts"
         val = root / "valuation" / "scripts"
@@ -384,7 +414,18 @@ def slice_t0_business_and_risk_excerpt(
 
 def _check_local_prod_filing(sym: str, fy_y0: int, market: str, gate2_ir: Path) -> Optional[tuple[Path, str, str]]:
     """Read-only lookup in local ir-materials / rehearsal_ir for unambiguous fy_y0 annual report."""
-    search_roots = (Path("/Users/yapex/invest_data/ir-materials"), Path("/Users/yapex/invest_data/rehearsal/rehearsal_ir"))
+    env_ir = os.environ.get("IR_MATERIALS", "").strip()
+    search_roots_list: list[Path] = []
+    if env_ir:
+        search_roots_list.append(Path(env_ir).expanduser())
+    data_root = gate2_ir.parent.parent
+    search_roots_list.extend([
+        data_root.parent / "ir-materials",
+        data_root / "rehearsal_ir",
+        Path.home() / "invest_data" / "ir-materials",
+        Path.home() / "invest_data" / "rehearsal" / "rehearsal_ir",
+    ])
+    search_roots = tuple(search_roots_list)
     ys = str(fy_y0)
     for root in search_roots:
         d = root / sym
@@ -421,7 +462,8 @@ def _fetch_us_t0(ep: Mapping[str, Any], loop_dir: Path, gate2_ir: Path, cfg: Any
     cik = ""
     for xp in (
         loop_dir / "raw_cache" / "xbrl_cache" / f"{sym}_companyfacts.json",
-        Path("/Users/yapex/invest_data/rehearsal/exclusion_loop/raw_cache/xbrl_cache") / f"{sym}_companyfacts.json",
+        loop_dir.parent / "exclusion_loop" / "raw_cache" / "xbrl_cache" / f"{sym}_companyfacts.json",
+        Path.home() / "invest_data" / "rehearsal" / "exclusion_loop" / "raw_cache" / "xbrl_cache" / f"{sym}_companyfacts.json",
     ):
         if xp.is_file():
             try:

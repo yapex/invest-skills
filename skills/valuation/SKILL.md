@@ -1,6 +1,6 @@
 ---
 name: valuation
-version: 1.0.1
+version: 1.1.0
 license: MIT
 description: >
   独立生产估值引擎（R1–R4 校准版 DCF + Reverse DCF + G3 三分式防守底座 + 历史 PE 分位）。
@@ -27,6 +27,7 @@ description: >
 | `scripts/implied_growth_revalue.py` | Reverse DCF 反推现价隐含 10 年增速 | `python3 scripts/implied_growth_revalue.py --price <现价> --shares <亿股> --ni-fwd <经营基数亿> --r <折现率>` |
 | `scripts/g3_valuation.py` | G3 三分式估值（AV + EPV + NFA + GV 防守底座） | `python3 scripts/g3_valuation.py --bundle <bundle.json> --code <代码> --market cn\|hk\|us ...` |
 | `scripts/pe_percentile.py` | 10 年历史 PE（TTM）分位温度计 | `python3 scripts/pe_percentile.py <bundle.json> --metric pe_ttm` |
+| `scripts/combs_fcf_screen.py` | 巴菲特/康姆斯 15× 周期归一化经营 FCF 双桶筛股与跟踪同步 CLI | `python3 scripts/combs_fcf_screen.py --invest-db <dir> [--tracking-config <tracking.json>] [--apply-tracking]` |
 
 共享底座：`scripts/_val_common.py`（仅依赖 `../invest-shared/scripts/`，零反向依赖）。
 确定性辅助函数（位于 `scripts/dcf_scenario.py`）：`compute_excess_net_cash_from_balance(...)`（R1 资产负债表超额净现金算式）与 `derive_conservative_g1(fy_history)`（无后视镜历史 CAGR 保守三档 `g1` 推导），供 3R、校准与回溯脚本共享。

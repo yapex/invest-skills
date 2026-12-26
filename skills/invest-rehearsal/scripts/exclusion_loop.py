@@ -55,9 +55,22 @@ def _ensure_pit_backtest() -> Any:
         if env_src:
             candidates.append(Path(env_src).expanduser().resolve())
         home = Path.home()
+        repo_root = SKILL_DIR.parents[1]
+        git_marker = repo_root / ".git"
+        if git_marker.is_file():
+            try:
+                txt = git_marker.read_text(encoding="utf-8", errors="ignore")
+                if txt.startswith("gitdir:"):
+                    gd = Path(txt.split(":", 1)[1].strip())
+                    if not gd.is_absolute():
+                        gd = (repo_root / gd).resolve()
+                    if len(gd.parents) >= 3:
+                        repo_root = gd.parents[2]
+            except OSError:
+                pass
         candidates.extend([
+            repo_root.parent / "wiki-desk" / "packages" / "pit-backtest" / "src",
             home / "workspace" / "wiki-desk" / "packages" / "pit-backtest" / "src",
-            Path("/Users/Shared/workspace/wiki-desk/packages/pit-backtest/src"),
             SKILL_DIR.parents[2] / "wiki-desk" / "packages" / "pit-backtest" / "src",
         ])
         for cand in candidates:

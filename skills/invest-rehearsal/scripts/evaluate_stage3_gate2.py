@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from dataclasses import replace
@@ -18,9 +19,35 @@ from typing import Any, Mapping, Optional, Sequence
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 REPO_SKILLS = SKILL_DIR.parent
+
+
+def _resolve_repo_checkout_root(start: Path) -> Path:
+    cur = start.resolve()
+    for p in (cur, *cur.parents):
+        git_marker = p / ".git"
+        if git_marker.is_dir():
+            return p
+        if git_marker.is_file():
+            try:
+                txt = git_marker.read_text(encoding="utf-8", errors="ignore")
+                if txt.startswith("gitdir:"):
+                    gd = Path(txt.split(":", 1)[1].strip())
+                    if not gd.is_absolute():
+                        gd = (p / gd).resolve()
+                    if len(gd.parents) >= 3:
+                        return gd.parents[2]
+            except OSError:
+                pass
+            return p
+    return cur
+
+
+_ENV_PIT = os.environ.get("PIT_BACKTEST_SRC", "").strip()
 PIT_CANDIDATES = (
-    Path("/Users/Shared/workspace/wiki-desk/packages/pit-backtest/src"),
-    Path("/Users/yapex/workspace/wiki-desk/packages/pit-backtest/src"),
+    *(([Path(_ENV_PIT).expanduser().resolve()] if _ENV_PIT else [])),
+    _resolve_repo_checkout_root(REPO_SKILLS).parent / "wiki-desk" / "packages" / "pit-backtest" / "src",
+    Path.home() / "workspace" / "wiki-desk" / "packages" / "pit-backtest" / "src",
+    REPO_SKILLS.parent.parent / "wiki-desk" / "packages" / "pit-backtest" / "src",
 )
 PIT_SRC = next((p for p in PIT_CANDIDATES if p.is_dir()), PIT_CANDIDATES[0])
 for _p in (str(PIT_SRC), str(REPO_SKILLS / "valuation" / "scripts"), str(SCRIPTS_DIR)):
