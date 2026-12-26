@@ -563,7 +563,15 @@ def evaluate_v2_checkpoint(
         bb_yield_15x = _clamp(ttm_bb / max(cap_15x_total, 1e-6), 0.0, 0.06)
         eff_ps_cagr = max(fcf_ps_cagr, total_org_cagr + bb_yield_15x)
         result["metrics"]["eff_ps_cagr"] = round(eff_ps_cagr, 4)
-        if eff_ps_cagr < 0.07:
+        stall_decay = (
+            len(win) >= 4
+            and win[-4]["revenue"] > 0.0
+            and win[-1]["revenue"] > 0.0
+            and ((win[-1]["revenue"] / win[-4]["revenue"]) ** (1.0 / 3.0) - 1.0 < 0.025)
+            and ttm_rev > 0.0
+            and (ttm_op / ttm_rev) < (win[-4]["operating_profit"] / win[-4]["revenue"])
+        )
+        if eff_ps_cagr < 0.07 or stall_decay:
             if "RED_COMBS_UNDER_7PCT" not in red_flags:
                 red_flags.append("RED_COMBS_UNDER_7PCT")
         qualified = len(red_flags) == 0
@@ -578,15 +586,7 @@ def evaluate_v2_checkpoint(
             e_op_c = min(e_op_fcf, max(fcf_base * 0.50, norm_cap - interest_deduct))
         v_stay_ps = (12.0 * e_op_c + nfa_conserv) / shares
         heavy_buy_line = v_stay_ps if quality_tier == "FORTRESS" else (0.95 * v_stay_ps)
-        stall_decay = (
-            len(win) >= 4
-            and win[-4]["revenue"] > 0.0
-            and win[-1]["revenue"] > 0.0
-            and ((win[-1]["revenue"] / win[-4]["revenue"]) ** (1.0 / 3.0) - 1.0 < 0.025)
-            and ttm_rev > 0.0
-            and (ttm_op / ttm_rev) < (win[-4]["operating_profit"] / win[-4]["revenue"])
-        )
-        buy_mult = 10.0 if stall_decay else (15.0 if quality_tier == "FORTRESS" else 13.5)
+        buy_mult = 15.0 if quality_tier == "FORTRESS" else 13.5
         fair_buy_line = (buy_mult * e_op_c + nfa_conserv) / shares
         sell_line = ((30.0 * e_op_c + nfa_conserv) / shares) if quality_tier == "FORTRESS" else ((25.0 * e_op_c + nfa_conserv) / shares)
         v_dcf_neutral_ps = fair_buy_line
