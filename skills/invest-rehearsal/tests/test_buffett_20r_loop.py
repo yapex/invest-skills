@@ -635,3 +635,153 @@ def test_probe_random_batch_disjoint_persistence_and_local_optimum_diagnostics(t
     assert res["verdict"] in ("ROBUST_PLATEAU", "LOCAL_OPTIMUM_WARNING")
     assert (loop_dir / "experiments" / "report_anti_local_optimum_probe.md").is_file()
     assert (loop_dir / "experiments" / "report_anti_local_optimum_probe.json").is_file()
+
+
+def _make_quarterly_pair_cps(
+    *,
+    tag: str,
+    fcf0: float,
+    fcf5: float,
+    n_qtrs: int = 10,
+    gap_after_idx: int | None = None,
+) -> list[dict]:
+    cps: list[dict] = []
+    d_start = date(2014, 3, 15)
+    for i in range(n_qtrs):
+        extra = 450 if (gap_after_idx is not None and i >= gap_after_idx) else 0
+        d0 = d_start + timedelta(days=i * 91 + extra)
+        d5 = d0 + timedelta(days=1826)
+        cps.append(_make_cp(d0.isoformat(), ttm_fcf=fcf0, end_yr=d0.year - 1, tag=tag))
+        cps.append(_make_cp(d5.isoformat(), ttm_fcf=fcf5, end_yr=d5.year - 1, tag=tag))
+    cps.sort(key=lambda x: x["filed_date"])
+    return cps
+
+
+def _build_trap_camping_loop(tmp_path: Path) -> tuple[Path, Path]:
+    loop_dir = tmp_path / "trap_camp_loop"
+    (loop_dir / "bars_store").mkdir(parents=True)
+    (loop_dir / "checkpoints_store").mkdir(parents=True)
+    (loop_dir / "experiments").mkdir(parents=True)
+    bars_long = _make_bars_series("2013-01-01", 3400, base_px=100.0)
+    # 1 stagnating cheap stock camped across 10 consecutive quarters (0/10 up, 0/10 >=7%)
+    # 3 clean compounders bought for 1 quarter each (1/1 up, 1/1 >=7% each)
+    # Plus 1 compounder with a 2-buy streak broken by a >400d gap? Keep exact 4 episodes below.
+    specs = [
+        ("SYN_CAMP_TRAP", _make_quarterly_pair_cps(tag="trap", fcf0=10.0, fcf5=8.0, n_qtrs=10), "C_value_trap"),
+        ("SYN_C1", _make_quarterly_pair_cps(tag="qual", fcf0=10.0, fcf5=16.0, n_qtrs=1), "A_quality"),
+        ("SYN_C2", _make_quarterly_pair_cps(tag="qual", fcf0=10.0, fcf5=17.0, n_qtrs=1), "A_quality"),
+        ("SYN_C3", _make_quarterly_pair_cps(tag="qual", fcf0=10.0, fcf5=18.0, n_qtrs=1), "A_quality"),
+    ]
+    stocks = []
+    for sym, cps, grp in specs:
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_long), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(json.dumps(cps), encoding="utf-8")
+        stocks.append({
+            "symbol": sym, "company": sym, "market": "us", "group": grp,
+            "cohort": "current", "split": "train", "generation": 1,
+            "filings_per_year": 4, "delisted": False, "delisted_residual_ratio": 1.0,
+        })
+    reg = {"version": "1.0", "current_generation": 1, "stocks": stocks, "split_counts": {"train": len(stocks)}}
+    bl.el._save_registry(loop_dir, reg)
+    bl.el._compile_master_panel(loop_dir, reg)
+    frozen_py = _write_cand(loop_dir / "frozen_v261_baseline.py", mode="base")
+    return loop_dir, frozen_py
+
+
+def test_company_equal_and_episode_posteriors_prevent_trap_camping(tmp_path: Path):
+    loop_dir, frozen_py = _build_trap_camping_loop(tmp_path)
+    panel = bl.pb.load_panel_npz(loop_dir / "panel_master.npz")
+    mod = bl.el._load_v2_module(frozen_py)
+    ev = bl.evaluate_buffett_panel(panel, mod, {"train"}, mode="combs_15x", include_samples=False)
+    fp = ev["fcf_primary"]
+    assert fp["matured_buys"] == 13
+    assert abs(fp["posterior_5y_up_rate"] - (3.0 / 13.0)) < 1e-5
+    assert fp["bought_enterprises"] == 4
+    assert abs(fp["company_equal_post_5y_up_rate"] - 0.75) < 1e-5
+    assert abs(fp["company_equal_post_5y_7pct_rate"] - 0.75) < 1e-5
+    assert fp["buy_episodes"] == 4
+    assert abs(fp["episode_post_5y_up_rate"] - 0.75) < 1e-5
+    assert fp["clean_compounder_cps"] == 3
+    assert fp["clean_compounder_buy_cps"] == 3
+
+    # Also verify a >400-day gap on a single stock starts a new buy episode
+    gap_dir = tmp_path / "gap_loop"
+    (gap_dir / "bars_store").mkdir(parents=True)
+    (gap_dir / "checkpoints_store").mkdir(parents=True)
+    bars_long = _make_bars_series("2013-01-01", 3800, base_px=100.0)
+    (gap_dir / "bars_store" / "SYN_GAP.json").write_text(json.dumps(bars_long), encoding="utf-8")
+    (gap_dir / "checkpoints_store" / "SYN_GAP.json").write_text(
+        json.dumps(_make_quarterly_pair_cps(tag="qual", fcf0=10.0, fcf5=16.0, n_qtrs=3, gap_after_idx=2)),
+        encoding="utf-8",
+    )
+    reg_g = {
+        "version": "1.0", "current_generation": 1,
+        "stocks": [{"symbol": "SYN_GAP", "company": "SYN_GAP", "market": "us", "group": "A_quality",
+                    "cohort": "current", "split": "train", "generation": 1, "filings_per_year": 4,
+                    "delisted": False, "delisted_residual_ratio": 1.0}],
+        "split_counts": {"train": 1},
+    }
+    bl.el._save_registry(gap_dir, reg_g)
+    panel_g = bl.el._compile_master_panel(gap_dir, reg_g)
+    ev_g = bl.evaluate_buffett_panel(panel_g, mod, {"train"}, mode="combs_15x", include_samples=False)
+    assert ev_g["fcf_primary"]["matured_buys"] == 3
+    assert ev_g["fcf_primary"]["buy_episodes"] == 2
+    assert ev_g["fcf_primary"]["bought_enterprises"] == 1
+
+
+def test_verify_buffett_train_v2_ruler_allows_cutting_bad_buys_blocks_cutting_clean_compounders(tmp_path: Path):
+    loop_dir, frozen_py = _build_trap_camping_loop(tmp_path)
+    # Candidate cuts the 10-quarter stagnating cheap trap (matured_buys: 13 -> 3, < 60% floor in V1)
+    better_py = _write_cand(loop_dir / "cand_better.py", mode="better")
+    # Candidate rejects everything (must fail V2 clean compounder recall guard)
+    reject_py = _write_cand(loop_dir / "cand_reject.py", mode="reject_all")
+
+    # Under V1, cutting 10 bad buys out of 13 fails RECALL_FLOOR_BUYS
+    out_v1, rc_v1 = bl.cmd_verify_buffett_train(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), candidate=str(better_py),
+        frozen_baseline=str(frozen_py), max_ast_branches=315, skip_pytest=True,
+        out_json=str(loop_dir / "experiments" / "v1_out.json"), label="t_v1", ruler="v1",
+    ))
+    assert rc_v1 == 1
+    assert any("RECALL_FLOOR_BUYS" in f for f in out_v1["failures"])
+
+    # Under V2, cutting the 10-quarter trap PASSES and beats frozen score
+    out_base_v2, rc_base_v2 = bl.cmd_verify_buffett_train(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), candidate=str(frozen_py),
+        frozen_baseline=str(frozen_py), max_ast_branches=315, skip_pytest=True,
+        out_json=str(loop_dir / "experiments" / "v2_base.json"), label="t_v2_base", ruler="v2",
+    ))
+    out_better_v2, rc_better_v2 = bl.cmd_verify_buffett_train(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), candidate=str(better_py),
+        frozen_baseline=str(frozen_py), max_ast_branches=315, skip_pytest=True,
+        out_json=str(loop_dir / "experiments" / "v2_better.json"), label="t_v2_better", ruler="v2",
+    ))
+    assert rc_base_v2 == 0
+    assert rc_better_v2 == 0
+    assert out_better_v2["score"] > out_base_v2["score"]
+
+    # Reject-all fails V2 recall guard
+    out_rej_v2, rc_rej_v2 = bl.cmd_verify_buffett_train(argparse.Namespace(
+        work_root=str(tmp_path), loop_dir=str(loop_dir), candidate=str(reject_py),
+        frozen_baseline=str(frozen_py), max_ast_branches=315, skip_pytest=True,
+        out_json=str(loop_dir / "experiments" / "v2_rej.json"), label="t_v2_rej", ruler="v2",
+    ))
+    assert rc_rej_v2 == 1
+    assert any(f.startswith("RECALL_FLOOR_CLEAN_COMPOUNDER") or f.startswith("RECALL_FLOOR_ENTERPRISES") for f in out_rej_v2["failures"])
+
+
+def test_standalone_path_resolution_outside_skills_tree(tmp_path: Path):
+    standalone_dir = tmp_path / "code_snapshot"
+    standalone_dir.mkdir(parents=True)
+    # Fake skills root via env override
+    fake_skills = tmp_path / "fake_skills"
+    for name in ("valuation", "data-pipeline", "invest-shared"):
+        (fake_skills / name / "scripts").mkdir(parents=True)
+    val_d, dp_d, sh_d = bl._resolve_sibling_scripts_dirs(standalone_dir, env_root=str(fake_skills))
+    assert val_d == fake_skills / "valuation" / "scripts"
+    assert dp_d == fake_skills / "data-pipeline" / "scripts"
+    assert sh_d == fake_skills / "invest-shared" / "scripts"
+    # Fallback without env override still locates real existing directories
+    val_fb, dp_fb, sh_fb = bl._resolve_sibling_scripts_dirs(standalone_dir, env_root="")
+    assert val_fb.is_dir() and dp_fb.is_dir() and sh_fb.is_dir()
+

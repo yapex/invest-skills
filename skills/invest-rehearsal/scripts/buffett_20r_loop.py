@@ -16,6 +16,7 @@ import argparse
 import concurrent.futures
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -34,12 +35,29 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
+def _resolve_sibling_scripts_dirs(scripts_dir: Path, env_root: Optional[str] = None) -> tuple[Path, Path, Path]:
+    """Locate valuation, data-pipeline, and invest-shared scripts even when run from code_snapshot/."""
+    candidates: list[Path] = []
+    if env_root is None:
+        env_root = os.environ.get("INVEST_SKILLS_ROOT", "")
+    if env_root:
+        candidates.append(Path(env_root))
+    candidates.append(scripts_dir.parent.parent)
+    candidates.append(Path("/Users/Shared/workspace/invest-skills/skills"))
+    for root in candidates:
+        val_d = root / "valuation" / "scripts"
+        dp_d = root / "data-pipeline" / "scripts"
+        sh_d = root / "invest-shared" / "scripts"
+        if val_d.is_dir() and dp_d.is_dir():
+            return val_d, dp_d, sh_d
+    fallback = scripts_dir.parent.parent
+    return fallback / "valuation" / "scripts", fallback / "data-pipeline" / "scripts", fallback / "invest-shared" / "scripts"
+
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parent
 CASES_DIR = SKILL_DIR / "cases"
-VAL_SCRIPTS = SKILL_DIR.parent / "valuation" / "scripts"
-DP_SCRIPTS = SKILL_DIR.parent / "data-pipeline" / "scripts"
-SHARED_SCRIPTS = SKILL_DIR.parent / "invest-shared" / "scripts"
+VAL_SCRIPTS, DP_SCRIPTS, SHARED_SCRIPTS = _resolve_sibling_scripts_dirs(SCRIPTS_DIR)
 
 for _p in (str(SCRIPTS_DIR), str(VAL_SCRIPTS), str(DP_SCRIPTS)):
     if _p not in sys.path:
@@ -758,12 +776,22 @@ def _empty_metric_bucket() -> dict[str, Any]:
         "cheap_trap_ent_excl": 0,
         "true_qualified_enterprises": 0,
         "true_qualified_ent_bought": 0,
+        "bought_enterprises": 0,
+        "company_equal_5y_up_sum": 0.0,
+        "company_equal_5y_7pct_sum": 0.0,
+        "buy_episodes": 0,
+        "episode_5y_up_num": 0,
+        "episode_5y_7pct_num": 0,
+        "clean_compounder_cps": 0,
+        "clean_compounder_buy_cps": 0,
+        "clean_compounder_enterprises": 0,
+        "clean_compounder_ent_bought": 0,
     }
 
 
 def _finalize_bucket(b: dict[str, Any]) -> dict[str, Any]:
-    def _r(num: int, den: int) -> float:
-        return round(num / den, 6) if den > 0 else 0.0
+    def _r(num: float, den: int) -> float:
+        return round(float(num) / den, 6) if den > 0 else 0.0
 
     out = dict(b)
     out.update({
@@ -780,6 +808,12 @@ def _finalize_bucket(b: dict[str, Any]) -> dict[str, Any]:
         "posterior_le_15x_rate": _r(b["posterior_le_15x_num"], b["matured_buys"]),
         "posterior_le_16_5x_rate": _r(b["posterior_le_16_5x_num"], b["matured_buys"]),
         "posterior_disaster_rate": _r(b["posterior_disaster_num"], b["posterior_disaster_den"]),
+        "company_equal_post_5y_up_rate": _r(b["company_equal_5y_up_sum"], b["bought_enterprises"]),
+        "company_equal_post_5y_7pct_rate": _r(b["company_equal_5y_7pct_sum"], b["bought_enterprises"]),
+        "episode_post_5y_up_rate": _r(b["episode_5y_up_num"], b["buy_episodes"]),
+        "episode_post_5y_7pct_rate": _r(b["episode_5y_7pct_num"], b["buy_episodes"]),
+        "clean_compounder_cp_recall": _r(b["clean_compounder_buy_cps"], b["clean_compounder_cps"]),
+        "clean_compounder_ent_recall": _r(b["clean_compounder_ent_bought"], b["clean_compounder_enterprises"]),
     })
     return out
 
@@ -830,8 +864,12 @@ def evaluate_buffett_panel(
         cps = panel.checkpoints[s]
         dec_bars = [int(np.searchsorted(d_arr, int(cp["_filed_i32"]), side="right")) for cp in cps]
 
-        f_mat = f_up = f_7p = f_c165 = f_buy = 0
-        g_mat = g_up = g_7p = g_c165 = g_buy = 0
+        f_mat = f_up = f_7p = f_c165 = f_buy = f_buy_up = f_buy_7p = 0
+        f_qual_cp_stock = f_qual_buy_cp_stock = 0
+        prev_f_buy_ord: Optional[int] = None
+        g_mat = g_up = g_7p = g_c165 = g_buy = g_buy_up = g_buy_7p = 0
+        g_qual_cp_stock = g_qual_buy_cp_stock = 0
+        prev_g_buy_ord: Optional[int] = None
         s_flags: Counter = Counter()
         s_trap_buys = 0
         s_first_trap_diag: dict[str, Any] = {}
@@ -1035,13 +1073,43 @@ def evaluate_buffett_panel(
             f_up += 1 if fcf_up else 0
             f_7p += 1 if fcf_7p else 0
             f_c165 += 1 if f_cheap_165 else 0
-            f_buy += 1 if buy_ok else 0
+            if fcf_up and fcf_7p and f_cheap_165:
+                f_qual_cp_stock += 1
+                if buy_ok:
+                    f_qual_buy_cp_stock += 1
+            if buy_ok:
+                f_buy += 1
+                f_buy_up += 1 if fcf_up else 0
+                f_buy_7p += 1 if fcf_7p else 0
+                if prev_f_buy_ord is None or (t0 - prev_f_buy_ord) > 400:
+                    for bk in (fcf_all, fcf_by_mkt[mkt]):
+                        bk["buy_episodes"] += 1
+                        if fcf_up:
+                            bk["episode_5y_up_num"] += 1
+                        if fcf_7p:
+                            bk["episode_5y_7pct_num"] += 1
+                prev_f_buy_ord = t0
 
             g_mat += 1
             g_up += 1 if gaap_up else 0
             g_7p += 1 if gaap_7p else 0
             g_c165 += 1 if g_cheap_165 else 0
-            g_buy += 1 if buy_ok else 0
+            if gaap_up and gaap_7p and g_cheap_165:
+                g_qual_cp_stock += 1
+                if buy_ok:
+                    g_qual_buy_cp_stock += 1
+            if buy_ok:
+                g_buy += 1
+                g_buy_up += 1 if gaap_up else 0
+                g_buy_7p += 1 if gaap_7p else 0
+                if prev_g_buy_ord is None or (t0 - prev_g_buy_ord) > 400:
+                    for bk in (gaap_all, gaap_by_mkt[mkt]):
+                        bk["buy_episodes"] += 1
+                        if gaap_up:
+                            bk["episode_5y_up_num"] += 1
+                        if gaap_7p:
+                            bk["episode_5y_7pct_num"] += 1
+                prev_g_buy_ord = t0
 
             if buy_ok and (not fcf_up or not fcf_7p):
                 s_trap_buys += 1
@@ -1076,6 +1144,43 @@ def evaluate_buffett_panel(
                     "q_ok": q_ok,
                     "ev_fcf_buy": round(ev_fcf_buy, 2) if ev_fcf_buy is not None else None,
                 })
+
+        # Company-equal posteriors and clean-compounder recall aggregation
+        if f_buy > 0:
+            for bk in (fcf_all, fcf_by_mkt[mkt]):
+                bk["bought_enterprises"] += 1
+                bk["company_equal_5y_up_sum"] += f_buy_up / f_buy
+                bk["company_equal_5y_7pct_sum"] += f_buy_7p / f_buy
+        is_clean_comp_f = (f_mat > 0) and (not is_del) and (
+            (f_mat < 4 and f_qual_cp_stock > 0)
+            or (f_mat >= 4 and (f_up / f_mat >= 0.80) and (f_7p / f_mat >= 0.50))
+        )
+        if is_clean_comp_f:
+            for bk in (fcf_all, fcf_by_mkt[mkt]):
+                bk["clean_compounder_cps"] += f_qual_cp_stock
+                bk["clean_compounder_buy_cps"] += f_qual_buy_cp_stock
+                if f_mat >= 4 and f_c165 > 0:
+                    bk["clean_compounder_enterprises"] += 1
+                    if f_buy > 0:
+                        bk["clean_compounder_ent_bought"] += 1
+
+        if g_buy > 0:
+            for bk in (gaap_all, gaap_by_mkt[mkt]):
+                bk["bought_enterprises"] += 1
+                bk["company_equal_5y_up_sum"] += g_buy_up / g_buy
+                bk["company_equal_5y_7pct_sum"] += g_buy_7p / g_buy
+        is_clean_comp_g = (g_mat > 0) and (not is_del) and (
+            (g_mat < 4 and g_qual_cp_stock > 0)
+            or (g_mat >= 4 and (g_up / g_mat >= 0.80) and (g_7p / g_mat >= 0.50))
+        )
+        if is_clean_comp_g:
+            for bk in (gaap_all, gaap_by_mkt[mkt]):
+                bk["clean_compounder_cps"] += g_qual_cp_stock
+                bk["clean_compounder_buy_cps"] += g_qual_buy_cp_stock
+                if g_mat >= 4 and g_c165 > 0:
+                    bk["clean_compounder_enterprises"] += 1
+                    if g_buy > 0:
+                        bk["clean_compounder_ent_bought"] += 1
 
         # Enterprise-level aggregation
         if f_mat >= 4 or (is_del and f_mat >= 1):
@@ -1171,6 +1276,27 @@ def compute_buffett_score(res: dict[str, Any], *, branch_count: int) -> float:
         - 60.0 * float(fcf["posterior_disaster_rate"])
         + 8.0 * min(float(fcf["true_qual_cp_recall"]), 0.75)
         - 0.02 * max(0, int(branch_count) - 250),
+        4,
+    )
+
+
+def compute_buffett_score_v2(res: dict[str, Any], *, branch_count: int) -> float:
+    fcf = res["fcf_primary"]
+    return round(
+        100.0
+        + 45.0 * min(float(fcf["company_equal_post_5y_up_rate"]), 0.98)
+        + 30.0 * min(float(fcf["company_equal_post_5y_7pct_rate"]), 0.90)
+        + 25.0 * min(float(fcf["episode_post_5y_up_rate"]), 0.98)
+        + 15.0 * min(float(fcf["episode_post_5y_7pct_rate"]), 0.90)
+        + 20.0 * min(float(fcf["posterior_5y_up_rate"]), 0.98)
+        + 15.0 * min(float(fcf["posterior_5y_7pct_rate"]), 0.90)
+        + 30.0 * float(fcf["cheap_trap_cp_excl_rate"])
+        + 25.0 * float(fcf["business_unqual_ent_excl_rate"])
+        + 10.0 * min(float(fcf["posterior_le_16_5x_rate"]), 1.00)
+        + 12.0 * min(float(fcf["true_qual_ent_recall"]), 0.80)
+        + 10.0 * min(float(fcf["clean_compounder_cp_recall"]), 0.80)
+        - 80.0 * float(fcf["posterior_disaster_rate"])
+        - 0.02 * max(0, int(branch_count) - 275),
         4,
     )
 
@@ -1533,6 +1659,18 @@ def _compact_metrics(ev: dict[str, Any]) -> dict[str, Any]:
             "post_le_15x": fp["posterior_le_15x_rate"],
             "post_le_16_5x": fp["posterior_le_16_5x_rate"],
             "post_disaster": fp["posterior_disaster_rate"],
+            "bought_enterprises": fp["bought_enterprises"],
+            "company_equal_post_5y_up": fp["company_equal_post_5y_up_rate"],
+            "company_equal_post_5y_7pct": fp["company_equal_post_5y_7pct_rate"],
+            "buy_episodes": fp["buy_episodes"],
+            "episode_post_5y_up": fp["episode_post_5y_up_rate"],
+            "episode_post_5y_7pct": fp["episode_post_5y_7pct_rate"],
+            "clean_compounder_cps": fp["clean_compounder_cps"],
+            "clean_compounder_buy_cps": fp["clean_compounder_buy_cps"],
+            "clean_compounder_cp_recall": fp["clean_compounder_cp_recall"],
+            "clean_compounder_enterprises": fp["clean_compounder_enterprises"],
+            "clean_compounder_ent_bought": fp["clean_compounder_ent_bought"],
+            "clean_compounder_ent_recall": fp["clean_compounder_ent_recall"],
         },
         "gaap": {
             "matured_cps": gp["matured_cps"],
@@ -1549,6 +1687,18 @@ def _compact_metrics(ev: dict[str, Any]) -> dict[str, Any]:
             "post_5y_up": gp["posterior_5y_up_rate"],
             "post_5y_7pct": gp["posterior_5y_7pct_rate"],
             "post_le_16_5x": gp["posterior_le_16_5x_rate"],
+            "bought_enterprises": gp["bought_enterprises"],
+            "company_equal_post_5y_up": gp["company_equal_post_5y_up_rate"],
+            "company_equal_post_5y_7pct": gp["company_equal_post_5y_7pct_rate"],
+            "buy_episodes": gp["buy_episodes"],
+            "episode_post_5y_up": gp["episode_post_5y_up_rate"],
+            "episode_post_5y_7pct": gp["episode_post_5y_7pct_rate"],
+            "clean_compounder_cps": gp["clean_compounder_cps"],
+            "clean_compounder_buy_cps": gp["clean_compounder_buy_cps"],
+            "clean_compounder_cp_recall": gp["clean_compounder_cp_recall"],
+            "clean_compounder_enterprises": gp["clean_compounder_enterprises"],
+            "clean_compounder_ent_bought": gp["clean_compounder_ent_bought"],
+            "clean_compounder_ent_recall": gp["clean_compounder_ent_recall"],
         },
     }
 
@@ -1790,24 +1940,46 @@ def cmd_verify_buffett_train(args: argparse.Namespace) -> tuple[dict[str, Any], 
             failures.append(f"DISTRESS_DELIST_BUY_LEAK:{res['distress_delist_buy_cps']}")
 
         # Recall floor vs frozen baseline (anti reject-all guard)
-        b_tq = base_res["fcf_primary"]["true_qual_buy_cps"]
-        c_tq = res["fcf_primary"]["true_qual_buy_cps"]
-        b_mb = base_res["fcf_primary"]["matured_buys"]
-        c_mb = res["fcf_primary"]["matured_buys"]
-        if b_tq > 0:
-            min_tq = max(1, int(math.floor(0.75 * b_tq)))
-            min_mb = max(4, int(math.floor(0.60 * b_mb))) if b_mb >= 4 else b_mb
-            if c_tq < min_tq:
-                failures.append(f"RECALL_FLOOR_TRUE_QUAL:{c_tq}<{min_tq}")
-            if c_mb < min_mb:
-                failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
-        elif b_mb > 0:
-            min_mb = max(1, int(math.floor(0.65 * b_mb)))
-            if c_mb < min_mb:
-                failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
+        ruler = str(getattr(args, "ruler", "v1") or "v1")
+        if ruler == "v2":
+            b_cc = base_res["fcf_primary"]["clean_compounder_buy_cps"]
+            c_cc = res["fcf_primary"]["clean_compounder_buy_cps"]
+            if b_cc > 0:
+                min_cc = max(1, int(math.floor(0.65 * b_cc)))
+                if c_cc < min_cc:
+                    failures.append(f"RECALL_FLOOR_CLEAN_COMPOUNDER:{c_cc}<{min_cc}")
+            b_ce = base_res["fcf_primary"]["clean_compounder_ent_bought"]
+            c_ce = res["fcf_primary"]["clean_compounder_ent_bought"]
+            if b_ce >= 3:
+                min_ce = max(2, int(math.floor(0.50 * b_ce)))
+                if c_ce < min_ce:
+                    failures.append(f"RECALL_FLOOR_CLEAN_ENT:{c_ce}<{min_ce}")
+            b_be = base_res["fcf_primary"]["bought_enterprises"]
+            c_be = res["fcf_primary"]["bought_enterprises"]
+            min_be = max(1, min(4, int(math.floor(0.75 * b_be)))) if b_be >= 1 else 0
+            if c_be < min_be:
+                failures.append(f"RECALL_FLOOR_ENTERPRISES:{c_be}<{min_be}")
+            if not failures:
+                score = compute_buffett_score_v2(res, branch_count=ast_res["branch_count"])
+        else:
+            b_tq = base_res["fcf_primary"]["true_qual_buy_cps"]
+            c_tq = res["fcf_primary"]["true_qual_buy_cps"]
+            b_mb = base_res["fcf_primary"]["matured_buys"]
+            c_mb = res["fcf_primary"]["matured_buys"]
+            if b_tq > 0:
+                min_tq = max(1, int(math.floor(0.75 * b_tq)))
+                min_mb = max(4, int(math.floor(0.60 * b_mb))) if b_mb >= 4 else b_mb
+                if c_tq < min_tq:
+                    failures.append(f"RECALL_FLOOR_TRUE_QUAL:{c_tq}<{min_tq}")
+                if c_mb < min_mb:
+                    failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
+            elif b_mb > 0:
+                min_mb = max(1, int(math.floor(0.65 * b_mb)))
+                if c_mb < min_mb:
+                    failures.append(f"RECALL_FLOOR_BUYS:{c_mb}<{min_mb}")
 
-        if not failures:
-            score = compute_buffett_score(res, branch_count=ast_res["branch_count"])
+            if not failures:
+                score = compute_buffett_score(res, branch_count=ast_res["branch_count"])
 
     passed = len(failures) == 0
     out = {
@@ -1889,8 +2061,10 @@ def cmd_gate_buffett_verdict(args: argparse.Namespace) -> dict[str, Any]:
     ba_b = evaluate_buffett_panel(panel, base_mod, set(all_blinds), mode="combs_15x", include_samples=False)
     ba_c = evaluate_buffett_panel(panel, cand_mod, set(all_blinds), mode="combs_15x", include_samples=False)
 
-    s_b = compute_buffett_score(tr_b, branch_count=ast_base["branch_count"])
-    s_c = compute_buffett_score(tr_c, branch_count=ast_cand["branch_count"])
+    ruler = str(getattr(args, "ruler", "v1") or "v1")
+    score_fn = compute_buffett_score_v2 if ruler == "v2" else compute_buffett_score
+    s_b = score_fn(tr_b, branch_count=ast_base["branch_count"])
+    s_c = score_fn(tr_c, branch_count=ast_cand["branch_count"])
 
     reasons: list[str] = []
     if not ast_cand["ok"]:
@@ -1909,7 +2083,12 @@ def cmd_gate_buffett_verdict(args: argparse.Namespace) -> dict[str, Any]:
         reasons.append("盲测不合格企业整股排除率回退")
     if ba_c["fcf_primary"]["posterior_disaster_num"] > ba_b["fcf_primary"]["posterior_disaster_num"]:
         reasons.append("盲测三年灾难买点增加")
-    if ba_b["fcf_primary"]["true_qual_buy_cps"] > 0:
+    if ruler == "v2":
+        if ba_b["fcf_primary"]["clean_compounder_buy_cps"] > 0:
+            min_bcc = max(1, int(math.floor(0.75 * ba_b["fcf_primary"]["clean_compounder_buy_cps"])))
+            if ba_c["fcf_primary"]["clean_compounder_buy_cps"] < min_bcc:
+                reasons.append("盲测稳健复利召回跌破75%底线")
+    elif ba_b["fcf_primary"]["true_qual_buy_cps"] > 0:
         min_btq = max(1, int(math.floor(0.75 * ba_b["fcf_primary"]["true_qual_buy_cps"])))
         if ba_c["fcf_primary"]["true_qual_buy_cps"] < min_btq:
             reasons.append("盲测真达标召回跌破75%底线")
@@ -2162,7 +2341,8 @@ def cmd_archive_library(args: argparse.Namespace) -> dict[str, Any]:
 
     champ_src = Path(args.champion or DEFAULT_V2_PATH).resolve()
     frozen_src = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
-    champ_dst = loop_dir / "champion_ratchet_v2_combs15x.py"
+    champ_filename = str(getattr(args, "champion_filename", "") or "champion_ratchet_v2_combs15x.py")
+    champ_dst = loop_dir / champ_filename
     if champ_src != champ_dst:
         shutil.copy2(champ_src, champ_dst)
 
@@ -2171,18 +2351,22 @@ def cmd_archive_library(args: argparse.Namespace) -> dict[str, Any]:
     for src_p, dst_name in (
         (Path(__file__).resolve(), "buffett_20r_loop.py"),
         (SKILL_DIR / "tests" / "test_buffett_20r_loop.py", "test_buffett_20r_loop.py"),
-        (champ_dst, "champion_ratchet_v2_combs15x.py"),
+        (champ_dst, champ_filename),
         (frozen_src, "frozen_v261_baseline.py"),
     ):
         if src_p.is_file():
             shutil.copy2(src_p, snap_dir / dst_name)
+    for extra_champ in sorted(loop_dir.glob("champion_*.py")):
+        shutil.copy2(extra_champ, snap_dir / extra_champ.name)
 
     bars_cnt = len(list((loop_dir / "bars_store").glob("*.json")))
     cps_cnt = len(list((loop_dir / "checkpoints_store").glob("*.json")))
     panel_p = loop_dir / "panel_master.npz"
     panel_sha = el._sha256_file(panel_p) if panel_p.is_file() else str(reg.get("panel_sha256") or "")
+    prev_champ = loop_dir / "champion_ratchet_v2_combs15x.py"
+    step1_champ = loop_dir / "champion_step1_v27_combs15x.py"
     manifest = {
-        "version": "1.0",
+        "version": "1.1",
         "archived_at": _now_iso(),
         "loop_dir": str(loop_dir),
         "current_generation": int(reg.get("current_generation") or 0),
@@ -2194,7 +2378,8 @@ def cmd_archive_library(args: argparse.Namespace) -> dict[str, Any]:
         "by_cohort": dict(Counter(r.get("cohort", "current") for r in reg["stocks"])),
         "panel_sha256": reg.get("panel_sha256", ""),
         "panel_file_sha256": panel_sha,
-        "champion_sha256": el._sha256_file(champ_dst),
+        "champion_sha256": el._sha256_file(prev_champ) if prev_champ.is_file() else el._sha256_file(champ_dst),
+        "step1_champion_sha256": el._sha256_file(step1_champ) if step1_champ.is_file() else "",
         "frozen_baseline_sha256": el._sha256_file(frozen_src) if frozen_src.is_file() else "",
         "code_snapshot_dir": str(snap_dir),
     }
@@ -2721,6 +2906,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_vt.add_argument("--skip-pytest", action="store_true")
     p_vt.add_argument("--out-json", default="")
     p_vt.add_argument("--label", default="")
+    p_vt.add_argument("--ruler", choices=("v1", "v2"), default="v1")
 
     p_gv = sub.add_parser("gate-buffett-verdict")
     p_gv.add_argument("--work-root", default="")
@@ -2735,6 +2921,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_gv.add_argument("--skip-pytest", action="store_true")
     p_gv.add_argument("--results-tsv", default="")
     p_gv.add_argument("--handoff-json", default="")
+    p_gv.add_argument("--ruler", choices=("v1", "v2"), default="v1")
 
     p_rp = sub.add_parser("render-final-report")
     p_rp.add_argument("--work-root", default="")
@@ -2746,6 +2933,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_al.add_argument("--work-root", default="")
     p_al.add_argument("--loop-dir", default="")
     p_al.add_argument("--champion", default="")
+    p_al.add_argument("--champion-filename", default="champion_ratchet_v2_combs15x.py")
     p_al.add_argument("--frozen-baseline", default="")
 
     p_ev = sub.add_parser("eval-reusable-library")
