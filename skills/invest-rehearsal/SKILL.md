@@ -45,6 +45,12 @@ python3 $S/val_rehearsal.py compare --base v3_r3_rate_anchor --cand v4_r4_sell_l
 # 6) 美股单票季度财报净值回溯引擎（严格 Point-in-Time，慢买 × 快卖阶梯 vs US10Y / S&P 500 TR）
 python3 $S/val_backtest.py fetch
 python3 $S/val_backtest.py run --label us_phase1_v1
+
+# 7) 自动化排雷与估值 Autoresearch 闭环（单向代际棘轮 + AST 白盒守门 + 盲测预算锁）
+python3 $S/exclusion_loop.py bootstrap
+python3 $S/exclusion_loop.py prepare-round --auto-propose-size 6 --focus weak_cells
+python3 $S/exclusion_loop.py verify-train --candidate $S/v2_fcf_valuation.py
+python3 $S/exclusion_loop.py gate-verdict --baseline <baseline.py> --candidate $S/v2_fcf_valuation.py --gen latest --deliver-inbox
 ```
 
-评分口径见 [scoring-rubric.md](references/scoring-rubric.md)，护城河 12 案例注册表见 [cases_v1.json](cases/cases_v1.json)，巴菲特估值校准与回溯注册表见 [buffett_val_v1.json](cases/buffett_val_v1.json) 与 [buffett_backtest_us_v1.json](cases/buffett_backtest_us_v1.json)。
+评分口径见 [scoring-rubric.md](references/scoring-rubric.md)，自动化排雷闭环规程见 [exclusion-autoresearch.md](references/exclusion-autoresearch.md)，护城河 12 案例注册表见 [cases_v1.json](cases/cases_v1.json)，巴菲特估值校准与回溯注册表见 [buffett_val_v1.json](cases/buffett_val_v1.json) 与 [buffett_backtest_us_v1.json](cases/buffett_backtest_us_v1.json)。

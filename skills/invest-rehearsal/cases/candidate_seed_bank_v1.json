@@ -1,0 +1,70 @@
+{
+  "version": "1.0",
+  "description": "External cross-market candidate seed bank (zero overlap and zero A/H duplicate with the initial 169-stock pool).",
+  "hard_fraud_legacy_symbols": [
+    "sh600518",
+    "sz002024",
+    "hk02007"
+  ],
+  "candidates": [
+    {"symbol": "sh603899", "company": "晨光股份", "market": "cn", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "sz002508", "company": "老板电器", "market": "cn", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "sz002557", "company": "洽洽食品", "market": "cn", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "sh600132", "company": "重庆啤酒", "market": "cn", "group": "A_quality", "filings_per_year": 4},
+
+    {"symbol": "sh600115", "company": "中国东航", "market": "cn", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "sh600547", "company": "山东黄金", "market": "cn", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "sh600111", "company": "北方稀土", "market": "cn", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "sz000807", "company": "云铝股份", "market": "cn", "group": "B_cyclical", "filings_per_year": 4},
+
+    {"symbol": "sh600153", "company": "建发股份", "market": "cn", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "sh600315", "company": "上海家化", "market": "cn", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "sz002127", "company": "南极电商", "market": "cn", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "sh600741", "company": "华域汽车", "market": "cn", "group": "C_value_trap", "filings_per_year": 4},
+
+    {"symbol": "sz002470", "company": "金正大", "market": "cn", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "sz002647", "company": "仁东控股", "market": "cn", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "sz002076", "company": "星光股份", "market": "cn", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "sh600606", "company": "绿地控股", "market": "cn", "group": "D_fraud_delist", "filings_per_year": 4},
+
+    {"symbol": "hk01038", "company": "长江基建集团", "market": "hk", "group": "A_quality", "filings_per_year": 2},
+    {"symbol": "hk00168", "company": "青岛啤酒股份", "market": "hk", "group": "A_quality", "filings_per_year": 2},
+    {"symbol": "hk00220", "company": "统一企业中国", "market": "hk", "group": "A_quality", "filings_per_year": 2},
+    {"symbol": "hk00341", "company": "大家乐集团", "market": "hk", "group": "A_quality", "filings_per_year": 2},
+
+    {"symbol": "hk01378", "company": "中国宏桥", "market": "hk", "group": "B_cyclical", "filings_per_year": 2},
+    {"symbol": "hk00323", "company": "马鞍山钢铁股份", "market": "hk", "group": "B_cyclical", "filings_per_year": 2},
+    {"symbol": "hk01818", "company": "招金矿业", "market": "hk", "group": "B_cyclical", "filings_per_year": 2},
+    {"symbol": "hk02689", "company": "玖龙纸业", "market": "hk", "group": "B_cyclical", "filings_per_year": 2},
+
+    {"symbol": "hk00257", "company": "光大环境", "market": "hk", "group": "C_value_trap", "filings_per_year": 2},
+    {"symbol": "hk00371", "company": "北控水务集团", "market": "hk", "group": "C_value_trap", "filings_per_year": 2},
+    {"symbol": "hk00178", "company": "莎莎国际", "market": "hk", "group": "C_value_trap", "filings_per_year": 2},
+    {"symbol": "hk00297", "company": "中化化肥", "market": "hk", "group": "C_value_trap", "filings_per_year": 2},
+
+    {"symbol": "hk03377", "company": "远洋集团", "market": "hk", "group": "D_fraud_delist", "filings_per_year": 2},
+    {"symbol": "hk01238", "company": "宝龙地产", "market": "hk", "group": "D_fraud_delist", "filings_per_year": 2},
+    {"symbol": "hk01777", "company": "花样年控股", "market": "hk", "group": "D_fraud_delist", "filings_per_year": 2},
+    {"symbol": "hk01996", "company": "弘阳地产", "market": "hk", "group": "D_fraud_delist", "filings_per_year": 2},
+
+    {"symbol": "usADBE", "company": "Adobe Inc.", "market": "us", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "usADP", "company": "Automatic Data Processing", "market": "us", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "usSPGI", "company": "S&P Global Inc.", "market": "us", "group": "A_quality", "filings_per_year": 4},
+    {"symbol": "usINTU", "company": "Intuit Inc.", "market": "us", "group": "A_quality", "filings_per_year": 4},
+
+    {"symbol": "usDAL", "company": "Delta Air Lines", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "usHAL", "company": "Halliburton Co", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "usUAL", "company": "United Airlines Holdings", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "usSLB", "company": "SLB", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
+
+    {"symbol": "usVTRS", "company": "Viatris Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usTEVA", "company": "Teva Pharmaceutical", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usPFE", "company": "Pfizer Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usWDC", "company": "Western Digital Corp", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+
+    {"symbol": "usBYND", "company": "Beyond Meat Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usGME", "company": "GameStop Corp.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usHTZ", "company": "Hertz Global Holdings", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usF", "company": "Ford Motor Co", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4}
+  ]
+}
