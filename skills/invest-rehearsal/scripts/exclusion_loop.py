@@ -610,14 +610,16 @@ def assign_stratified_ratchet_splits(
 
     blind_label = f"blind_gen_{next_gen}"
     out: list[dict[str, Any]] = []
-    # For 1-element strata, alternate assignment deterministically so train & blind stay balanced
-    single_toggle = 0
+    # For 1-element strata, alternate assignment per group so train & blind stay balanced within each group
+    toggle_by_group: dict[str, int] = {}
     for key in sorted(by_stratum.keys()):
         grp_rows = sorted(by_stratum[key], key=lambda x: x["symbol"])
         rng.shuffle(grp_rows)
         if len(grp_rows) == 1:
-            grp_rows[0]["split"] = "train" if (single_toggle % 2 == 0) else blind_label
-            single_toggle += 1
+            grp_name = key[1]
+            g_idx = toggle_by_group.get(grp_name, 0)
+            grp_rows[0]["split"] = "train" if (g_idx % 2 == 0) else blind_label
+            toggle_by_group[grp_name] = g_idx + 1
         else:
             n_tr = max(1, min(len(grp_rows) - 1, int(round(len(grp_rows) * train_ratio))))
             for idx, r in enumerate(grp_rows):

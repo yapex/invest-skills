@@ -182,6 +182,22 @@ def test_ah_dual_listing_conflict_and_stratified_ratchet_split():
     assert all(r["generation"] == 2 for r in assigned)
 
 
+def test_stratified_ratchet_single_element_strata_balanced_within_each_group():
+    single_rows = [
+        {"symbol": "S1", "market": "cn", "group": "B_cyclical"},
+        {"symbol": "S2", "market": "cn", "group": "D_fraud_delist"},
+        {"symbol": "S3", "market": "hk", "group": "B_cyclical"},
+        {"symbol": "S4", "market": "hk", "group": "D_fraud_delist"},
+        {"symbol": "S5", "market": "us", "group": "B_cyclical"},
+        {"symbol": "S6", "market": "us", "group": "D_fraud_delist"},
+    ]
+    assigned = el.assign_stratified_ratchet_splits(single_rows, next_gen=3, train_ratio=0.5, seed=11)
+    for grp in ("B_cyclical", "D_fraud_delist"):
+        grp_rows = [r for r in assigned if r["group"] == grp]
+        assert sum(1 for r in grp_rows if r["split"] == "train") >= 1
+        assert sum(1 for r in grp_rows if r["split"] == "blind_gen_3") >= 1
+
+
 def test_verify_train_physical_blind_isolation_and_gate_verdict_ratchet(tmp_path: Path):
     loop_clean = _build_synthetic_loop(tmp_path / "clean", poison_blind_fraud=False)
     loop_poison = _build_synthetic_loop(tmp_path / "poison", poison_blind_fraud=True)

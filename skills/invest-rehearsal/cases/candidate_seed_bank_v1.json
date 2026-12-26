@@ -1,6 +1,6 @@
 {
-  "version": "1.0",
-  "description": "External cross-market candidate seed bank (zero overlap and zero A/H duplicate with the initial 169-stock pool).",
+  "version": "1.1",
+  "description": "External cross-market candidate seed bank (zero overlap and zero A/H duplicate with the initial 169-stock pool; v1.1 refines US C/D labels for long-history 10-K US-GAAP coverage).",
   "hard_fraud_legacy_symbols": [
     "sh600518",
     "sz002024",
@@ -56,15 +56,20 @@
     {"symbol": "usHAL", "company": "Halliburton Co", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
     {"symbol": "usUAL", "company": "United Airlines Holdings", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
     {"symbol": "usSLB", "company": "SLB", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
+    {"symbol": "usF", "company": "Ford Motor Co", "market": "us", "group": "B_cyclical", "filings_per_year": 4},
 
-    {"symbol": "usVTRS", "company": "Viatris Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
-    {"symbol": "usTEVA", "company": "Teva Pharmaceutical", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usCOTY", "company": "Coty Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usCAG", "company": "Conagra Brands Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usSWK", "company": "Stanley Black & Decker", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
+    {"symbol": "usTAP", "company": "Molson Coors Beverage", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
     {"symbol": "usPFE", "company": "Pfizer Inc.", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
     {"symbol": "usWDC", "company": "Western Digital Corp", "market": "us", "group": "C_value_trap", "filings_per_year": 4},
 
     {"symbol": "usBYND", "company": "Beyond Meat Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
-    {"symbol": "usGME", "company": "GameStop Corp.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
-    {"symbol": "usHTZ", "company": "Hertz Global Holdings", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
-    {"symbol": "usF", "company": "Ford Motor Co", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4}
+    {"symbol": "usBHC", "company": "Bausch Health Companies", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usUAA", "company": "Under Armour Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usMAT", "company": "Mattel Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usFOSL", "company": "Fossil Group Inc.", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4},
+    {"symbol": "usHTZ", "company": "Hertz Global Holdings", "market": "us", "group": "D_fraud_delist", "filings_per_year": 4}
   ]
 }
