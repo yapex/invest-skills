@@ -516,3 +516,122 @@ def test_ole2_biff8_parser_financial_filter_ah_name_dedup_and_zero_hardcoded_tic
                 val = node.value.strip()
                 assert pat_tk.match(val) is None, f"Hardcoded ticker in {script_name}: {val!r}"
                 assert pat_cik.match(val) is None, f"Hardcoded CIK in {script_name}: {val!r}"
+
+
+def test_archive_and_eval_reusable_library_preserves_splits_and_holdout_budget(tmp_path: Path):
+    loop_dir, frozen_py = _build_synthetic_buffett_loop(tmp_path, poison_blind_trap=False)
+    champ_src = (SCRIPTS_DIR / "v2_fcf_valuation.py").read_text(encoding="utf-8")
+    champ_in = tmp_path / "cand_champion.py"
+    champ_in.write_text(champ_src, encoding="utf-8")
+    reg_before = json.loads((loop_dir / "pool_registry.json").read_text(encoding="utf-8"))
+    orig_train = sorted(s["symbol"] for s in reg_before["stocks"] if s["split"] == "train")
+    orig_blind = sorted(s["symbol"] for s in reg_before["stocks"] if s["split"] == "blind_gen_1")
+
+    arch = bl.cmd_archive_library(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        champion=str(champ_in),
+        frozen_baseline=str(frozen_py),
+    ))
+    assert (loop_dir / "library_manifest.json").is_file()
+    assert (loop_dir / "champion_ratchet_v2_combs15x.py").is_file()
+    assert (loop_dir / "code_snapshot" / "champion_ratchet_v2_combs15x.py").is_file()
+    assert (loop_dir / "README_REUSE.md").is_file()
+    manifest = json.loads((loop_dir / "library_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["total_stocks"] == len(reg_before["stocks"])
+    assert manifest["split_counts"] == reg_before["split_counts"]
+    assert arch["panel_sha256"] == reg_before["panel_sha256"]
+
+    # Confirm original splits unchanged
+    reg_after = json.loads((loop_dir / "pool_registry.json").read_text(encoding="utf-8"))
+    assert sorted(s["symbol"] for s in reg_after["stocks"] if s["split"] == "train") == orig_train
+    assert sorted(s["symbol"] for s in reg_after["stocks"] if s["split"] == "blind_gen_1") == orig_blind
+
+    # Eval reusable library across train, blind_all, all without touching TrialLedger unlock_holdout
+    ledger_p = loop_dir / "trial_ledger.jsonl"
+    unseals_before = sum(1 for l in ledger_p.read_text(encoding="utf-8").splitlines() if l.strip() and json.loads(l).get("unlock_holdout")) if ledger_p.is_file() else 0
+    for sp_arg in ("train", "blind_all", "all"):
+        ev_out = bl.cmd_eval_reusable_library(argparse.Namespace(
+            loop_dir=str(loop_dir),
+            candidate=str(loop_dir / "champion_ratchet_v2_combs15x.py"),
+            splits=sp_arg,
+            mode="combs_15x",
+            label=f"reuse_{sp_arg}",
+        ))
+        assert ev_out["n_stocks"] >= 3
+        assert "fcf" in ev_out["metrics"]
+    unseals_after = sum(1 for l in ledger_p.read_text(encoding="utf-8").splitlines() if l.strip() and json.loads(l).get("unlock_holdout")) if ledger_p.is_file() else 0
+    assert unseals_after == unseals_before
+    reuse_lines = [json.loads(l) for l in (loop_dir / "experiments" / "reuse_evals.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(reuse_lines) == 3
+
+
+def test_probe_random_batch_disjoint_persistence_and_local_optimum_diagnostics(tmp_path: Path):
+    loop_dir, frozen_py = _build_synthetic_buffett_loop(tmp_path, poison_blind_trap=False)
+    champ_py = loop_dir / "champ_real.py"
+    champ_py.write_text((SCRIPTS_DIR / "v2_fcf_valuation.py").read_text(encoding="utf-8"), encoding="utf-8")
+    stage2_py = loop_dir / "stage2_real.py"
+    stage2_py.write_text((SCRIPTS_DIR / "v2_fcf_valuation.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Seed universe with original 6 stocks + 6 unseen synthetic stocks pre-cached locally in bars_store/checkpoints_store
+    bars_long = _make_bars_series("2013-01-01", 3200, base_px=100.0)
+    reg_orig = json.loads((loop_dir / "pool_registry.json").read_text(encoding="utf-8"))
+    orig_syms = {s["symbol"] for s in reg_orig["stocks"]}
+    orig_train_rows = [s for s in reg_orig["stocks"] if s["split"] == "train"]
+    orig_blind_rows = [s for s in reg_orig["stocks"] if s["split"] == "blind_gen_1"]
+
+    uni_cands = []
+    for s in reg_orig["stocks"]:
+        uni_cands.append({
+            "symbol": s["symbol"], "market": s["market"], "cohort": s["cohort"],
+            "company": s["company"], "filings_per_year": 4, "delisted": s["delisted"],
+        })
+    unseen_specs = [
+        ("SYN_P1", "us", "current", "qual", 10.0, 16.0),
+        ("SYN_P2", "us", "current", "trap", 10.0, 7.0),
+        ("SYN_P3", "hk", "current", "trap", 10.0, 6.0),
+        ("SYN_P4", "hk", "current", "qual", 10.0, 17.0),
+        ("SYN_P5", "cn", "current", "trap", 10.0, 5.0),
+        ("SYN_P6", "cn", "historical_removed", "qual", 10.0, 18.0),
+    ]
+    for sym, mkt, cohort, tag, f0, f5 in unseen_specs:
+        (loop_dir / "bars_store" / f"{sym}.json").write_text(json.dumps(bars_long), encoding="utf-8")
+        (loop_dir / "checkpoints_store" / f"{sym}.json").write_text(json.dumps(_make_5y_pair_cps(tag=tag, fcf0=f0, fcf5=f5)), encoding="utf-8")
+        uni_cands.append({
+            "symbol": sym, "market": mkt, "cohort": cohort,
+            "company": sym, "filings_per_year": 2 if mkt == "hk" else 4, "delisted": False,
+        })
+    (loop_dir / "universe_master.json").write_text(json.dumps({"candidates": uni_cands}, ensure_ascii=False), encoding="utf-8")
+
+    res = bl.cmd_probe_random_batch(argparse.Namespace(
+        loop_dir=str(loop_dir),
+        work_root=str(tmp_path),
+        num_batches=1,
+        batch_size=6,
+        seed=20261227,
+        workers=2,
+        end_date="2025-12-31",
+        champion=str(champ_py),
+        stage2_incumbent=str(stage2_py),
+        frozen_baseline=str(frozen_py),
+        bootstrap_iters=200,
+        bootstrap_size=4,
+    ))
+    reg_after = json.loads((loop_dir / "pool_registry.json").read_text(encoding="utf-8"))
+    probe_syms = {s["symbol"] for s in reg_after["stocks"] if s["split"] == "probe_oos_1"}
+    assert len(probe_syms) == 6
+    assert probe_syms.isdisjoint(orig_syms)
+    assert [s for s in reg_after["stocks"] if s["split"] == "train"] == orig_train_rows
+    assert [s for s in reg_after["stocks"] if s["split"] == "blind_gen_1"] == orig_blind_rows
+    assert len(reg_after["stocks"]) == len(reg_orig["stocks"]) + 6
+    assert "probe_batches" in res and len(res["probe_batches"]) == 1
+    assert "probe_all" in res
+    nb = res["neighborhood_perturbation"]
+    assert "variants" in nb and len(nb["variants"]) == 6
+    assert "max_spread" in nb
+    bs = res["bootstrap_200"]
+    for k in ("p10", "median", "p90", "win_or_tie_rate"):
+        assert k in bs["biz_unqual_ent_excl"]
+        assert k in bs["cheap_trap_cp_excl"]
+    assert res["verdict"] in ("ROBUST_PLATEAU", "LOCAL_OPTIMUM_WARNING")
+    assert (loop_dir / "experiments" / "report_anti_local_optimum_probe.md").is_file()
+    assert (loop_dir / "experiments" / "report_anti_local_optimum_probe.json").is_file()

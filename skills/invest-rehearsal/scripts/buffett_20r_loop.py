@@ -1228,10 +1228,28 @@ def _fetch_one_stock(
     cps_dir = loop_dir / "checkpoints_store"
     raw_cache = loop_dir / "raw_cache"
 
-    # Priority 1: read-only reuse from existing exclusion_loop store
+    # Priority 0: read-only reuse from current loop_dir local store (idempotent & offline-safe)
+    own_bars_p = bars_dir / f"{sym}.json"
+    own_cps_p = cps_dir / f"{sym}.json"
     ex_bars_p = work_root / "exclusion_loop" / "bars_store" / f"{sym}.json"
     ex_cps_p = work_root / "exclusion_loop" / "checkpoints_store" / f"{sym}.json"
     try:
+        if own_bars_p.is_file() and own_cps_p.is_file() and own_bars_p.stat().st_size > 200 and own_cps_p.stat().st_size > 200:
+            mb = json.loads(own_bars_p.read_text(encoding="utf-8"))
+            cps = json.loads(own_cps_p.read_text(encoding="utf-8"))
+            is_del = bool(row.get("delisted", False)) or (mb[-1]["date"] < delist_cutoff)
+            mat_n = _count_matured_5y_quick(mb, cps, is_del)
+            if len(mb) < 200 or len(cps) < 4 or mat_n < 1:
+                raise RuntimeError(f"cached_insufficient bars={len(mb)} cps={len(cps)} mat5y={mat_n}")
+            return {
+                "symbol": sym, "company": comp, "market": mkt, "group": grp, "cohort": cohort,
+                "source_index": row.get("source_index", ""), "filings_per_year": fpy,
+                "delisted": is_del, "delisted_residual_ratio": 0.0 if is_del else 1.0,
+                "source": "loop_local_cache", "bars": len(mb), "cps": len(cps), "mat5y": mat_n,
+                "last_date": mb[-1]["date"],
+            }, None
+
+        # Priority 1: read-only reuse from existing exclusion_loop store
         if ex_bars_p.is_file() and ex_cps_p.is_file() and ex_bars_p.stat().st_size > 200 and ex_cps_p.stat().st_size > 200:
             mb = json.loads(ex_bars_p.read_text(encoding="utf-8"))
             cps = json.loads(ex_cps_p.read_text(encoding="utf-8"))
@@ -2117,6 +2135,561 @@ def cmd_render_final_report(args: argparse.Namespace) -> dict[str, Any]:
     return {"report_path": str(md_p), "json_path": str(js_p), "ste_lint": ste_res, "n_stocks": ev_f_c15["n_stocks"]}
 
 
+# ---------------------------------------------------------------------------
+# Subcommand 6: archive-library / eval-reusable-library / probe-random-batch
+# ---------------------------------------------------------------------------
+
+def _resolve_split_names(splits_arg: str, reg: dict[str, Any]) -> set[str]:
+    all_s = {str(s["split"]) for s in reg.get("stocks") or []}
+    tok = str(splits_arg or "").strip()
+    if tok == "train":
+        return {"train"} & all_s
+    if tok == "blind_all":
+        return {s for s in all_s if s.startswith("blind_gen_")}
+    if tok == "probe_all":
+        return {s for s in all_s if s.startswith("probe_oos_")}
+    if tok == "oos_all":
+        return {s for s in all_s if s.startswith("blind_gen_") or s.startswith("probe_oos_")}
+    if tok in ("all", ""):
+        return all_s
+    return {x.strip() for x in tok.split(",") if x.strip()} & all_s
+
+
+def cmd_archive_library(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+
+    champ_src = Path(args.champion or DEFAULT_V2_PATH).resolve()
+    frozen_src = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
+    champ_dst = loop_dir / "champion_ratchet_v2_combs15x.py"
+    if champ_src != champ_dst:
+        shutil.copy2(champ_src, champ_dst)
+
+    snap_dir = loop_dir / "code_snapshot"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    for src_p, dst_name in (
+        (Path(__file__).resolve(), "buffett_20r_loop.py"),
+        (SKILL_DIR / "tests" / "test_buffett_20r_loop.py", "test_buffett_20r_loop.py"),
+        (champ_dst, "champion_ratchet_v2_combs15x.py"),
+        (frozen_src, "frozen_v261_baseline.py"),
+    ):
+        if src_p.is_file():
+            shutil.copy2(src_p, snap_dir / dst_name)
+
+    bars_cnt = len(list((loop_dir / "bars_store").glob("*.json")))
+    cps_cnt = len(list((loop_dir / "checkpoints_store").glob("*.json")))
+    panel_p = loop_dir / "panel_master.npz"
+    panel_sha = el._sha256_file(panel_p) if panel_p.is_file() else str(reg.get("panel_sha256") or "")
+    manifest = {
+        "version": "1.0",
+        "archived_at": _now_iso(),
+        "loop_dir": str(loop_dir),
+        "current_generation": int(reg.get("current_generation") or 0),
+        "total_stocks": len(reg["stocks"]),
+        "cached_bars_files": bars_cnt,
+        "cached_checkpoints_files": cps_cnt,
+        "split_counts": dict(Counter(r["split"] for r in reg["stocks"])),
+        "by_market": dict(Counter(r["market"] for r in reg["stocks"])),
+        "by_cohort": dict(Counter(r.get("cohort", "current") for r in reg["stocks"])),
+        "panel_sha256": reg.get("panel_sha256", ""),
+        "panel_file_sha256": panel_sha,
+        "champion_sha256": el._sha256_file(champ_dst),
+        "frozen_baseline_sha256": el._sha256_file(frozen_src) if frozen_src.is_file() else "",
+        "code_snapshot_dir": str(snap_dir),
+    }
+    (loop_dir / "library_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    readme_lines = [
+        "# 巴菲特三条件反向排雷可复用训练库说明",
+        "",
+        f"- 归档时间：`{manifest['archived_at']}`",
+        f"- 入池总股数：`{manifest['total_stocks']}`（缓存日线 `{bars_cnt}` 份、时间点快照 `{cps_cnt}` 份）",
+        f"- 切分分布：`{json.dumps(manifest['split_counts'], ensure_ascii=False)}`",
+        f"- 市场分布：`{json.dumps(manifest['by_market'], ensure_ascii=False)}`",
+        f"- 棘轮最优解：`champion_ratchet_v2_combs15x.py`（SHA-256：`{manifest['champion_sha256'][:16]}`）",
+        f"- 冻结基线：`frozen_v261_baseline.py`（SHA-256：`{manifest['frozen_baseline_sha256'][:16]}`）",
+        "",
+        "## 一、离线秒级重用评估（零联网、不动盲测预算锁）",
+        "",
+        "```bash",
+        "UV_PY='/opt/homebrew/bin/uv run --project /Users/Shared/workspace/invest-skills/skills/data-pipeline python'",
+        f"$UV_PY {snap_dir / 'buffett_20r_loop.py'} eval-reusable-library \\",
+        f"  --loop-dir {loop_dir} \\",
+        f"  --candidate {champ_dst} \\",
+        "  --splits oos_all --mode combs_15x",
+        "```",
+        "",
+        "## 二、随机再抽一批全新样本做防局部最优测试",
+        "",
+        "```bash",
+        f"$UV_PY {snap_dir / 'buffett_20r_loop.py'} probe-random-batch \\",
+        f"  --loop-dir {loop_dir} --num-batches 3 --batch-size 15 --seed 20261227 \\",
+        f"  --champion {champ_dst} --frozen-baseline {loop_dir / 'frozen_v261_baseline.py'}",
+        "```",
+        "",
+        "## 三、从第 21 轮继续扩容",
+        "",
+        "```bash",
+        f"$UV_PY {snap_dir / 'buffett_20r_loop.py'} ingest-rounds \\",
+        f"  --loop-dir {loop_dir} --start-round 21 --end-round 24 --batch-size 15 \\",
+        f"  --frozen-baseline {loop_dir / 'frozen_v261_baseline.py'} --active-candidate {champ_dst}",
+        "```",
+        "",
+    ]
+    (loop_dir / "README_REUSE.md").write_text("\n".join(readme_lines), encoding="utf-8")
+    return manifest
+
+
+def cmd_eval_reusable_library(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+    cand_path = Path(args.candidate or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
+    allow_splits = _resolve_split_names(args.splits, reg)
+    if not allow_splits:
+        raise ValueError(f"No matching splits for {args.splits!r}")
+    panel = pb.load_panel_npz(loop_dir / "panel_master.npz")
+    cand_mod = el._load_v2_module(cand_path)
+    ev = evaluate_buffett_panel(panel, cand_mod, allow_splits, mode=args.mode, include_samples=False)
+    rec = {
+        "ts": _now_iso(),
+        "label": args.label or f"reuse_{args.splits}_{args.mode}",
+        "candidate": str(cand_path),
+        "source_sha256": el._sha256_file(cand_path)[:16],
+        "splits_arg": args.splits,
+        "evaluated_splits": ev["evaluated_splits"],
+        "mode": args.mode,
+        "n_stocks": ev["n_stocks"],
+        "metrics": _compact_metrics(ev),
+    }
+    _append_jsonl(loop_dir / "experiments" / "reuse_evals.jsonl", rec)
+    return rec
+
+
+def _load_perturbed_module(
+    champion_path: Path,
+    *,
+    tag: str,
+    windfall_mult: float,
+    stall_rev: float,
+    stall_mult: float,
+) -> Any:
+    import types
+
+    src = champion_path.read_text(encoding="utf-8")
+    p_wf = "* 1.10"
+    p_sr = "< 0.025)"
+    p_sm = "buy_mult = 10.0 if stall_decay"
+    if src.count(p_wf) != 1 or src.count(p_sr) != 1 or src.count(p_sm) != 1:
+        raise ValueError(f"Perturbation anchors not unique in {champion_path}")
+    patched = (
+        src.replace(p_wf, f"* {windfall_mult:.2f}", 1)
+        .replace(p_sr, f"< {stall_rev:.3f})", 1)
+        .replace(p_sm, f"buy_mult = {stall_mult:.1f} if stall_decay", 1)
+    )
+    mod = types.ModuleType(f"v2_pert_{tag}_{int(time.time() * 1e6)}")
+    mod.__file__ = str(champion_path)
+    exec(compile(patched, str(champion_path), "exec"), mod.__dict__)
+    return mod
+
+
+def _evaluate_per_stock_vector(panel: Any, v2_mod: Any, allow_splits: set[str], *, mode: str = "combs_15x") -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for s in range(panel.n_stocks):
+        if str(panel.splits[s]) not in allow_splits:
+            continue
+        sym = str(panel.symbols[s])
+        ev = evaluate_buffett_panel(panel, v2_mod, allow_splits, mode=mode, allow_symbols={sym}, include_samples=False)
+        fp = ev["fcf_primary"]
+        rows.append({
+            "symbol": sym,
+            "biz_ents": int(fp["business_unqual_enterprises"]),
+            "biz_excl": int(fp["business_unqual_ent_excl"]),
+            "trap_cps": int(fp["cheap_trap_cps"]),
+            "trap_excl": int(fp["cheap_trap_cp_excl"]),
+            "buys": int(fp["matured_buys"]),
+            "cagr7_num": int(fp["posterior_5y_7pct_num"]),
+        })
+    return rows
+
+
+def _bootstrap_compare(
+    champ_rows: list[dict[str, Any]],
+    frozen_rows: list[dict[str, Any]],
+    *,
+    iters: int = 200,
+    batch_size: int = 20,
+    seed: int = 20261227,
+) -> dict[str, Any]:
+    n = len(champ_rows)
+    if n == 0:
+        return {}
+    k = max(1, min(batch_size, n))
+    rng = random.Random(seed + 777)
+
+    c_ent: list[float] = []
+    c_trap: list[float] = []
+    c_7p: list[float] = []
+    win_tie_ent = 0
+    win_tie_trap = 0
+    for _ in range(iters):
+        idxs = [rng.randrange(n) for _ in range(k)]
+        cb_e = sum(champ_rows[i]["biz_excl"] for i in idxs)
+        cb_d = sum(champ_rows[i]["biz_ents"] for i in idxs)
+        fb_e = sum(frozen_rows[i]["biz_excl"] for i in idxs)
+        fb_d = sum(frozen_rows[i]["biz_ents"] for i in idxs)
+        ct_e = sum(champ_rows[i]["trap_excl"] for i in idxs)
+        ct_d = sum(champ_rows[i]["trap_cps"] for i in idxs)
+        ft_e = sum(frozen_rows[i]["trap_excl"] for i in idxs)
+        ft_d = sum(frozen_rows[i]["trap_cps"] for i in idxs)
+        c7_n = sum(champ_rows[i]["cagr7_num"] for i in idxs)
+        c7_d = sum(champ_rows[i]["buys"] for i in idxs)
+
+        re_c = (cb_e / cb_d) if cb_d > 0 else 1.0
+        re_f = (fb_e / fb_d) if fb_d > 0 else 1.0
+        rt_c = (ct_e / ct_d) if ct_d > 0 else 1.0
+        rt_f = (ft_e / ft_d) if ft_d > 0 else 1.0
+        c_ent.append(re_c)
+        c_trap.append(rt_c)
+        if c7_d > 0:
+            c_7p.append(c7_n / c7_d)
+        if re_c >= re_f - 1e-12:
+            win_tie_ent += 1
+        if rt_c >= rt_f - 1e-12:
+            win_tie_trap += 1
+
+    def _quantiles(vals: list[float], wt: int | None = None) -> dict[str, Any]:
+        if not vals:
+            return {"p10": 0.0, "median": 0.0, "p90": 0.0, "win_or_tie_rate": 0.0}
+        arr = np.sort(np.array(vals, dtype=float))
+        out = {
+            "p10": round(float(np.percentile(arr, 10)), 6),
+            "median": round(float(np.percentile(arr, 50)), 6),
+            "p90": round(float(np.percentile(arr, 90)), 6),
+        }
+        if wt is not None:
+            out["win_or_tie_rate"] = round(wt / max(1, iters), 6)
+        return out
+
+    return {
+        "iters": iters,
+        "batch_size": k,
+        "pool_size": n,
+        "biz_unqual_ent_excl": _quantiles(c_ent, win_tie_ent),
+        "cheap_trap_cp_excl": _quantiles(c_trap, win_tie_trap),
+        "post_5y_7pct": _quantiles(c_7p),
+    }
+
+
+def _init_shared_fetch_ctx(work_root: Path, loop_dir: Path, end_date: str) -> tuple[dict[str, Any], int, int]:
+    import pit_cn_hk_data
+    import val_backtest
+    from core.config import load_config
+    from providers.sec_xbrl import SecXbrlProvider
+    from providers.sina_us_kline import SinaUsKline
+    from providers.tencent_kline import TencentKline
+    from providers.westock import WestockProvider
+
+    end_dt = date.fromisoformat(end_date)
+    p1_ts = int(datetime(2012, 1, 1, tzinfo=timezone.utc).timestamp())
+    p2_ts = int(datetime(end_dt.year, end_dt.month, end_dt.day, tzinfo=timezone.utc).timestamp()) + 5 * 86400
+    b1_shared = work_root / "val_backtest"
+    cal_shared = work_root / "val_calibration"
+
+    us10y_pts, us3m_pts = val_backtest._load_us_rates_map(list(range(2012, end_dt.year + 1)), b1_shared / "treasury_csv", cal_shared / "treasury_csv")
+    sp_raw = el._fetch_yahoo_json("^SP500TR", b1_shared / "yahoo_cache" / "SP500TR.json", p1_ts, p2_ts)
+    sp_rows, _ = val_backtest._parse_yahoo_series(sp_raw)
+    cn10y_pts, cn3m_pts = pit_cn_hk_data.load_cn_rates_series(list(range(2012, end_dt.year + 1)), b1_shared / "chinabond_cache")
+    h00300_rows = pit_cn_hk_data.load_h00300_series(b1_shared / "csindex_cache" / "H00300.json", start="20120101", end=end_date.replace("-", ""))
+    fx_pts = pit_cn_hk_data.load_hkdcny_fx_series(b1_shared / "fx_cache" / "HKDCNY.json")
+
+    sec_tk_map: dict[str, tuple[str, str]] = {}
+    tk_file = loop_dir / "universe_cache" / "sec_company_tickers.json"
+    if tk_file.is_file():
+        for v in json.loads(tk_file.read_text(encoding="utf-8")).values():
+            sec_tk_map[str(v["ticker"]).upper().replace("-", ".")] = (str(v["cik_str"]).zfill(10), str(v["title"]))
+
+    cfg = load_config()
+    return {
+        "cfg": cfg,
+        "sec": SecXbrlProvider(cfg),
+        "sina": SinaUsKline(),
+        "ws": WestockProvider(config=cfg),
+        "tk": TencentKline(config=cfg),
+        "us10y_pts": us10y_pts, "us3m_pts": us3m_pts, "sp_rows": sp_rows,
+        "cn10y_pts": cn10y_pts, "cn3m_pts": cn3m_pts, "h00300_rows": h00300_rows, "fx_pts": fx_pts,
+        "sec_tk_map": sec_tk_map,
+    }, p1_ts, p2_ts
+
+
+def _has_local_cache(sym: str, loop_dir: Path, work_root: Path) -> bool:
+    for root in (loop_dir, work_root / "exclusion_loop"):
+        bp = root / "bars_store" / f"{sym}.json"
+        cp = root / "checkpoints_store" / f"{sym}.json"
+        if bp.is_file() and cp.is_file() and bp.stat().st_size > 200 and cp.stat().st_size > 200:
+            return True
+    return False
+
+
+def cmd_probe_random_batch(args: argparse.Namespace) -> dict[str, Any]:
+    work_root = resolve_work_root(args.work_root or None) if getattr(args, "work_root", "") else Path.home() / "invest_data" / "rehearsal"
+    loop_dir = Path(args.loop_dir).expanduser().resolve() if args.loop_dir else (work_root / "buffett_20r_loop")
+    reg = el._load_registry(loop_dir)
+    uni = json.loads((loop_dir / "universe_master.json").read_text(encoding="utf-8"))
+    all_cands: list[dict[str, Any]] = list(uni["candidates"])
+    failed_p = loop_dir / "failed_symbols.json"
+    failed_syms: set[str] = set(json.loads(failed_p.read_text(encoding="utf-8"))) if failed_p.is_file() else set()
+
+    for d in ("bars_store", "checkpoints_store", "experiments", "raw_cache/xbrl_cache", "raw_cache/sina_kline_cache", "raw_cache/westock_cache", "raw_cache/tk_none_cache", "raw_cache/tk_qfq_cache", "raw_cache/yahoo_cache"):
+        (loop_dir / d).mkdir(parents=True, exist_ok=True)
+
+    num_batches = int(args.num_batches)
+    batch_size = int(args.batch_size)
+    seed = int(args.seed)
+    end_date = str(args.end_date)
+    shared_ctx: Optional[dict[str, Any]] = None
+    p1_ts = p2_ts = 0
+    probe_splits: list[str] = []
+    registry_dirty = False
+
+    for b_idx in range(1, num_batches + 1):
+        sp_lbl = f"probe_oos_{b_idx}"
+        probe_splits.append(sp_lbl)
+        if any(s["split"] == sp_lbl for s in reg["stocks"]):
+            continue
+
+        used_syms = {s["symbol"] for s in reg["stocks"]} | failed_syms
+        remaining = [c for c in all_cands if c["symbol"] not in used_syms]
+        target_mkt = {"us": int(round(batch_size * 0.40)), "hk": max(1, int(round(batch_size * 0.20)))}
+        target_mkt["cn"] = max(1, batch_size - target_mkt["us"] - target_mkt["hk"])
+        queue = _pick_round_candidates(remaining, round_num=100 + b_idx, batch_size=batch_size, seed=seed, max_attempts=batch_size + 45)
+
+        attempted: set[str] = set()
+        ingested: list[dict[str, Any]] = []
+        mkt_cnt: Counter = Counter()
+        while len(ingested) < batch_size:
+            need_tot = batch_size - len(ingested)
+            wave: list[dict[str, Any]] = []
+            for m_key in ("us", "hk", "cn"):
+                m_need = max(0, target_mkt[m_key] - mkt_cnt[m_key])
+                if m_need <= 0:
+                    continue
+                for cand in [c for c in queue if c["market"] == m_key and c["symbol"] not in attempted][:m_need]:
+                    if len(wave) >= min(max(need_tot, 4), 8):
+                        break
+                    wave.append(cand)
+                    attempted.add(cand["symbol"])
+            if len(wave) < min(max(need_tot, 4), 8):
+                for cand in queue:
+                    if cand["symbol"] in attempted:
+                        continue
+                    wave.append(cand)
+                    attempted.add(cand["symbol"])
+                    if len(wave) >= min(max(need_tot, 4), 8):
+                        break
+            if not wave:
+                break
+            if shared_ctx is None and any(not _has_local_cache(r["symbol"], loop_dir, work_root) for r in wave):
+                shared_ctx, p1_ts, p2_ts = _init_shared_fetch_ctx(work_root, loop_dir, end_date)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(args.workers)) as pool:
+                futs = [
+                    pool.submit(
+                        _fetch_one_stock, row,
+                        loop_dir=loop_dir, work_root=work_root, end_date=end_date,
+                        p1_ts=p1_ts, p2_ts=p2_ts, shared_ctx=shared_ctx or {},
+                    )
+                    for row in wave
+                ]
+                for f in futs:
+                    ok_row, err_row = f.result()
+                    if ok_row is not None:
+                        m_ok = ok_row["market"]
+                        if len(ingested) < batch_size and (
+                            mkt_cnt[m_ok] < target_mkt[m_ok]
+                            or not any(c["market"] != m_ok and mkt_cnt[c["market"]] < target_mkt[c["market"]] and c["symbol"] not in attempted for c in queue)
+                        ):
+                            ok_row["split"] = sp_lbl
+                            ok_row["generation"] = int(reg.get("current_generation") or 0)
+                            ok_row["probe_batch"] = b_idx
+                            ingested.append(ok_row)
+                            mkt_cnt[m_ok] += 1
+                    elif err_row is not None and _PERMANENT_FAIL_RE.search(err_row.get("error", "")):
+                        failed_syms.add(err_row["symbol"])
+
+        if ingested:
+            reg["stocks"].extend(ingested)
+            registry_dirty = True
+            print(json.dumps({"probe_split": sp_lbl, "added": len(ingested), "markets": dict(mkt_cnt)}, ensure_ascii=False), flush=True)
+
+    failed_p.write_text(json.dumps(sorted(failed_syms), ensure_ascii=False, indent=2), encoding="utf-8")
+    if registry_dirty:
+        reg["split_counts"] = dict(Counter(r["split"] for r in reg["stocks"]))
+        panel = el._compile_master_panel(loop_dir, reg)
+    else:
+        panel = pb.load_panel_npz(loop_dir / "panel_master.npz")
+
+    champ_path = Path(args.champion or (loop_dir / "champion_ratchet_v2_combs15x.py")).resolve()
+    frozen_path = Path(args.frozen_baseline or (loop_dir / "frozen_v261_baseline.py")).resolve()
+    stage2_path = Path(args.stage2_incumbent).resolve() if getattr(args, "stage2_incumbent", "") else None
+
+    champ_mod = el._load_v2_module(champ_path)
+    frozen_mod = el._load_v2_module(frozen_path)
+    stage2_mod = el._load_v2_module(stage2_path) if (stage2_path and stage2_path.is_file()) else None
+
+    all_blinds = {str(r["split"]) for r in reg["stocks"] if str(r["split"]).startswith("blind_gen_")}
+    probe_set = set(probe_splits)
+    oos_all = all_blinds | probe_set
+
+    def _eval_pack(sp_set: set[str]) -> dict[str, Any]:
+        if not sp_set:
+            return {}
+        out_p = {
+            "frozen_c15": _compact_metrics(evaluate_buffett_panel(panel, frozen_mod, sp_set, mode="combs_15x", include_samples=False)),
+            "frozen_dcf": _compact_metrics(evaluate_buffett_panel(panel, frozen_mod, sp_set, mode="dcf", include_samples=False)),
+            "champion_c15": _compact_metrics(evaluate_buffett_panel(panel, champ_mod, sp_set, mode="combs_15x", include_samples=False)),
+        }
+        if stage2_mod is not None:
+            out_p["stage2_c15"] = _compact_metrics(evaluate_buffett_panel(panel, stage2_mod, sp_set, mode="combs_15x", include_samples=False))
+        return out_p
+
+    probe_batches = {sp: _eval_pack({sp}) for sp in probe_splits}
+    probe_all_res = _eval_pack(probe_set)
+    blind_all_res = _eval_pack(all_blinds)
+    oos_all_res = _eval_pack(oos_all)
+
+    # 6-point parameter neighborhood perturbation (flat plateau vs sharp local optimum)
+    pert_specs = (
+        ("windfall_1.05x", 1.05, 0.025, 10.0),
+        ("windfall_1.15x", 1.15, 0.025, 10.0),
+        ("stall_rev_2.0pct", 1.10, 0.020, 10.0),
+        ("stall_rev_3.0pct", 1.10, 0.030, 10.0),
+        ("stall_mult_9x", 1.10, 0.025, 9.0),
+        ("stall_mult_11x", 1.10, 0.025, 11.0),
+    )
+    variants: list[dict[str, Any]] = []
+    ent_vals = [oos_all_res["champion_c15"]["fcf"]["biz_unqual_ent_excl_rate"]]
+    trap_vals = [oos_all_res["champion_c15"]["fcf"]["cheap_trap_cp_excl_rate"]]
+    for tag, wf, sr, sm in pert_specs:
+        try:
+            p_mod = _load_perturbed_module(champ_path, tag=tag, windfall_mult=wf, stall_rev=sr, stall_mult=sm)
+            ev_oos = _compact_metrics(evaluate_buffett_panel(panel, p_mod, oos_all, mode="combs_15x", include_samples=False))
+            ev_prb = _compact_metrics(evaluate_buffett_panel(panel, p_mod, probe_set, mode="combs_15x", include_samples=False))
+            ent_vals.append(ev_oos["fcf"]["biz_unqual_ent_excl_rate"])
+            trap_vals.append(ev_oos["fcf"]["cheap_trap_cp_excl_rate"])
+            variants.append({"tag": tag, "oos_all": ev_oos, "probe_all": ev_prb})
+        except ValueError as exc:
+            variants.append({"tag": tag, "error": str(exc)})
+
+    max_spread_ent = round(max(ent_vals) - min(ent_vals), 6)
+    max_spread_trap = round(max(trap_vals) - min(trap_vals), 6)
+
+    # 200-iteration random mini-batch bootstrap on oos_all
+    champ_vec = _evaluate_per_stock_vector(panel, champ_mod, oos_all, mode="combs_15x")
+    frozen_vec = _evaluate_per_stock_vector(panel, frozen_mod, oos_all, mode="combs_15x")
+    bs_res = _bootstrap_compare(
+        champ_vec, frozen_vec,
+        iters=int(args.bootstrap_iters),
+        batch_size=int(args.bootstrap_size),
+        seed=seed,
+    )
+
+    is_plateau = (
+        max_spread_ent <= 0.03
+        and max_spread_trap <= 0.02
+        and bs_res.get("biz_unqual_ent_excl", {}).get("win_or_tie_rate", 0.0) >= 0.70
+        and bs_res.get("cheap_trap_cp_excl", {}).get("win_or_tie_rate", 0.0) >= 0.70
+    )
+    verdict = "ROBUST_PLATEAU" if is_plateau else "LOCAL_OPTIMUM_WARNING"
+
+    payload: dict[str, Any] = {
+        "generated_at": _now_iso(),
+        "seed": seed,
+        "probe_splits": probe_splits,
+        "total_library_stocks": len(reg["stocks"]),
+        "probe_batches": probe_batches,
+        "probe_all": probe_all_res,
+        "blind_all": blind_all_res,
+        "oos_all": oos_all_res,
+        "neighborhood_perturbation": {
+            "variants": variants,
+            "max_spread": {
+                "biz_unqual_ent_excl": max_spread_ent,
+                "cheap_trap_cp_excl": max_spread_trap,
+            },
+        },
+        "bootstrap_200": bs_res,
+        "verdict": verdict,
+    }
+    js_p = loop_dir / "experiments" / "report_anti_local_optimum_probe.json"
+    js_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # STE-clean Markdown report
+    pf = probe_all_res["frozen_c15"]["fcf"]
+    pc = probe_all_res["champion_c15"]["fcf"]
+    of = oos_all_res["frozen_c15"]["fcf"]
+    oc = oos_all_res["champion_c15"]["fcf"]
+    verdict_cn = "平坦稳健高原（未见明显局部最优）" if verdict == "ROBUST_PLATEAU" else "存在局部波动警示"
+    md_lines = [
+        "---",
+        "title: 训练库复用与随机抽样防局部最优实测报告",
+        f"date: {date.today().isoformat()}",
+        "tags: [巴菲特三条件, 防局部最优, 样本外测试, autoresearch]",
+        "---",
+        "",
+        "# 训练库复用与随机抽样防局部最优实测报告",
+        "",
+        "## 一、核心结论",
+        "",
+        f"本次新抽取 {probe_all_res['champion_c15']['n_stocks']} 家未入池企业并永久追加至可复用库，总库规模达 {len(reg['stocks'])} 家。",
+        f"三重防局部最优检验最终判定为：{verdict_cn}。",
+        f"在全新随机池上，棘轮最优解的整股排除率为 {_fmt_pct(pc['biz_unqual_ent_excl_rate'])}，陷阱时点排除率为 {_fmt_pct(pc['cheap_trap_cp_excl_rate'])}。",
+        f"同期冻结基线在全新随机池上的整股排除率为 {_fmt_pct(pf['biz_unqual_ent_excl_rate'])}，陷阱时点排除率为 {_fmt_pct(pf['cheap_trap_cp_excl_rate'])}。",
+        f"六点参数邻域微扰下，合并样本外整股排除极差为 {_fmt_pct(max_spread_ent)}，陷阱时点极差为 {_fmt_pct(max_spread_trap)}。",
+        f"两百次随机小批重抽中，棘轮最优解相对冻结基线的整股胜平率为 {_fmt_pct(bs_res['biz_unqual_ent_excl']['win_or_tie_rate'])}，陷阱胜平率为 {_fmt_pct(bs_res['cheap_trap_cp_excl']['win_or_tie_rate'])}。",
+        "",
+        "本文缩写：自由现金流（FCF，经营现金流减资本开支）、企业价值（EV，市值减保守净现金）。",
+        "其余缩写：年复合增长率（CAGR，跨年均化增速）、市盈率（PE，市值与净利润之比）。",
+        "样本外独立池（OOS，未参与训练调参的股票集合）、自由现金流折现（DCF，未来现金流折现估值）。",
+        "",
+        "## 二、全新随机抽样与合并样本外对比",
+        "",
+        "| 样本池 | 版本 | 股数 | 业务不合格整股排除 | 低估值陷阱时点排除 | 买点 5 年更高 | 买点 CAGR>=7% | 违约退市买期 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| 全新随机池 | 冻结 V2.6.1（15×） | {probe_all_res['frozen_c15']['n_stocks']} | {_fmt_pct(pf['biz_unqual_ent_excl_rate'])} | {_fmt_pct(pf['cheap_trap_cp_excl_rate'])} | {_fmt_pct(pf['post_5y_up'])} | {_fmt_pct(pf['post_5y_7pct'])} | {probe_all_res['frozen_c15']['distress_delist_buy_cps']} |",
+        f"| 全新随机池 | 棘轮最优解（15×） | {probe_all_res['champion_c15']['n_stocks']} | {_fmt_pct(pc['biz_unqual_ent_excl_rate'])} | {_fmt_pct(pc['cheap_trap_cp_excl_rate'])} | {_fmt_pct(pc['post_5y_up'])} | {_fmt_pct(pc['post_5y_7pct'])} | {probe_all_res['champion_c15']['distress_delist_buy_cps']} |",
+        f"| 合并样本外 | 冻结 V2.6.1（15×） | {oos_all_res['frozen_c15']['n_stocks']} | {_fmt_pct(of['biz_unqual_ent_excl_rate'])} | {_fmt_pct(of['cheap_trap_cp_excl_rate'])} | {_fmt_pct(of['post_5y_up'])} | {_fmt_pct(of['post_5y_7pct'])} | {oos_all_res['frozen_c15']['distress_delist_buy_cps']} |",
+        f"| 合并样本外 | 棘轮最优解（15×） | {oos_all_res['champion_c15']['n_stocks']} | {_fmt_pct(oc['biz_unqual_ent_excl_rate'])} | {_fmt_pct(oc['cheap_trap_cp_excl_rate'])} | {_fmt_pct(oc['post_5y_up'])} | {_fmt_pct(oc['post_5y_7pct'])} | {oos_all_res['champion_c15']['distress_delist_buy_cps']} |",
+        "",
+        "## 三、参数邻域微扰检验（合并样本外）",
+        "",
+        "| 参数微扰点 | 业务不合格整股排除 | 低估值陷阱时点排除 | 买点 CAGR>=7% |",
+        "| --- | --- | --- | --- |",
+        f"| `champion_base` | {_fmt_pct(oc['biz_unqual_ent_excl_rate'])} | {_fmt_pct(oc['cheap_trap_cp_excl_rate'])} | {_fmt_pct(oc['post_5y_7pct'])} |",
+    ]
+    for vr in variants:
+        if "oos_all" in vr:
+            vf = vr["oos_all"]["fcf"]
+            md_lines.append(f"| `{vr['tag']}` | {_fmt_pct(vf['biz_unqual_ent_excl_rate'])} | {_fmt_pct(vf['cheap_trap_cp_excl_rate'])} | {_fmt_pct(vf['post_5y_7pct'])} |")
+    md_lines.extend([
+        "",
+        "## 四、两百次随机小批重抽分位",
+        "",
+        "| 指标 | 第 10 分位 | 中位数 | 第 90 分位 | 相对冻结版胜平率 |",
+        "| --- | --- | --- | --- | --- |",
+        f"| 业务不合格整股排除 | {_fmt_pct(bs_res['biz_unqual_ent_excl']['p10'])} | {_fmt_pct(bs_res['biz_unqual_ent_excl']['median'])} | {_fmt_pct(bs_res['biz_unqual_ent_excl']['p90'])} | {_fmt_pct(bs_res['biz_unqual_ent_excl']['win_or_tie_rate'])} |",
+        f"| 低估值陷阱时点排除 | {_fmt_pct(bs_res['cheap_trap_cp_excl']['p10'])} | {_fmt_pct(bs_res['cheap_trap_cp_excl']['median'])} | {_fmt_pct(bs_res['cheap_trap_cp_excl']['p90'])} | {_fmt_pct(bs_res['cheap_trap_cp_excl']['win_or_tie_rate'])} |",
+        f"| 买点 5 年 CAGR>=7% | {_fmt_pct(bs_res['post_5y_7pct']['p10'])} | {_fmt_pct(bs_res['post_5y_7pct']['median'])} | {_fmt_pct(bs_res['post_5y_7pct']['p90'])} | — |",
+        "",
+    ])
+    md_txt = "\n".join(md_lines)
+    md_p = loop_dir / "experiments" / "report_anti_local_optimum_probe.md"
+    md_p.write_text(md_txt, encoding="utf-8")
+    payload["report_path"] = str(md_p)
+    payload["json_path"] = str(js_p)
+    return payload
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Automated 20-round Buffett 3-criteria reverse-exclusion & autoresearch engine.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2169,6 +2742,34 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rp.add_argument("--frozen-baseline", default="")
     p_rp.add_argument("--final-incumbent", default="")
 
+    p_al = sub.add_parser("archive-library")
+    p_al.add_argument("--work-root", default="")
+    p_al.add_argument("--loop-dir", default="")
+    p_al.add_argument("--champion", default="")
+    p_al.add_argument("--frozen-baseline", default="")
+
+    p_ev = sub.add_parser("eval-reusable-library")
+    p_ev.add_argument("--work-root", default="")
+    p_ev.add_argument("--loop-dir", default="")
+    p_ev.add_argument("--candidate", default="")
+    p_ev.add_argument("--splits", default="oos_all")
+    p_ev.add_argument("--mode", choices=("combs_15x", "dcf"), default="combs_15x")
+    p_ev.add_argument("--label", default="")
+
+    p_pb = sub.add_parser("probe-random-batch")
+    p_pb.add_argument("--work-root", default="")
+    p_pb.add_argument("--loop-dir", default="")
+    p_pb.add_argument("--num-batches", type=int, default=3)
+    p_pb.add_argument("--batch-size", type=int, default=15)
+    p_pb.add_argument("--seed", type=int, default=20261227)
+    p_pb.add_argument("--workers", type=int, default=4)
+    p_pb.add_argument("--end-date", default="2025-12-31")
+    p_pb.add_argument("--champion", default="")
+    p_pb.add_argument("--stage2-incumbent", default="")
+    p_pb.add_argument("--frozen-baseline", default="")
+    p_pb.add_argument("--bootstrap-iters", type=int, default=200)
+    p_pb.add_argument("--bootstrap-size", type=int, default=20)
+
     args = ap.parse_args(argv)
     if args.cmd == "build-universe":
         print(json.dumps(cmd_build_universe(args), ensure_ascii=False, indent=2))
@@ -2184,6 +2785,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.cmd == "render-final-report":
         print(json.dumps(cmd_render_final_report(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "archive-library":
+        print(json.dumps(cmd_archive_library(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "eval-reusable-library":
+        print(json.dumps(cmd_eval_reusable_library(args), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "probe-random-batch":
+        print(json.dumps(cmd_probe_random_batch(args), ensure_ascii=False, indent=2))
         return 0
     return 1
 
