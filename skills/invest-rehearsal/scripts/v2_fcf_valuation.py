@@ -70,6 +70,9 @@ def _norm_fy_history(fy_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ocf = float(r["ocf"]) if r.get("ocf") is not None else ni
         cap = abs(float(r["capex"])) if r.get("capex") is not None else 0.0
         fcf = float(r["fcf"]) if r.get("fcf") is not None else (ocf - cap)
+        sbc_raw = r.get("sbc")
+        sbc = float(sbc_raw) if isinstance(sbc_raw, (int, float)) else None
+        owner_fcf = fcf - max(0.0, sbc) if sbc is not None else fcf
         eq = float(r.get("equity") or 0.0)
         debt = float(r.get("total_debt") or 0.0)
         cash = float(r.get("broad_cash") or 0.0)
@@ -84,6 +87,8 @@ def _norm_fy_history(fy_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "ocf": ocf,
             "capex": cap,
             "fcf": fcf,
+            "sbc": sbc,
+            "owner_fcf": owner_fcf,
             "equity": eq,
             "total_debt": debt,
             "broad_cash": cash,
@@ -124,6 +129,9 @@ def evaluate_v2_checkpoint(
         ttm_fcf = float(fin["ttm_ocf"]) - abs(float(fin.get("ttm_capex") or 0.0))
     else:
         ttm_fcf = win[-1]["fcf"] if win else 0.0
+    ttm_sbc_raw = fin.get("ttm_sbc")
+    ttm_sbc = float(ttm_sbc_raw) if isinstance(ttm_sbc_raw, (int, float)) else None
+    ttm_owner_fcf = ttm_fcf - max(0.0, ttm_sbc) if ttm_sbc is not None else ttm_fcf
 
     # R1 broad cash, total debt, operating safety buffer & conservative non-cash investments
     nc = dcf_scenario.compute_excess_net_cash_from_balance(
@@ -162,14 +170,31 @@ def evaluate_v2_checkpoint(
     sum_ocf = sum(r["ocf"] for r in win)
     sum_capex = sum(r["capex"] for r in win)
     sum_fcf = sum(r["fcf"] for r in win)
+    sum_owner_fcf = sum(r["owner_fcf"] for r in win)
     neg_fcf_years = sum(1 for r in win if r["fcf"] <= 0.0)
     recent_neg_fcf = sum(1 for r in win[-5:] if r["fcf"] <= 0.0)
     fcf_3y = statistics.median([r["fcf"] for r in win[-3:]]) if win else ttm_fcf
+    owner_fcf_3y = statistics.median([r["owner_fcf"] for r in win[-3:]]) if win else ttm_owner_fcf
     fcf_med_full = statistics.median([r["fcf"] for r in win]) if win else ttm_fcf
+    owner_fcf_med_full = statistics.median([r["owner_fcf"] for r in win]) if win else ttm_owner_fcf
     rev_med_full = statistics.median([r["revenue"] for r in win]) if win else ttm_rev
     fcf_to_ni = (sum_fcf / sum_ni) if sum_ni > 0 else -1.0
     capex_to_ocf = (sum_capex / sum_ocf) if sum_ocf > 0 else 99.0
     net_debt_to_fcf = (net_debt / fcf_3y) if (net_debt > 0 and fcf_3y > 0) else (99.0 if net_debt > 0 else 0.0)
+
+    # Split-safe per-share shrink/dilution rate (computed before Gate 0 so SBC dilution trap can inspect it)
+    sh_pts = [(r["fy"], r["shares_norm"]) for r in win if r["shares_norm"] > 0.0]
+    share_shrink_cagr = 0.0
+    if len(sh_pts) >= 2 and sh_pts[-1][0] > sh_pts[0][0]:
+        steps_clean = True
+        for k in range(1, len(sh_pts)):
+            ratio = sh_pts[k][1] / sh_pts[k - 1][1]
+            if not (0.70 <= ratio <= 1.40):
+                steps_clean = False
+                break
+        if steps_clean:
+            span_sh = sh_pts[-1][0] - sh_pts[0][0]
+            share_shrink_cagr = _clamp((sh_pts[0][1] / sh_pts[-1][1]) ** (1.0 / span_sh) - 1.0, -0.10, 0.08)
 
     roics: list[float] = []
     for r in win:
@@ -195,10 +220,24 @@ def evaluate_v2_checkpoint(
         and sum_rev > 0.0
         and (sum_fcf / sum_rev >= 0.25)
     )
+    inv_raw_v = fin.get("inventories")
+    non_debt_float_platform = (
+        total_liabilities > 0.0
+        and ttm_rev > 0.0
+        and isinstance(inv_raw_v, (int, float))
+        and float(inv_raw_v) <= 0.05 * ttm_rev
+        and total_debt <= 0.25 * total_liabilities
+        and total_debt <= 0.25 * ttm_rev
+        and fcf_3y > 0.0
+        and net_debt <= 1.2 * fcf_3y
+        and (ttm_fcf / ttm_rev >= 0.12)
+        and neg_fcf_years == 0
+    )
     heavy_liab_slow_turn = (
         total_assets > 0.0
         and (total_liabilities / total_assets > 0.78)
         and not custodial_cash_machine
+        and not non_debt_float_platform
         and (
             ttm_rev <= 0.0
             or (
@@ -325,9 +364,17 @@ def evaluate_v2_checkpoint(
             and len(hist_10) >= 3
             and any((hist_10[i]["fcf"] + hist_10[i + 1]["fcf"] + hist_10[i + 2]["fcf"]) <= 0.0 for i in range(len(hist_10) - 2))
         )
+        sbc_dilution_trap = (
+            ttm_sbc is not None
+            and ttm_rev > 0.0
+            and ttm_sbc > 0.18 * ttm_rev
+            and share_shrink_cagr < -0.005
+        )
         if (
             sum_ni <= 0.0
             or sum_fcf <= 0.0
+            or sum_owner_fcf <= 0.0
+            or sbc_dilution_trap
             or (fcf_to_ni < 0.55 and not self_funded_expansion)
             or sum_ocf <= 0.0
             or capex_to_ocf > eff_cap_limit
@@ -455,10 +502,19 @@ def evaluate_v2_checkpoint(
         and ttm_rev >= 0.98 * win[-1]["revenue"]
         and ttm_ni >= 0.95 * win[-1]["net_income"]
     )
+    capex_blowout = (
+        capex_to_ocf <= 0.48
+        and isinstance(fin.get("ttm_ocf"), (int, float))
+        and float(fin["ttm_ocf"]) > 0.0
+        and (abs(float(fin.get("ttm_capex") or 0.0)) / float(fin["ttm_ocf"]) >= 0.65)
+        and owner_fcf_3y > 0.0
+        and ttm_owner_fcf < 0.60 * owner_fcf_3y
+    )
     if broken_shrink or broken_debt or broken_neg_fcf:
         moat_status = "BROKEN"
     elif (
-        (len(win) >= 3 and win[-1]["revenue"] < win[-2]["revenue"] < win[-3]["revenue"])
+        capex_blowout
+        or (len(win) >= 3 and win[-1]["revenue"] < win[-2]["revenue"] < win[-3]["revenue"])
         or (fcf_3y > 0.0 and ttm_fcf < 0.70 * fcf_3y and not wc_timing_only)
     ):
         moat_status = "WATCH"
@@ -479,37 +535,36 @@ def evaluate_v2_checkpoint(
     else:
         quality_tier = "REJECT" if not qualified else "STANDARD"
 
-    # Per-share compounding (split-safe share-shrinkage rate from FY shares_norm)
-    sh_pts = [(r["fy"], r["shares_norm"]) for r in win if r["shares_norm"] > 0.0]
-    share_shrink_cagr = 0.0
-    if len(sh_pts) >= 2 and sh_pts[-1][0] > sh_pts[0][0]:
-        steps_clean = True
-        for k in range(1, len(sh_pts)):
-            ratio = sh_pts[k][1] / sh_pts[k - 1][1]
-            if not (0.70 <= ratio <= 1.40):
-                steps_clean = False
-                break
-        if steps_clean:
-            span_sh = sh_pts[-1][0] - sh_pts[0][0]
-            share_shrink_cagr = _clamp((sh_pts[0][1] / sh_pts[-1][1]) ** (1.0 / span_sh) - 1.0, -0.10, 0.08)
-
+    # Per-share compounding capped by recent 3Y vs prior 3Y Owner FCF slope (kills backward-looking growth anchor)
     if rev_cagr is not None and fcf_cagr is not None:
         total_org_cagr = min(fcf_cagr, max(rev_cagr * 1.15, rev_cagr + 0.02))
     elif rev_cagr is not None:
         total_org_cagr = rev_cagr
     else:
         total_org_cagr = 0.03
+    if len(win) >= 6:
+        med_prev3 = float(statistics.median([r["owner_fcf"] for r in win[-6:-3]]))
+        med_rec3 = float(statistics.median([r["owner_fcf"] for r in win[-3:]]))
+        rev_3y_cagr = _cagr(win[-4]["revenue"], win[-1]["revenue"], 3)
+        if med_prev3 > 0.0 and (rev_3y_cagr is None or rev_3y_cagr < 0.06):
+            slope_end = med_rec3
+            if slope_end <= med_prev3:
+                total_org_cagr = min(total_org_cagr, 0.0)
+            else:
+                slope_cagr = _cagr(med_prev3, slope_end, 3)
+                if slope_cagr is not None:
+                    total_org_cagr = min(total_org_cagr, slope_cagr)
     fcf_ps_cagr = total_org_cagr + share_shrink_cagr
-    g_org = _clamp(fcf_ps_cagr, 0.0, 0.14)
+    g_org = 0.0 if capex_blowout else _clamp(fcf_ps_cagr, 0.0, 0.14)
 
-    # Tier 3: Layer 2 — Discounted FCF Valuation Anchors (capped by rev-scaled 10Y median FCF)
+    # Tier 3: Layer 2 — Discounted Owner FCF Valuation Anchors (SBC-adjusted & capped by 10Y rev-scaled median)
     if win:
-        fcf_mean3 = sum(r["fcf"] for r in win[-3:]) / len(win[-3:])
-        fcf_base = float(statistics.median([win[-1]["fcf"], ttm_fcf, fcf_mean3]))
+        fcf_mean3 = sum(r["owner_fcf"] for r in win[-3:]) / len(win[-3:])
+        fcf_base = float(statistics.median([win[-1]["owner_fcf"], ttm_owner_fcf, fcf_mean3]))
     else:
-        fcf_base = ttm_fcf
-    if fcf_base > 0.0 and fcf_med_full > 0.0 and rev_med_full > 0.0 and ttm_rev > 0.0:
-        fcf_base = min(fcf_base, fcf_med_full * _clamp(ttm_rev / rev_med_full, 0.80, 3.0) * 1.35)
+        fcf_base = ttm_owner_fcf
+    if fcf_base > 0.0 and owner_fcf_med_full > 0.0 and rev_med_full > 0.0 and ttm_rev > 0.0:
+        fcf_base = min(fcf_base, owner_fcf_med_full * _clamp(ttm_rev / rev_med_full, 0.80, 3.0) * 1.35)
 
     result: dict[str, Any] = {
         "mode": mode,
@@ -528,7 +583,10 @@ def evaluate_v2_checkpoint(
             "median_fcf_roic": round(median_fcf_roic, 4),
             "net_debt_to_fcf": round(net_debt_to_fcf, 3),
             "fcf_3y": round(fcf_3y, 4),
+            "owner_fcf_3y": round(owner_fcf_3y, 4),
             "ttm_fcf": round(ttm_fcf, 4),
+            "ttm_owner_fcf": round(ttm_owner_fcf, 4),
+            "ttm_sbc": round(ttm_sbc, 4) if ttm_sbc is not None else None,
             "nfa_conserv": round(nfa_conserv, 4),
             "share_shrink_cagr": round(share_shrink_cagr, 4),
             "fcf_ps_cagr": round(fcf_ps_cagr, 4),
@@ -551,10 +609,10 @@ def evaluate_v2_checkpoint(
     r = max(rf + 0.05, 0.085) if quality_tier == "FORTRESS" else max(rf + 0.055, 0.095)
 
     if mode == "combs_15x":
-        # Filter 1 (95% 5Y non-decline floor)
+        # Filter 1 (95% 5Y non-decline floor on Owner FCF)
         if len(win) >= 5:
-            med_first3 = float(statistics.median([x["fcf"] for x in win[:3]]))
-            med_last3 = float(statistics.median([x["fcf"] for x in win[-3:]]))
+            med_first3 = float(statistics.median([x["owner_fcf"] for x in win[:3]]))
+            med_last3 = float(statistics.median([x["owner_fcf"] for x in win[-3:]]))
             if med_first3 > 0.0 and med_last3 < 0.95 * med_first3:
                 if "RED_5Y_NO_GROWTH" not in red_flags:
                     red_flags.append("RED_5Y_NO_GROWTH")
@@ -571,11 +629,8 @@ def evaluate_v2_checkpoint(
         if not qualified:
             quality_tier = "REJECT"
             result["quality_tier"] = quality_tier
-        # Filter 3 (Operating EV / FCF <= 15x hard ceiling on cycle-normalized FCF margin, zero DCF terminal assumptions)
+        # Filter 3 (Operating EV / Owner FCF <= 15x hard ceiling on cycle-normalized Owner FCF margin, zero DCF terminal assumptions)
         e_op_c = e_op_fcf
-        if fcf_med_full > 0.0 and rev_med_full > 0.0 and ttm_rev > 0.0:
-            norm_cap = fcf_med_full * _clamp(ttm_rev / rev_med_full, 0.80, 3.0) * 1.10
-            e_op_c = min(e_op_fcf, max(fcf_base * 0.50, norm_cap - interest_deduct))
         v_stay_ps = (12.0 * e_op_c + nfa_conserv) / shares
         heavy_buy_line = v_stay_ps if quality_tier == "FORTRESS" else (0.95 * v_stay_ps)
         stall_decay = (
