@@ -301,6 +301,11 @@ def evaluate_v2_checkpoint(
             pk_op = max(pk_op, r["operating_profit"])
         pk_ni = max(pk_ni, r["net_income"])
         pk_fcf = max(pk_fcf, r["fcf"])
+    if not cyclical_crash and pk_ni > 0.0 and pk_rev > 0.0:
+        ttm_core_loss = (ttm_ni <= 0.0) and (ttm_op <= 0.0 or ttm_fcf <= 0.0)
+        ttm_rev_collapse = (ttm_rev > 0.0 and ttm_rev < 0.65 * pk_rev) and (pk_fcf > 0.0 and ttm_fcf < 0.60 * pk_fcf)
+        if ttm_core_loss or ttm_rev_collapse:
+            cyclical_crash = True
     if cyclical_crash:
         red_flags.append("RED_CYCLICAL_OR_BLIND_BOX")
 
@@ -397,9 +402,12 @@ def evaluate_v2_checkpoint(
         "red_flags": red_flags,
         "moat_status": moat_status,
         "quality_tier": quality_tier,
+        "core_frac": 0.50 if quality_tier == "FORTRESS" else 0.0,
         "metrics": {
             "fy_count": len(hist_all),
+            "win_years": len(win),
             "sum_fcf_to_ni": round(fcf_to_ni, 3),
+            "fcf_to_ni": round(fcf_to_ni, 3),
             "capex_to_ocf": round(capex_to_ocf, 3),
             "neg_fcf_years": neg_fcf_years,
             "median_fcf_roic": round(median_fcf_roic, 4),

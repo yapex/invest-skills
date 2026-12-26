@@ -154,3 +154,60 @@ def test_cn_non_1rmb_par_paid_in_capital_falls_back_to_ni_div_basic_eps():
     assert len(cps) == 1
     assert cps[0]["shares_source"] == "NI_div_BasicEPS"
     assert cps[0]["financials"]["total_shares"] == pytest.approx(48.0 / 0.3333, rel=1e-3)
+    assert cps[0]["fy_history"][0]["shares_norm"] == pytest.approx(48.0 / 0.3333, rel=1e-3)
+
+
+def test_hk_micro_eps_rounding_falls_back_to_revenue_per_share_and_ignores_stale_cf_bs():
+    inc_fy = {
+        "_date": "2015-12-31",
+        "EndDate": "2015-12-31",
+        "InfoPublDate": "2016-03-20",
+        "ReportType": "年度报告",
+        "OperatingIncome": 500e8,
+        "OperatingProfit": 40e8,
+        "ProfitToShareholders": 15e8,
+        "BasicEPS": 0.10,
+        "MainincomePS": 3.3333,
+    }
+    inc_h1 = {
+        "_date": "2016-06-30",
+        "EndDate": "2016-06-30",
+        "InfoPublDate": "2016-08-25",
+        "ReportType": "中期报告",
+        "OperatingIncome": 240e8,
+        "OperatingProfit": 5e8,
+        "ProfitToShareholders": 0.6e8,
+        "BasicEPS": 0.0002,  # micro-EPS rounding -> naive 3000e8 shares (20x phantom!)
+        "MainincomePS": 1.60,
+    }
+    stale_cf = {
+        "_date": "2014-12-31",
+        "EndDate": "2014-12-31",
+        "InfoPublDate": "2015-03-25",
+        "ReportType": "年度报告",
+        "CFO": 30e8,
+    }
+    stale_bal = {
+        "_date": "2014-12-31",
+        "EndDate": "2014-12-31",
+        "InfoPublDate": "2015-03-25",
+        "ReportType": "年度报告",
+        "Cash": 50e8,
+        "TotalAssets": 400e8,
+        "TotalLiability": 100e8,
+        "TotalEquity": 300e8,
+    }
+    cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="hk",
+        westock_tables={"income": [inc_fy, inc_h1], "balance": [stale_bal], "cashflow": [stale_cf]},
+        cn10y_pts=[("2015-01-01", 0.03)],
+        yahoo_divs=[],
+        splits_by_date={},
+        start_date="2016-08-01",
+        end_date="2016-12-31",
+        filings_per_year=2,
+    )
+    assert len(cps) == 1
+    assert cps[0]["financials"]["total_shares"] == pytest.approx(150.0, rel=0.05)
+    assert cps[0]["financials"]["ttm_fcf"] is None
+    assert cps[0]["financials"]["total_assets"] == pytest.approx(0.0)

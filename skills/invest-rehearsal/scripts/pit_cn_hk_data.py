@@ -420,30 +420,61 @@ def _extract_unadjusted_shares(
     # HK primary (and CN non-1-RMB-par override / fallback): ProfitToShareholders / BasicEPS
     ni_keys = ("NPParentCompanyOwners", "ProfitToShareholders") if market == "cn" else ("ProfitToShareholders",)
     rev_keys = ("OperatingRevenue", "TotalOperatingRevenue") if market == "cn" else ("OperatingIncome",)
+    # Build reference share anchor from robust per-share denominators (prevents micro-EPS rounding blowups)
+    ref_sh_tuple: Optional[tuple[float, str, str]] = None
+    for r in reversed(eligible_inc):
+        mult_between = 1.0
+        for sd, ratio in splits_by_date.items():
+            if r["_pe"] < sd <= filed_date and ratio > 0:
+                mult_between *= ratio
+        rev_v = next((_safe_float(r.get(k)) for k in rev_keys if _safe_float(r.get(k)) is not None), None)
+        rev_ps = _safe_float(r.get("MainincomePS"))
+        if rev_v is not None and rev_ps is not None and rev_v > 0 and rev_ps >= 0.02:
+            sh_r = (rev_v / rev_ps) * mult_between
+            if sh_r > 1e5:
+                ref_sh_tuple = (sh_r, r["_filed"], "Rev_div_MainincomePS")
+                break
+    if ref_sh_tuple is None:
+        for r in reversed(eligible_inc):
+            mult_between = 1.0
+            for sd, ratio in splits_by_date.items():
+                if r["_pe"] < sd <= filed_date and ratio > 0:
+                    mult_between *= ratio
+            ni_v = next((_safe_float(r.get(k)) for k in ni_keys if _safe_float(r.get(k)) is not None), None)
+            eps = _safe_float(r.get("BasicEPS"))
+            if ni_v is not None and eps is not None and ni_v > 0 and eps >= 0.05:
+                sh_n = (ni_v / eps) * mult_between
+                if sh_n > 1e5:
+                    ref_sh_tuple = (sh_n, r["_filed"], "NI_div_BasicEPS")
+                    break
+
     sh_eps_tuple: Optional[tuple[float, str, str]] = None
     for r in reversed(eligible_inc):
+        mult_between = 1.0
+        for sd, ratio in splits_by_date.items():
+            if r["_pe"] < sd <= filed_date and ratio > 0:
+                mult_between *= ratio
         ni_v = next((_safe_float(r.get(k)) for k in ni_keys if _safe_float(r.get(k)) is not None), None)
         eps = _safe_float(r.get("BasicEPS"))
         if ni_v is not None and eps is not None and ni_v > 0 and eps > 1e-4:
-            sh = ni_v / eps
-            mult_between = 1.0
-            for sd, ratio in splits_by_date.items():
-                if r["_pe"] < sd <= filed_date and ratio > 0:
-                    mult_between *= ratio
-            if sh > 1e5:
-                sh_eps_tuple = (sh * mult_between, r["_filed"], "NI_div_BasicEPS")
-                break
+            sh_cand = (ni_v / eps) * mult_between
+            if sh_cand > 1e5:
+                if ref_sh_tuple is not None:
+                    if eps >= 0.05 or (0.65 * ref_sh_tuple[0] <= sh_cand <= 1.55 * ref_sh_tuple[0]):
+                        sh_eps_tuple = (sh_cand, r["_filed"], "NI_div_BasicEPS")
+                        break
+                elif eps >= 0.01:
+                    sh_eps_tuple = (sh_cand, r["_filed"], "NI_div_BasicEPS")
+                    break
         rev_v = next((_safe_float(r.get(k)) for k in rev_keys if _safe_float(r.get(k)) is not None), None)
         rev_ps = _safe_float(r.get("MainincomePS"))
-        if rev_v is not None and rev_ps is not None and rev_v > 0 and rev_ps > 1e-4:
-            sh = rev_v / rev_ps
-            mult_between = 1.0
-            for sd, ratio in splits_by_date.items():
-                if r["_pe"] < sd <= filed_date and ratio > 0:
-                    mult_between *= ratio
-            if sh > 1e5:
-                sh_eps_tuple = (sh * mult_between, r["_filed"], "Rev_div_MainincomePS")
+        if rev_v is not None and rev_ps is not None and rev_v > 0 and rev_ps >= 0.02:
+            sh_r = (rev_v / rev_ps) * mult_between
+            if sh_r > 1e5:
+                sh_eps_tuple = (sh_r, r["_filed"], "Rev_div_MainincomePS")
                 break
+    if sh_eps_tuple is None and ref_sh_tuple is not None:
+        sh_eps_tuple = ref_sh_tuple
 
     if market == "cn":
         for b in reversed(eligible_bal):
@@ -670,15 +701,17 @@ def extract_cn_hk_checkpoints(
         cur_int_aug = next((r for r in inc_int_aug if r["_pe"] == cur_inc["_pe"]), {**cur_inc, "_int_exp": _row_interest(cur_inc)})
         ttm_int, int_dates = _extract_ytd_ttm(inc_int_aug, cur_int_aug, ("_int_exp",))
 
-        # Cashflow TTM: use latest eligible cashflow row (handles HK Q1/Q3 lacking quarterly cashflow)
+        # Cashflow TTM: use latest eligible cashflow row within 400d staleness cap
         ttm_ocf: Optional[float] = None
         ttm_capex: Optional[float] = None
         cf_dates: list[str] = []
         if eligible_cf:
             cur_cf = eligible_cf[-1]
-            ttm_ocf, ocf_d = _extract_ytd_ttm(eligible_cf, cur_cf, ocf_keys, ocf_fb)
-            ttm_capex, cap_d = _extract_ytd_ttm(eligible_cf, cur_cf, ("_capex",))
-            cf_dates = list(ocf_d) + list(cap_d)
+            cf_gap = (date.fromisoformat(cur_inc["_pe"]) - date.fromisoformat(cur_cf["_pe"])).days
+            if cf_gap <= 400:
+                ttm_ocf, ocf_d = _extract_ytd_ttm(eligible_cf, cur_cf, ocf_keys, ocf_fb)
+                ttm_capex, cap_d = _extract_ytd_ttm(eligible_cf, cur_cf, ("_capex",))
+                cf_dates = list(ocf_d) + list(cap_d)
         if ttm_capex is not None:
             ttm_capex = abs(ttm_capex)
         ttm_fcf = (ttm_ocf - (ttm_capex or 0.0)) if ttm_ocf is not None else None
@@ -719,18 +752,20 @@ def extract_cn_hk_checkpoints(
                 entry["equity"] = round(bs_fy_m["eq_raw"] / YI, 4)
                 entry["total_debt"] = round(bs_fy_m["debt_raw"] / YI, 4)
                 entry["broad_cash"] = round(bs_fy_m["cash_raw"] / YI, 4)
-            # Split-normalized FY shares strictly as of filed_date (PIT-safe)
+            # Split-normalized FY shares strictly as of filed_date (PIT-safe, non-1-RMB-par override)
             sh_fy_raw = 0.0
+            eps_fy = _safe_float(fr.get("BasicEPS"))
+            cand_sh = (
+                (nv / eps_fy)
+                if (nv is not None and eps_fy is not None and nv > 0 and eps_fy >= 0.01 and (nv / eps_fy) > 1e5)
+                else 0.0
+            )
             if market == "cn" and pe_fy in bal_by_pe:
                 pic_fy = _safe_float(bal_by_pe[pe_fy].get("PaidInCapital"))
                 if pic_fy is not None and pic_fy > 1e5:
-                    sh_fy_raw = pic_fy
-            if sh_fy_raw <= 0.0:
-                eps_fy = _safe_float(fr.get("BasicEPS"))
-                if nv is not None and eps_fy is not None and nv > 0 and eps_fy > 1e-4:
-                    cand_sh = nv / eps_fy
-                    if cand_sh > 1e5:
-                        sh_fy_raw = cand_sh
+                    sh_fy_raw = cand_sh if (cand_sh > 2.5 * pic_fy) else pic_fy
+            if sh_fy_raw <= 0.0 and cand_sh > 0.0:
+                sh_fy_raw = cand_sh
             if sh_fy_raw > 0.0:
                 mult_fy = 1.0
                 for sd, ratio in splits_by_date.items():
@@ -740,6 +775,8 @@ def extract_cn_hk_checkpoints(
             fy_history.append(entry)
 
         bs_row = eligible_bal[-1] if eligible_bal else {}
+        if bs_row and (date.fromisoformat(cur_inc["_pe"]) - date.fromisoformat(bs_row["_pe"])).days > 400:
+            bs_row = {}
         bs_end = str(bs_row.get("_pe") or "")
         bs_filed = str(bs_row.get("_filed") or filed_date)
         bm = _row_bs_metrics(bs_row)

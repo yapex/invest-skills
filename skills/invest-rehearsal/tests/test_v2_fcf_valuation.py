@@ -944,3 +944,60 @@ def test_v24_zero_net_debt_high_fcf_margin_custodial_platform_not_flagged_fragil
     ev_dev = v2_fcf_valuation.evaluate_v2_checkpoint(cp_dev)
     assert "RED_FRAGILE_DEBT" in ev_dev["red_flags"]
     assert ev_dev["qualified"] is False
+
+
+def test_v25_returns_explicit_core_frac_and_fcf_to_ni_aliases():
+    hist_f = _make_fy_history(
+        years=8, rev_start=100.0, rev_growth=0.08, ni_margin=0.22,
+        ocf_to_ni=1.12, capex_to_ocf=0.08,
+        equity_val=50.0, debt_val=0.0, cash_val=60.0,
+    )
+    ev_f = v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_f, cash_eq=60.0, total_debt=0.0))
+    assert ev_f["quality_tier"] == "FORTRESS"
+    assert ev_f["core_frac"] == pytest.approx(0.50)
+    assert ev_f["metrics"]["fcf_to_ni"] == ev_f["metrics"]["sum_fcf_to_ni"]
+    assert ev_f["metrics"]["fcf_to_ni"] > 0.8
+    assert ev_f["metrics"]["win_years"] == 8
+
+    # STANDARD / REJECT must return core_frac == 0.0
+    hist_s = _make_fy_history(
+        years=5, rev_start=100.0, rev_growth=0.05, ni_margin=0.14,
+        ocf_to_ni=0.95, capex_to_ocf=0.25,
+        equity_val=80.0, debt_val=20.0, cash_val=10.0,
+    )
+    ev_s = v2_fcf_valuation.evaluate_v2_checkpoint(_make_v2_checkpoint(fy_history=hist_s, cash_eq=10.0, total_debt=20.0))
+    assert ev_s["quality_tier"] != "FORTRESS"
+    assert ev_s["core_frac"] == pytest.approx(0.0)
+    assert ev_s["metrics"]["win_years"] == 5
+
+
+def test_v25_ttm_core_loss_triggers_red_cyclical_before_annual_report():
+    hist_ok = _make_fy_history(
+        years=6, rev_start=100.0, rev_growth=0.06, ni_margin=0.20,
+        ocf_to_ni=1.10, capex_to_ocf=0.10,
+        equity_val=60.0, debt_val=0.0, cash_val=40.0,
+    )
+    cp_collapse = _make_v2_checkpoint(
+        fy_history=hist_ok,
+        ttm_rev=70.0,
+        ttm_op=-4.0,
+        ttm_ni=-5.0,
+        ttm_ocf=0.0,
+        ttm_capex=2.0,
+    )
+    ev_col = v2_fcf_valuation.evaluate_v2_checkpoint(cp_collapse)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in ev_col["red_flags"]
+    assert ev_col["qualified"] is False
+
+    # One-time tax charge (NI < 0) while OP, FCF, and revenue stay healthy -> NOT flagged cyclical
+    pk_rev = hist_ok[-1]["revenue"]
+    cp_tax = _make_v2_checkpoint(
+        fy_history=hist_ok,
+        ttm_rev=pk_rev * 0.96,
+        ttm_op=20.0,
+        ttm_ni=-1.0,
+        ttm_ocf=20.0,
+        ttm_capex=2.0,
+    )
+    ev_tax = v2_fcf_valuation.evaluate_v2_checkpoint(cp_tax)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" not in ev_tax["red_flags"]
