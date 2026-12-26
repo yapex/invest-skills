@@ -558,15 +558,10 @@ def evaluate_v2_checkpoint(
             if med_first3 > 0.0 and med_last3 < 0.95 * med_first3:
                 if "RED_5Y_NO_GROWTH" not in red_flags:
                     red_flags.append("RED_5Y_NO_GROWTH")
-        # Filter 2 (>50% prob of 5Y FCF/Share CAGR >= 7%, discounting debt+M&A/low-growth buyback accretion)
+        # Filter 2 (>50% prob of 5Y FCF/Share CAGR >= 7%, including forward buyback accretion at 15x cap)
         cap_15x_total = 15.0 * e_op_fcf + nfa_conserv
-        lev_ma_bb = (
-            fcf_3y > 0.0
-            and total_debt > 2.5 * fcf_3y
-            and (gw_intang > 2.0 * fcf_3y or (rev_cagr is not None and rev_cagr < 0.055))
-        )
-        bb_yield_15x = 0.0 if lev_ma_bb else _clamp(ttm_bb / max(cap_15x_total, 1e-6), 0.0, 0.06)
-        eff_ps_cagr = total_org_cagr if lev_ma_bb else max(fcf_ps_cagr, total_org_cagr + bb_yield_15x)
+        bb_yield_15x = _clamp(ttm_bb / max(cap_15x_total, 1e-6), 0.0, 0.06)
+        eff_ps_cagr = max(fcf_ps_cagr, total_org_cagr + bb_yield_15x)
         result["metrics"]["eff_ps_cagr"] = round(eff_ps_cagr, 4)
         if eff_ps_cagr < 0.07:
             if "RED_COMBS_UNDER_7PCT" not in red_flags:
