@@ -1999,7 +1999,7 @@ def cmd_render_final_report(args: argparse.Namespace) -> dict[str, Any]:
         f"样本覆盖美股 {mkt_counts.get('us', 0)} 家、港股 {mkt_counts.get('hk', 0)} 家、A 股 {mkt_counts.get('cn', 0)} 家（含历史剔除与暴雷样本 {cohort_counts.get('historical_removed', 0)} 家）。",
         f"现行基线 `V2.6.1` 在每股自由现金流主口径下，整股排除不合格企业的概率为 {_fmt_pct(fc_fp['business_unqual_ent_excl_rate'])}（{fc_fp['business_unqual_ent_excl']}/{fc_fp['business_unqual_enterprises']}）。",
         f"现行基线拦截低估值价值陷阱时点的概率为 {_fmt_pct(fc_fp['cheap_trap_cp_excl_rate'])}（{fc_fp['cheap_trap_cp_excl']}/{fc_fp['cheap_trap_cps']}）。",
-        f"被系统放行并买入的满 5 年样本中，5 年后盈利高于当日的比例为 {_fmt_pct(fc_fp['posterior_5y_up_rate'])}（{fc_fp['posterior_5y_up_num']}/{fc_fp['matured_buys']}）。",
+        f"系统放行并买入的满 5 年样本中，5 年后盈利高于当日的比例为 {_fmt_pct(fc_fp['posterior_5y_up_rate'])}（{fc_fp['posterior_5y_up_num']}/{fc_fp['matured_buys']}）。",
         f"放行买点中 5 年年复合增长率不低于 7% 的比例为 {_fmt_pct(fc_fp['posterior_5y_7pct_rate'])}（{fc_fp['posterior_5y_7pct_num']}/{fc_fp['matured_buys']}）。",
         f"自动迭代候选版整股排除不合格企业的概率为 {_fmt_pct(ec_fp['business_unqual_ent_excl_rate'])}，低估值陷阱时点排除率为 {_fmt_pct(ec_fp['cheap_trap_cp_excl_rate'])}。",
         "",
