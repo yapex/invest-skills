@@ -586,7 +586,8 @@ def evaluate_v2_checkpoint(
             and ttm_rev > 0.0
             and (ttm_op / ttm_rev) < (win[-4]["operating_profit"] / win[-4]["revenue"])
         )
-        buy_mult = 10.0 if stall_decay else (15.0 if quality_tier == "FORTRESS" else 13.5)
+        lev_ma_haircut = fcf_3y > 0.0 and total_debt > 2.5 * fcf_3y and gw_intang > 2.0 * fcf_3y
+        buy_mult = 10.0 if stall_decay else (12.5 if lev_ma_haircut else (15.0 if quality_tier == "FORTRESS" else 13.5))
         fair_buy_line = (buy_mult * e_op_c + nfa_conserv) / shares
         sell_line = ((30.0 * e_op_c + nfa_conserv) / shares) if quality_tier == "FORTRESS" else ((25.0 * e_op_c + nfa_conserv) / shares)
         v_dcf_neutral_ps = fair_buy_line
