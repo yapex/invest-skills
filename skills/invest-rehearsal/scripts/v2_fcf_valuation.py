@@ -566,10 +566,6 @@ def evaluate_v2_checkpoint(
         if eff_ps_cagr < 0.07:
             if "RED_COMBS_UNDER_7PCT" not in red_flags:
                 red_flags.append("RED_COMBS_UNDER_7PCT")
-        elif len(win) >= 4 and win[-4]["revenue"] > 0.0 and win[-1]["revenue"] > 0.0:
-            if (win[-1]["revenue"] / win[-4]["revenue"]) ** (1.0 / 3.0) - 1.0 < 0.025:
-                if "RED_COMBS_UNDER_7PCT" not in red_flags:
-                    red_flags.append("RED_COMBS_UNDER_7PCT")
         qualified = len(red_flags) == 0
         result["qualified"] = qualified
         if not qualified:
