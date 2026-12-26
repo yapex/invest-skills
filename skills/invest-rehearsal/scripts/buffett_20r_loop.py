@@ -503,7 +503,7 @@ def cmd_build_universe(args: argparse.Namespace) -> dict[str, Any]:
         sec_tk_map[str(v["ticker"]).upper().replace("-", ".")] = (str(v["cik_str"]).zfill(10), str(v["title"]))
 
     # 3) S&P 500 constituents + historical changes (Wikipedia)
-    sp_data = _fetch_wiki_json(WIKI_EN_API, "List_of_S%26P_500_companies", "text", uc / "sp500_wiki.json")
+    sp_data = _fetch_wiki_json(WIKI_EN_API, "List_of_S&P_500_companies", "text", uc / "sp500_wiki.json")
     sp_html = sp_data["parse"]["text"]["*"]
     p_cur = _HtmlTableExtractor("constituents")
     p_cur.feed(sp_html)
