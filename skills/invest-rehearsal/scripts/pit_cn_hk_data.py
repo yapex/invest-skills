@@ -417,20 +417,10 @@ def _extract_unadjusted_shares(
     filed_date: str,
     splits_by_date: dict[str, float],
 ) -> tuple[float, str, str]:
-    if market == "cn":
-        for b in reversed(eligible_bal):
-            pic = _safe_float(b.get("PaidInCapital"))
-            if pic is not None and pic > 1e5:
-                # Adjust forward only if a split/bonus-share occurred between b["_pe"] and filed_date
-                mult_between = 1.0
-                for sd, ratio in splits_by_date.items():
-                    if b["_pe"] < sd <= filed_date and ratio > 0:
-                        mult_between *= ratio
-                return pic * mult_between, b["_filed"], "PaidInCapital"
-
-    # HK primary (and CN fallback): ProfitToShareholders / BasicEPS (both as-reported unadjusted)
+    # HK primary (and CN non-1-RMB-par override / fallback): ProfitToShareholders / BasicEPS
     ni_keys = ("NPParentCompanyOwners", "ProfitToShareholders") if market == "cn" else ("ProfitToShareholders",)
     rev_keys = ("OperatingRevenue", "TotalOperatingRevenue") if market == "cn" else ("OperatingIncome",)
+    sh_eps_tuple: Optional[tuple[float, str, str]] = None
     for r in reversed(eligible_inc):
         ni_v = next((_safe_float(r.get(k)) for k in ni_keys if _safe_float(r.get(k)) is not None), None)
         eps = _safe_float(r.get("BasicEPS"))
@@ -441,7 +431,8 @@ def _extract_unadjusted_shares(
                 if r["_pe"] < sd <= filed_date and ratio > 0:
                     mult_between *= ratio
             if sh > 1e5:
-                return sh * mult_between, r["_filed"], "NI_div_BasicEPS"
+                sh_eps_tuple = (sh * mult_between, r["_filed"], "NI_div_BasicEPS")
+                break
         rev_v = next((_safe_float(r.get(k)) for k in rev_keys if _safe_float(r.get(k)) is not None), None)
         rev_ps = _safe_float(r.get("MainincomePS"))
         if rev_v is not None and rev_ps is not None and rev_v > 0 and rev_ps > 1e-4:
@@ -451,7 +442,26 @@ def _extract_unadjusted_shares(
                 if r["_pe"] < sd <= filed_date and ratio > 0:
                     mult_between *= ratio
             if sh > 1e5:
-                return sh * mult_between, r["_filed"], "Rev_div_MainincomePS"
+                sh_eps_tuple = (sh * mult_between, r["_filed"], "Rev_div_MainincomePS")
+                break
+
+    if market == "cn":
+        for b in reversed(eligible_bal):
+            pic = _safe_float(b.get("PaidInCapital"))
+            if pic is not None and pic > 1e5:
+                # Adjust forward only if a split/bonus-share occurred between b["_pe"] and filed_date
+                mult_between = 1.0
+                for sd, ratio in splits_by_date.items():
+                    if b["_pe"] < sd <= filed_date and ratio > 0:
+                        mult_between *= ratio
+                sh_pic = pic * mult_between
+                # Override PaidInCapital when par value != 1.00 RMB (e.g. > 2.5x divergence vs NI / BasicEPS)
+                if sh_eps_tuple is not None and sh_eps_tuple[0] > 2.5 * sh_pic:
+                    return sh_eps_tuple
+                return sh_pic, b["_filed"], "PaidInCapital"
+
+    if sh_eps_tuple is not None:
+        return sh_eps_tuple
     return 0.0, cur_inc["_filed"], "missing"
 
 

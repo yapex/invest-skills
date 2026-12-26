@@ -924,3 +924,23 @@ def test_v24_zero_net_debt_high_fcf_margin_custodial_platform_not_flagged_fragil
     ev = v2_fcf_valuation.evaluate_v2_checkpoint(cp)
     assert "RED_FRAGILE_DEBT" not in ev["red_flags"]
     assert ev["qualified"] is True
+
+    # Levered developer with high debt relative to revenue (even if restricted cash offsets debt) must stay RED
+    cp_dev = _make_v2_checkpoint(
+        fy_history=hist,
+        ttm_rev=220.0,
+        ttm_op=160.0,
+        ttm_ni=125.0,
+        ttm_ocf=140.0,
+        ttm_capex=12.0,
+        cash_eq=1500.0,
+        total_debt=180.0,
+        total_assets=4500.0,
+        total_liabilities=4000.0,
+        total_equity=500.0,
+        ca=4200.0,
+        cl=3900.0,
+    )
+    ev_dev = v2_fcf_valuation.evaluate_v2_checkpoint(cp_dev)
+    assert "RED_FRAGILE_DEBT" in ev_dev["red_flags"]
+    assert ev_dev["qualified"] is False

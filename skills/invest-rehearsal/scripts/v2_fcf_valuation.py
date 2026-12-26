@@ -177,6 +177,7 @@ def evaluate_v2_checkpoint(
     custodial_cash_machine = (
         net_debt <= 0.0
         and ttm_rev > 0.0
+        and total_debt <= 0.15 * ttm_rev
         and (ttm_fcf / ttm_rev >= 0.30)
         and sum_rev > 0.0
         and (sum_fcf / sum_rev >= 0.25)

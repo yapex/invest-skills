@@ -110,3 +110,47 @@ def test_hk_classified_balance_sheet_preserves_valid_short_and_long_term_debt():
     assert fin["short_term_debt"] == pytest.approx(150.0)
     assert fin["long_term_debt"] == pytest.approx(250.0)
     assert fin["total_debt"] == pytest.approx(400.0)
+
+
+def test_cn_non_1rmb_par_paid_in_capital_falls_back_to_ni_div_basic_eps():
+    inc = {
+        "_date": "2024-12-31",
+        "EndDate": "2024-12-31",
+        "InfoPublDate": "2025-04-20",
+        "ReportType": "年度报告",
+        "OperatingRevenue": 120e8,
+        "OperatingProfit": 60e8,
+        "NPParentCompanyOwners": 48e8,
+        "BasicEPS": 0.3333,
+    }
+    bal = {
+        "_date": "2024-12-31",
+        "EndDate": "2024-12-31",
+        "InfoPublDate": "2025-04-20",
+        "ReportType": "年度报告",
+        "PaidInCapital": 3.28e8,  # Reverse-merger par value != 1.00 RMB
+        "CashEquivalents": 40e8,
+        "TotalAssets": 200e8,
+        "TotalLiability": 50e8,
+        "SEWithoutMI": 150e8,
+    }
+    cf = {
+        "_date": "2024-12-31",
+        "EndDate": "2024-12-31",
+        "InfoPublDate": "2025-04-20",
+        "ReportType": "年度报告",
+        "NetOperateCashFlow": 60e8,
+    }
+    cps = pit_cn_hk_data.extract_cn_hk_checkpoints(
+        market="cn",
+        westock_tables={"income": [inc], "balance": [bal], "cashflow": [cf]},
+        cn10y_pts=[("2024-01-01", 0.025)],
+        yahoo_divs=[],
+        splits_by_date={},
+        start_date="2025-01-01",
+        end_date="2025-12-31",
+        filings_per_year=4,
+    )
+    assert len(cps) == 1
+    assert cps[0]["shares_source"] == "NI_div_BasicEPS"
+    assert cps[0]["financials"]["total_shares"] == pytest.approx(48.0 / 0.3333, rel=1e-3)
