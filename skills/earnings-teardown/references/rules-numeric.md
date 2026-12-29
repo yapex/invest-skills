@@ -1,82 +1,22 @@
 # 计算与核验规则（references/rules-numeric.md）
 
-> `scripts/calc_verify.py`（底层拆分为 `_calc_core.py` / `_raw_inputs.py` / `_identities.py` / `_quality_checks.py` / `_rolling_window.py`）的人类可读口径规范（有 Python 优先跑脚本，无 Python 按本文件手算，两路结果逐位一致；不一致以脚本为准）。数据包结构见 `../invest-shared/data-bundle.md`。
+> **唯一公式真源**：`scripts/calc_verify.py`（底层拆分为 `_calc_core` / `_raw_inputs` / `_identities` / `_quality_checks` / `_rolling_window`）。契约见 `../invest-shared/data-bundle.md`，无包应急入口见 `references/raw_inputs.md`。成文直接消费 `--json` 输出，禁止心算或另写重复脚本。
 
-## 0. 通用前提
+## 7 条不可丢计算与口径硬边界
 
-- **单位与量纲**：包内按 `unit`（`{CCY}`=1、`{CCY}_k`=1e3、`{CCY}_mn`=1e6、`{CCY}_bn`=1e9、`{CCY}_ps`=1、`shares`=1、`shares_mn`=1e6）转基本单位后折亿元（`/1e8` 留 4 位小数；EPS 留元/股，股本折亿股）。
-- **期间与缺值**：`FY2026Q3` / `2026Q3` 统一归一财年键；累计序位 `Q1=1, H1/Q2=2, Q3=3, FY/H2/Q4=4`。缺字段/缺期=`None`（禁填 0）。辅助取数：`取同序位键`（`H1→[H1,Q2]`, `FY→[FY,H2,Q4]`）、`取首个有值`。
+1. **收入分母唯一规则**：`cn` 优先 `operating_revenue` 回落 `total_revenue`（防含财务公司利息）；`hk`/`us` 优先 `total_revenue` 回落 `operating_revenue`。同比、单季与 TTM 三端沿用同一字段；全缺报缺禁填 0。
+2. **CapEx 三口径隔离与 FCF**：`FCF = OCF − |CapEx|`，现金口径优先；仅港股 Q1/Q3 允许回退 `capital_expenditure_accrual` 并标「(计提口径)」，**严禁混入 H1/FY/TTM 现金流**；单季倒算两端不同口径置 `None`；计提、现金付款与预付款余额三口径永不相抵。
+3. **核心利润三市场结构豁免**：`收入 − 成本 − 税附 − 费用侧 − 研发 − 利息费用`。费用侧二选一：`us` 只用 `sga_expense`（禁与 `sell`/`admin` 双扣），`cn`/`hk` 用 `sell_expense + admin_expense`。`us` 豁免税附与利息；`hk` 豁免税附，且研发并入 G&A 时留 `null` 不双扣；其余缺失报 N/A，禁拿 `operating_profit` 顶替。
+4. **三层滚动引擎边界（1Q / 4Q TTM / 2Y-FY）**：纯半年报港股自动切 `semiannual`（H1 与 `H2 = FY − H1`）不强拆单季；`TTM = YTD + FY₋₁ − YTD_prev`（三端缺任一置 `None`）；TTM 比率一律按「TTM 分子 ÷ TTM 分母」重算（禁 4 季平均）；季报缺现金流表时严格隔离截面（TTM `ocf_to_core`/`ocf_to_parent` 置 `None`）；**`TTM vs FY₋₁` 含 1–3 季重叠，只标「较 `FY₋₁` 变动」，禁称同比增速**；DSO/DIO 周转天数用 TTM 营收/成本作分母。
+5. **五条会计恒等式硬闸（任一 FAIL 即 `exit 1` 不出报告）**：
 
-## 1–5. 比率、毛利率、FCF（CapEx 三口径）、核心利润与获现率
+| # | 恒等式 | 容差 / 跳过条件 |
+|---|---|---|
+| ① | `revenue − operating_cost = gross_profit` | `max(0.5%×|右|, 1mn)`；缺或 `derived` 跳过 |
+| ② | `parent_net_profit + minority_interest_income = net_profit` | `max(0.5%×|右|, 1mn)`；三项缺任一跳过 |
+| ③ | `parent_net_profit ÷ basic_eps = weighted_avg_shares` | `1%×|右|`；缺或推算值（`derived: true`）跳过 |
+| ④ | `Σ segments[期].revenue = total_revenue`（剔 `is_sub`） | `3%×|total_revenue|`；无分部跳过 |
+| ⑤ | `OCF − |CapEx| = free_cash_flow` | `max(0.5%×|右|, 1mn)`；仅独立披露现金口径 |
 
-1. **收入口径（分母唯一规则）**：`cn` 优先 `operating_revenue` 回落 `total_revenue`（防总营收含财务公司利息失真）；`hk`/`us` 优先 `total_revenue` 回落 `operating_revenue`。同比、单季与 TTM 三端须沿用同一字段；全缺报缺禁填 0。
-2. **毛利率**：`(收入 − operating_cost) / 收入 × 100`（留 2 位小数，`cost == 0` 得 `100.00%`）；与披露值偏差 >1pct 查明。
-3. **FCF 与 CapEx 双口径**：`FCF = operating_cash_flow − |CapEx|`（留 2 位小数）。优先现金口径 `capital_expenditure`，缺失才回退 `capital_expenditure_accrual`（港股仅 Q1/Q3 允许回退，H1/FY 及 TTM 现金流计算禁回退）并**必标「(计提口径)」**；单季倒算两期口径不同 → `None`，两口径永不相抵；全缺报 N/A。
-   - **3.1 三口径隔离（计提 / 付款 / 预付款类余额）**：前两者为流量、后者为时点存量，尺度与内容均不同（资产负债表预付款项掺按金/贷款/版权费等，禁作纯设备预付），不可相抵。恒等式 `现金付款 = 计提 + Δ应付_capex − Δ预付_capex` 仅限 CapEx 专项；报表 FCF 始终用现金口径。
-4. **核心利润与获现率**：`核心利润 = 收入 − 营业成本 − 税金及附加 − 费用侧 − 研发费用 − 利息费用`；`获现率 = 经营现金流 / 核心利润`（留 2 位小数）。
-   - **费用侧二选一**：有 `sga_expense`（美股）只用它（禁与 sell/admin 双扣）；否则用 `sell_expense + admin_expense`（缺任一报 N/A）。
-   - **市场结构豁免**：`market=="us"` 不含税金及附加与利息费用；`market=="hk"` 无税金及附加且研发未单列（并入一般及行政开支）时 `rd_expense` 留 `null` 不阻断也不双扣；其他缺失项报 `N/A（缺 <中文标签>，不按 0 计）`，绝不拿 `operating_profit` 冒充。
-5. **净现比**：`operating_cash_flow / parent_net_profit`（同截面口径，2 位小数，分母 0 或缺报 N/A）。
-
-## 6–12. 股数勾稽、全科单季倒算、TTM 三层滚动引擎与分部
-
-6. **股数勾稽**：`隐含股数 = 归母净利 ÷ EPS`（优先 `basic_eps` 回落 `diluted_eps`），对照分母优先 `weighted_avg_shares` 回落 `total_shares`（标 `period_end`）。`|偏差| ≤ 2%` 容差内（整倍变化先核拆/并股）；分母为派生值（`derived: true` 或 note 含推算/反推）输出 `SKIP（自证无效）`。
-7. **全科单季 / 半年度倒算（第一层，主重，`calc_full_single_quarter()`）**：
-   - 季报公司：`Q1=Q1`、`Q2=H1−Q1`、`Q3=Q3−H1(or Q2)`、`Q4=FY−Q3`，对**营收、成本、全部费用项、核心利润、归母净利与现金流三项（OCF/CapEx/FinCF）**统一倒算，同步产出单季 YoY（对上年同季）、QoQ（Q1 对上年 Q4）与**单季七档比率桥**；
-   - 纯半年报港股（无 Q1/Q3）：自动切 `semiannual` 模式，H1 直接取上半年、FY 自动倒算 `H2 = FY − H1`，不强拆单季；
-   - **基期累计缺失时须输出** `N/A（缺 <Q1|6M|9M> 累计，无法倒算单季；需补<一季报|半年报|三季报>）`，禁裸写 `N/A`。
-8. **近 4 季滚动 TTM（第二层，次之，`calc_ttm()`）**：
-   - **唯一公式**：`TTM(t) = YTD(t) + FY(上年) − YTD(t−4)`（`FY` 年报期直接等于本年全年，无需相减）：
-     - `Q1`：向前追溯 3 季（与 `FY₋₁` 重叠 3 季）；
-     - `H1`：显式拼接去年下半年 `H2₋₁ = FY₋₁ − H1₋₁`（与 `FY₋₁` 重叠 2 季，同步输出 `spliced_prev_h2` 供查验）；
-     - `Q3`：向前追溯 1 季（与 `FY₋₁` 重叠 1 季）；
-     - `FY`：天然 12 个月整年（重叠 0 季）。
-   - **缺项不凑**：三端任缺一期，该字段 TTM 为 `None` 并在 `missing_terms` 点名所缺期键；CapEx TTM 严格要求三端同为现金口径。
-   - **比率重算铁律**：TTM 毛利率、费用率、核心利润率、获现率一律用「TTM 分子 ÷ TTM 分母」重算，禁拿 4 个单季比率算术平均。
-   - **现金流截面隔离**：当期季报不附现金流量表时，利润表照算最新 TTM，现金流单独定位最近完整截面（`cashflow_cutoff_period`），**TTM `ocf_to_core` 与 `ocf_to_parent` 严格置 `None`**，绝不跨截面混算。
-   - **TTM 周转天数**：`DSO = 期末应收账款 × 365 ÷ TTM 营收`、`DIO = 期末存货 × 365 ÷ TTM 成本`（有上年同期末时同步附均值口径）。
-9. **前两年年报对照（第三层，趋势，`calc_annual_comparison()`）**：
-   - 统一拉齐三个 12 个月整年窗口：`FY₋₂ → FY₋₁ → TTM`（年报期自然合一为 `FY₋₂ → FY₋₁ → FY`，零重复）；
-   - `FY₋₁ vs FY₋₂` 计算真实年度同比 YoY；非年报期 `TTM vs FY₋₁` 存在 1–3 季重叠，**只标「较 `FY₋₁` 变动」，严禁误称同比增速**。
-10. **同比 / 环比与 `0.0` vs `null`**：`同比=(本期−上年同期)/|上年同期|×100`、`环比=(本期−上期)/|上期|×100`。序列环比缺失五级成因：`本期无值` > `无上期` > `上期无值` > `口径不同` > `分母为0`。`0.0`（须带 `source` 或 `asserted_zero: true`）进计算；`null` 转 `None` 得 `N/A`。派生字段标 `derived: true`，禁作自证分母。
-11. **机读输出（`--json`）**：`calc_verify.py <bundle|raw>.json --period <期> --json` 一次性输出三层滚动窗口、质量穿透与五恒等式全量 JSON，分析成文直接消费，禁另写重复手工脚本。
-12. **分部指标（`--seg`）**：`分部 YoY`、`增量贡献率 = 分部增量 ÷ 总增量`、`加总偏差 = (分部和 − 营收) ÷ 营收`（`|偏差|>1%` 提示倒算其他/抵消）、`剩余增速 = (总增量 − 明星增量) ÷ (上期营收 − 上期明星)`。
-
-## 13–15. 一致性硬约束、五条会计恒等式硬闸与质量穿透三固化
-
-- **入口语义门**：`calc_verify.py` 先调用 `validate_bundle.cumulative_error()` 校验 `total_assets`/`parent_equity`/`total_shares` 为 `cumulative=false`，不符 `exit 1`。
-- **五恒等式硬闸**（锁定 `--period` 当期法定原值；任一 FAIL 即 `exit 1` 不出报告；`--no-strict` 跳过并首行打 `WARNING: 恒等式未校验`）：
-
-| # | 恒等式 | 左值 vs 右值 | 容差 | 缺数 SKIP 条件 |
-|---|---|---|---|---|
-| ① | 毛利勾稽 | `revenue − operating_cost` vs `gross_profit` | `max(0.5%×\|右\|, 1mn)` | 缺或 `gross_profit` 为 `derived` |
-| ② | 归属切割 | `parent_net_profit + minority_interest_income` vs `net_profit` | `max(0.5%×\|右\|, 1mn)` | 三项缺任一 |
-| ③ | 股数勾稽 | `parent_net_profit ÷ basic_eps` vs `weighted_avg_shares` | `1%×\|右\|` | 缺任一或股数/EPS 为推算值 |
-| ④ | 分部加总 | `Σ segments[期].revenue`（剔 `is_sub`）vs `total_revenue` | `3%×\|total_revenue\|` | 无分部 |
-| ⑤ | FCF | `operating_cash_flow − \|capital_expenditure\|` vs 独立披露 `free_cash_flow` | `max(0.5%×\|右\|, 1mn)` | 缺或仅计提口径（禁自算自证） |
-
-FAIL 格式：`FAIL <编号> <等式> 左值=X 右值=Y 差=Z 容差=T`（本位币基本单位两位小数）。
-
-- **质量穿透三固化（§15，与 `raw_inputs` 双路逐字等价）**：
-  1. **`calc_margin_bridge()` / 单季与 TTM 七档比率桥**：同分母对照目标期 vs 基期各档占收比（毛利率 / 税附率 / 费用率 / 研发费用率 / 利息费用率 / 核心利润率 / 归母净利率，遵循三市场结构豁免与负费用告警，缺项报 `None` 不按 0 计）。
-  2. **`calc_attribution_check()` 归属切割核验**：校验 `归母 + 少数 vs 净利` 切割差，并对照 `少数损益占比` vs `少数权益占比`，背离 `>10pct` 自动预警核查明股实债/体外藏亏嫌疑（联动 `../risk-scan/SKILL.md` R065）。
-  3. **`calc_capex_asset_check()` 资产端转固监测**：输出固定资产与在建工程近 3 期绝对值（亿元）、五级环比变化及「在建工程环比 `<0` 且固定资产环比 `>0`」疑似转固信号（前瞻折旧成本压力）。
-
-## 十六条通用自算核心条款（用脚本算，禁心算）
-
-1. **毛利率自算**：偏差 L2 >1pct 查明（A 股分母 `operating_revenue`）。
-2. **FCF 自算**：现金口径优先，港股 Q1/Q3 回退计提必标「(计提口径)」且禁混入 TTM 现金流。
-3. **股数勾稽**：偏差 >2% 查明；整倍同比变动（±5% 内）核拆/并股公告调整历史 EPS 再比。
-4. **分部加总**：母子核验，差额倒算标「其他/集团层面」。
-5. **YoY 自算**：两期绝对值同列；`TTM vs FY₋₁` 有重叠不称同比。
-6. **剔一次性**：被污染口径标「禁用」，并列调整口径（US Non-GAAP / CN 扣非 / HK 经调整）并标注 TTM 窗口内尚未滑出的一次性大项（美股大科技见 `adapters/us-megacap.md`）。
-7. **actual 与 forecast 永不混排**。
-8. **双源交叉**：关键数 L2 与 L1 差异 >2% 查明。
-9. **算式留痕**：自算附原料与算式，区分自算与披露。
-10. **三禁止**：禁模型填数、禁媒体数代原文、禁缺失填 0。
-11. **三层全科齐算 + 桥接校验**：`毛利 − 三费 − 税附 ≈ 利润总额`，并列 1Q 单季（主重）、4Q TTM（次之）与前两年年报对照；成本同比转升必点名归因。
-12. **核心利润与比率桥必算必报（1Q 单季 + TTM）**：费用节省与毛利损失同列对抵，区分结构性/节奏性/投资性。
-13. **现金流三项单季与 TTM 双看**：OCF/CapEx/FCF 均算，单季与 TTM 背离必下调现金质量判断；季报缺表隔离截面；按需看权益法现金验证（`收到联营股利 ÷ 权益法收益`）。
-14. **并购每股摊薄**：股本扩张%、每股摊薄 `1 − 老股本/(老+新)`、对价倍数。
-15. **历史定位与分红归属**：放进前两年年报→TTM 序列定位；分红按利润归属年度归集后算派息率；存量环比序列 ≥3 期。
-16. **证伪条款三要素 + 补链核对**：已披露可观察量化阈值 + 观察时点 + 进证伪表与下期跟踪；成稿前核对单季值、TTM 值与定期报告原值一致；其余行业专项见 `adapters/<插件>.md`。
+6. **质量穿透与数据红线**：`calc_verify.py` 同步输出七档比率桥、归属切割（少数损益 vs 权益占比背离 `>10pct` 预警）、资产端转固监测（在建降 + 固资升）及 5 年每股自由现金流复利轨。`0.0` 须带出处或 `asserted_zero: true`；`null` 禁填 0；`actual` 永不混 `forecast`；一次性污染口径标「禁用」并注明 TTM 窗口内尚未滑出大项。
+7. **机读与分部入口**：`python3 scripts/calc_verify.py <bundle|raw>.json --period <期> [--json]`；分部 YoY、增量贡献率与「总量减明星」剩余增速加 `--seg`。

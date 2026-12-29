@@ -62,26 +62,21 @@
 
 ## 零、严重度分档（`severity`）
 
-| 档 | 未登记处罚 | 覆盖字段 |
+| 档 | 未登记处罚 | 说明 |
 |---|---|---|
-| `blocking` | ERROR (exit 1) | 收入行（`cn`=`operating_revenue`；`hk`/`us`=`total_revenue`）、`operating_cost`、`parent_net_profit`、`operating_cash_flow`、`total_assets`、`parent_equity`、`total_shares`（港股 Q1/Q3 可由 `weighted_avg_shares` 豁免），另加期内 `period_end` |
-| `degraded` | WARN | 被 `scripts/calc_verify.py` 消费的其余 15 条/14 字段（`total_revenue`、`sell_expense`、`admin_expense`、`sga_expense`、`rd_expense`、`tax_surcharge`、`interest_expense`(cn)、`basic_eps`、`diluted_eps`、`capital_expenditure`、`capital_expenditure_accrual`、`accounts_receivable`、`inventory`、`any_of(contract_liab\|deferred_revenue)`、`weighted_avg_shares`） |
-| `optional` | INFO | 其余 17 条进报告规则不进 `calc_verify.py` 的字段 |
+| `blocking` | ERROR (`exit 1`) | 收入（`cn`=`operating_revenue`；`hk`/`us`=`total_revenue`）、`operating_cost`、`parent_net_profit`、`operating_cash_flow`、`total_assets`、`parent_equity`、`total_shares`（港股 Q1/Q3 可由 `weighted_avg_shares` 豁免）及 `period_end` |
+| `degraded` | WARN | 被 `scripts/calc_verify.py` 消费的其余字段（明细见上方 JSON 契约块） |
+| `optional` | INFO | 其余辅助展示字段 |
 
-已登记 `issues` 三档均 exit 0；同字段多条记录须同档（不一致 ERROR）。
+已登记 `issues` 三档均 `exit 0`；同字段多条记录须同档。
 
-## 一、口径与缺失处置
+## 一、口径要点与非标量随包材料
 
-| 类别 | 关键字段与口径 | 缺失行为与注意 |
-|---|---|---|
-| **利润表（累计）** | `operating_revenue`/`total_revenue`、`operating_cost`、`sell_expense`/`admin_expense`/`finance_expense`（CN/HK）或 `sga_expense`（US）、`rd_expense`（3 期，并入 G&A 填 null 勿自行拆）、`tax_surcharge`（CN）、`interest_expense`、`operating_profit`/`total_profit`/`income_tax`、`net_profit`/`parent_net_profit`/`minority_interest_income`、`basic_eps`/`diluted_eps`、`deduct_profit`（CN 必取）、桥用可选项 | 缺本期核心 → 暂停；缺费用 → 核心利润留空禁填 0；`total_revenue` 含金融利息，A 股精确比对用 `operating_revenue`；归属三行缺少数损益可用 `net_profit − parent_net_profit` 倒算标推算 |
-| **资产负债（时点）** | `accounts_receivable`+`contract_assets`（CN 必同看）、`inventory`、`any_of(contract_liab\|deferred_revenue)`、`fixed_assets`+`construction_in_progress`、`total_assets`/`total_liabilities`/`total_equity`/`parent_equity`/`minority_interest_equity`、`cash_and_equivalents`（估值见 `../invest-shared/valuation-params.md` §五）、`prepayment`/`other_receivables`/`goodwill`（无商誉写 `0.0`） | 缺在建/固定 → 不做转固判断，禁拿借款/担保推 CapEx 用途；缺少数权益用 `total_equity − parent_equity` 倒算 |
-| **现金流（累计）** | `operating_cash_flow`、`capital_expenditure`（现金口径；港股年报/H1 取 CFI 两行合计；A 股回原文取「购建固定资产…」）、`capital_expenditure_accrual`（仅 `hk` 季报 MD&A，标「(计提口径)」禁与现金混算）、`investing_cash_flow`/`financing_cash_flow`、`cash_from_sales`（CN） | 财务公司集团先加金融滤镜；缺 CapEx 现金口径且无 accrual 替身 → FCF 标 N/A 禁填 0；港美无 `cash_from_sales` 走 `deferred_revenue` 近似法 |
-| **行情与股本** | `close`（`as_of` 当日收盘）、`total_shares`（期末，算市值/PB）、`weighted_avg_shares`（加权平均，算 EPS 勾稽，禁混填） | `as_of` 非最近交易日先刷新；港股 Q1/Q3 缺期末股本且有加权平均时不阻断核心计算（详见 `references/raw_inputs.md` §6） |
-| **非标量随包材料** | 分部收入表（两期+全维度；A 股 Q3 用 H1 口径声明）、产销量/ARPU、一次性项脚注、指引、近 2–4 期电话会、同业 `bundle.json`（跨司一律单季）、公告事件清单 | 缺哪项在对应节标缺并入「没答完的问题」；同业无真数整行不列 |
+- **核心口径**：`total_revenue` 含金融利息（A 股精确比对用 `operating_revenue`）；港股研发并入 G&A 填 `null` 勿强拆；`capital_expenditure_accrual` 仅港股 Q1/Q3 季报可用并标「(计提口径)」；财务公司先加金融滤镜；净现金口径见 `../invest-shared/valuation-params.md` §四，港股 Q1/Q3 豁免见 `references/raw_inputs.md` §3。
+- **随包原文材料**：分部收入两期表（A 股 Q3 锚 H1）、产销量/ARPU、一次性项脚注、指引、近 2–4 期电话会、同业 `bundle.json`（单季同尺）、报告期全部临时公告清单。
 
 ## 二、缺失处置总则
 
-1. 本期 `blocking` 缺 → 暂停回补；历史期缺 → 降级标注并写明原因，禁将 `null` 当 0 或估算。
-2. 同一指标多口径（毛/净 capex、GAAP/调整等）先查原文分清再标标签；通用坑点见 `references/rules-methodology.md`，本机操作见 `references/local-orchestration.md`。
+1. 本期 `blocking` 缺 → 暂停回补；历史期缺 → 降级标注，禁将 `null` 当 0 或估算。
+2. 同指标多口径（毛/净 CapEx、GAAP/经调整）先分清再标标签；通用坑点见 `references/rules-methodology.md`，本机流程见 `references/local-orchestration.md`。
 
