@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.4.1**（2026-12-30）：实跑盲测 3 处小补丁——① `calculators/run_bundle.py` `[8/8]` 文本摘要补齐 `预付/资产`、`长期待摊/资产` 与异常增速差/虚胖判定输出，消除 stdout 静默漏报；② `scripts/report_assertions.py` 为 `BANNED` 中 `C[1-7]`/`R0\d\d` 补充词边界防误杀 `SBC（...）202.3`；③ `rules-methodology.md` / `output-format.md` / `pitfalls-full.md` 补充排险红灯 L1 穿透降级、港股 `L0-3` 制度性不披露、F4/V1/120 字排版衔接及港股预付混合行与错列抽查提示。
 - **v2.4.0**（2026-12-29）：文档层精简瘦身（方案 A）——去重 M1–M5/L2 代码已固化阈值与共通规则复述，统一查库口径并清理过期 `local-orchestration` 分叉与 `data-bundle.md §8` 失效引用，计算器、契约与门禁逻辑零改动。
 - **v2.3.0**（2026-12-26）：**移植 V2.6.2 三项高胜率价值陷阱防线**——① `calculators/calc_layer1_signals.py` 新增纯标准库 `value_trap_guards_check()`（回购缩表高回报净现金免疫的商誉自由现金流偿付期门、重资产自由现金流利润率锯齿门、类金融及医保险企科目识别门）；② `calculators/run_bundle.py` 将 `value_trap_guards` 纳入 `[8/8]` JSON 与终端 `价值陷阱门:` 子行，保持 `[1/8]`–`[8/8]` 输出兼容。
 - **v2.2.1**（2026-12-16）：**数据口径多期缺口聚合分条与移动端排版增强（零删减）**——协同 `invest-shared v1.5.1`：① `hydrate_ring.py` 新增 `_compress_period_messages()` 将多期重复 `深度穿透层 FYxxxx` 缺口聚合为连续区间并按缩进子要点分列 `口径限制与数据缺口` 与 `计算器缺口与按 0 计降级`，同时全量接入 `format_mobile_readability` 确保 `**节首总判**`/判定列表/`**节尾结论**` 之间规范留空行并返回 `readability` 统计；② `compile_ring.py` 在 `## 执行协议` 与 `l0_section` 模板补充移动端呼吸感空行提示。

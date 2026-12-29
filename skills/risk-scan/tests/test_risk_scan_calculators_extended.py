@@ -1221,4 +1221,22 @@ def test_value_trap_guards_check_and_run_bundle_integration():
     assert "价值陷阱门:" in p_txt.stdout
 
 
+def test_run_bundle_stdout_prints_prepay_deferred_exp_and_growth_gaps(tmp_path):
+    """[8/8] 文本摘要必须打印 预付/资产（不合格）、长期待摊/资产（关注）及异常 应收增速差，避免 stdout 静默漏报。"""
+    b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b["fields"]["prepayment"]["values"]["FY2026Q3"]["value"] = 20000.0                  # ~12.29% >10% -> 不合格
+    b["fields"]["long_term_deferred_expenses"]["values"]["FY2026Q3"]["value"] = 10000.0 # ~6.14% >5% -> 关注
+    b["fields"]["accounts_receivable"]["values"]["FY2025"]["value"] = 33000.0           # +55.4% vs rev +10.2% -> 不合格
+    out_bundle = tmp_path / "bloat_stdout.json"
+    out_bundle.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    p_txt = _run_cli(CALC_DIR / "run_bundle.py", out_bundle)
+    assert p_txt.returncode == 0, p_txt.stderr
+    line = next((ln for ln in p_txt.stdout.splitlines() if "资产与存货:" in ln), "")
+    assert line, p_txt.stdout
+    assert "预付/资产 12.29%（不合格）" in line, line
+    assert "长期待摊/资产 6.14%（关注）" in line, line
+    assert "应收增速差" in line and "（不合格）" in line, line
+
+
 

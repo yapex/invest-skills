@@ -757,15 +757,30 @@ def _print(r):
         f" · 存贷双高={'是' if cd.get('dual_high') else ('否' if cd.get('dual_high') is False else '—')}"
         f" · 现金收益率 {_fmt(cy.get('value'), pct=True)}{ann_tag}（{cy.get('verdict', '—')}）→ {cd.get('verdict', '—')}"
     )
+    def _fmt_flag(item):
+        item = item or {}
+        s = _fmt(item.get("value"), pct=True)
+        v = item.get("verdict")
+        return f"{s}（{v}）" if v in ("关注", "不合格") else s
+
     bloat = ad.get("bloat") or {}
     trap = ad.get("inventory_trap") or {}
     inv_t = ad.get("inventory_turnover") or []
     inv_t_tail = " · ".join(f"{x['period']} {_fmt(x['value'])}" for x in inv_t[-3:]) or "—"
+    extra_gaps = []
+    for label_g, key_g in (("应收增速差", "ar_rev_growth_gap"), ("存货增速差", "inv_rev_growth_gap")):
+        g_item = ad.get(key_g) or {}
+        if g_item.get("verdict") in ("关注", "不合格"):
+            extra_gaps.append(f" · {label_g} {_fmt_flag(g_item)}")
     print(
-        f"  资产与存货: 存货周转(近3年) {inv_t_tail} · 商誉/权益 {_fmt((bloat.get('goodwill_to_equity') or {}).get('value'), pct=True)}"
-        f" · 其他应收/资产 {_fmt((bloat.get('other_recv_to_assets') or {}).get('value'), pct=True)}"
-        f" · 在建/资产 {_fmt((bloat.get('cip_to_assets') or {}).get('value'), pct=True)}"
-        f" · 存货陷阱={trap.get('label', '—')}（{trap.get('verdict', '—')}）"
+        f"  资产与存货: 存货周转(近3年) {inv_t_tail}"
+        f" · 商誉/权益 {_fmt_flag(bloat.get('goodwill_to_equity'))}"
+        f" · 其他应收/资产 {_fmt_flag(bloat.get('other_recv_to_assets'))}"
+        f" · 在建/资产 {_fmt_flag(bloat.get('cip_to_assets'))}"
+        f" · 预付/资产 {_fmt_flag(bloat.get('prepay_to_assets'))}"
+        f" · 长期待摊/资产 {_fmt_flag(bloat.get('deferred_exp_to_assets'))}"
+        + "".join(extra_gaps)
+        + f" · 存货陷阱={trap.get('label', '—')}（{trap.get('verdict', '—')}）"
     )
     dr = ps.get("deduct_ratio") or {}
     print(

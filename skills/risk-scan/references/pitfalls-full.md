@@ -11,3 +11,4 @@
 7. **美股 US GAAP 差异**：无 `tax_surcharge`、利息不在核心经营利润桥、SG&A 合并不可强拆、无 CAS `other_income` 与母公司单体表；非 12 月财年必填 `meta.fiscal_year_end`。
 8. **归属结构与并购跳变**：少数权益缺则 `total_equity − parent_equity` 标推算；并购/处置期少数股东损益跳变 >50% 须查附注，勿机械判藏亏。
 9. **速动双口径与零假零**：`calculators/run_bundle.py` 优先标准速动 `(current_assets − inventory) / current_liabilities`，缺项才回落保守速动 `(cash + AR) / CL`；`null` 禁填 0，量级差 10 倍必复核单位。
+10. **港股预付款项混合行与数据包错列抽查**：港股「預付款項、按金及其他資產」常混装金融服务应收、游戏版权费、应收利息与投资方贷款，须回附注拆细；同时抽查港股数据包是否存在流动资产/负债误取比较期列或利息费用误取单季列等问题，有误必以一手原件重算修正。

@@ -37,7 +37,7 @@ _RL = _load_market_specs().load_shared_module("report_lint.py", "invest_shared_r
 
 # ---- 格式规范常量（check_report.py 向后兼容导出）----
 EMOJI = ("✅", "❓", "❌", "➖")
-BANNED = re.compile(r"R0\d\d|【数据计算】|坑点|Layer|C[1-7]|(?i:\badj\b)")
+BANNED = re.compile(r"(?<![A-Za-z0-9])R0\d\d(?![A-Za-z0-9])|【数据计算】|坑点|Layer|(?<![A-Za-z0-9])C[1-7](?![A-Za-z0-9])|(?i:\badj\b)")
 YEAR = re.compile(r"^(\d{4})(H1|H2|Q[1-4])?\*?$")
 YEAR_FY_PREFIX = re.compile(r"^FY(\d{4})(H[12]|Q[1-4])?\*?$", re.IGNORECASE)
 YEAR_FY_SUFFIX = re.compile(r"^(\d{4})FY\*?$", re.IGNORECASE)

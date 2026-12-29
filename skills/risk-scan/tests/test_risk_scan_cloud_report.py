@@ -521,4 +521,32 @@ def test_lint_cli_html_standalone_and_combined_w1_html(tmp_path):
     assert r_empty.returncode == 2
 
 
+def test_banned_word_boundary_prevents_false_positive_and_keeps_blocking():
+    """BANNED 词边界回归：防误杀 SBC（以股份为基础的酬金）202.3 / C2026，仍拦截裸 C2 / C1–C7 / R066。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+
+    # 防误杀：去括号后为 SBC202.3，以及 C2026，均不得触发内部编号 C2
+    safe_ok = text.replace(
+        "## 二、十年财务速览与高危信号扫描\n",
+        "## 二、十年财务速览与高危信号扫描\n\n"
+        "- ✅ **股份酬金与口径编号无误报。** 经营层 SBC（以股份为基础的酬金）202.3 亿元，编号 C2026 属正常年份。\n",
+    )
+    res_safe = _by_code(RS.check(safe_ok, mode="cloud"))
+    assert res_safe["F1"][0] == "PASS", res_safe["F1"]
+
+    # 保拦截：裸 C2、C1–C7、R066 仍必触发 F1 FAIL
+    for snippet, expected_tok in (
+        ("- ❓ **测试项。** 触发 C2 预警，需持续跟踪。", "C2"),
+        ("- ✅ **测试项。** 未触发 C1–C7 组合预警。", "C1"),
+        ("- ❓ **测试项。** 按 R066 核查分红覆盖。", "R066"),
+    ):
+        bad = text.replace(
+            "## 二、十年财务速览与高危信号扫描\n",
+            f"## 二、十年财务速览与高危信号扫描\n\n{snippet}\n",
+        )
+        res_bad = _by_code(RS.check(bad, mode="cloud"))
+        assert res_bad["F1"][0] == "FAIL", f"{snippet} -> {res_bad['F1']}"
+        assert expected_tok in res_bad["F1"][1], f"{snippet} -> {res_bad['F1']}"
+
+
 
