@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.4.0**（2026-12-29）：文档层精简瘦身（方案 A）——去重 M1–M5/L2 代码已固化阈值与共通规则复述，统一查库口径并清理过期 `local-orchestration` 分叉与 `data-bundle.md §8` 失效引用，计算器、契约与门禁逻辑零改动。
 - **v2.3.0**（2026-12-26）：**移植 V2.6.2 三项高胜率价值陷阱防线**——① `calculators/calc_layer1_signals.py` 新增纯标准库 `value_trap_guards_check()`（回购缩表高回报净现金免疫的商誉自由现金流偿付期门、重资产自由现金流利润率锯齿门、类金融及医保险企科目识别门）；② `calculators/run_bundle.py` 将 `value_trap_guards` 纳入 `[8/8]` JSON 与终端 `价值陷阱门:` 子行，保持 `[1/8]`–`[8/8]` 输出兼容。
 - **v2.2.1**（2026-12-16）：**数据口径多期缺口聚合分条与移动端排版增强（零删减）**——协同 `invest-shared v1.5.1`：① `hydrate_ring.py` 新增 `_compress_period_messages()` 将多期重复 `深度穿透层 FYxxxx` 缺口聚合为连续区间并按缩进子要点分列 `口径限制与数据缺口` 与 `计算器缺口与按 0 计降级`，同时全量接入 `format_mobile_readability` 确保 `**节首总判**`/判定列表/`**节尾结论**` 之间规范留空行并返回 `readability` 统计；② `compile_ring.py` 在 `## 执行协议` 与 `l0_section` 模板补充移动端呼吸感空行提示。
 - **v2.2.0**（2026-12-16）：**L1 附注补充穿透与防结构化缺项误降级护栏**——协同 `invest-shared v1.5.0`：① `compile_ring.py` 扩展 `_select_risk_evidence`（8.5 KB，优先纳入 `balance_notes`/`companion_db`/`companion_disclosure`/`expense_nature`/`mda_profitability`），新增 `## L1 财报附注补充穿透`（置顶 `audit_opinion_excerpt`、广义流动现金短债比与广义总现金复核、L1 利息保障倍数复核、商誉及预付款项反误判护栏、双口径 CapEx 与剔除预付后 FCF），并在 `执行协议` 增加缺附注降级前强制 `need_evidence` 补证铁律；② `hydrate_ring.py` 同步纳入广义现金衍生真值至 `ground_truth_pool`。
