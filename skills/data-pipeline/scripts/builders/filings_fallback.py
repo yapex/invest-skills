@@ -19,7 +19,7 @@ from builders.l1_cache import L1ParseCache
 from core.symbols import canonical_symbol, market_code
 from storage.ir_materials import IrMaterialsStore
 
-PARSER_VERSION = "2.13"
+PARSER_VERSION = "2.15"
 
 _LEADING_EN_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9\s,&/\-()'’]*?\s+(?=[\u4e00-\u9fff])")
 _CN_DIGIT_TRANS = str.maketrans("零〇○一二三四五六七八九", "000123456789")
@@ -65,7 +65,7 @@ _UNIT_ANY_RE = re.compile(
     r"|(?:\bin\s+|(?:RMB|HK\$|HKD|US\$|USD)\s*(?:in\s+)?)(?:millions?|thousands?))"
     r"|(?:人民幣|人民币|港幣|港币|港元|美元|RMB|HK\$|HKD|US\$|USD)\s*[（(]\s*(?:in\s+)?(百萬元|百万元|千元|millions?|thousands?)\s*[）)]"
     r"|[（(]\s*in\s+(millions?|thousands?)(?:\s*,|\s*[）)])"
-    r"|(?:(?:19|20)\d{2}|附[註注]|未經審核|經審核)\s+(百萬元|百万元|千元)(?=$|\s|[）)])"
+    r"|(?:(?:19|20)\d{2}|止(?:[三六九]個?月|年度|季度)|附[註注]|未經審核|經審核)\s*(百萬元|百万元|千元)(?=$|\s|[）)\|])"
     r"|(?m:^\s*(?:[（(]\s*)?(百萬元|百万元|千元)(?:\s*[）)])?(?:\s+(?:[（(]\s*)?(?:百萬元|百万元|千元)(?:\s*[）)])?)*\s*$)",
     re.IGNORECASE,
 )
@@ -106,7 +106,7 @@ _CCY_DECLARATION_RE = re.compile(
     r"|(人民幣|人民币|RMB)[（(\s]*(?:in\s+)?(?:百萬元|百万元|千元|萬元|万元|億元|亿元|millions?|thousands?)"
     r"|(港幣|港币|港元|HK\$)[（(\s]*(?:in\s+)?(?:百萬元|百万元|千元|萬元|万元|億元|亿元|millions?|thousands?)"
     r"|(美元|US\$)[（(\s]*(?:in\s+)?(?:百萬元|百万元|千元|萬元|万元|億元|亿元|millions?|thousands?)"
-    r"|以\s*(人民幣|人民币|RMB|港元|港幣|港币|美元)\s*列[示報报]",
+    r"|以\s*(人民幣|人民币|RMB|港元|港幣|港币|美元)\s*(?:列[示報报]|為單位|为单位|呈列)",
     re.IGNORECASE,
 )
 _CCY_BROAD_RE = re.compile(
@@ -464,7 +464,9 @@ _HK_INCOME_HINTS: tuple[str, ...] = (
     "综合(虧損)利潤及全面(虧損)利潤表",
     "綜合(虧損)利潤及全面(虧損)利潤表",
     "未經審核綜合利潤/(虧損)表",
+    "未經審核綜合利潤╱（虧損）表",
     "綜合利潤/(虧損)表",
+    "綜合利潤╱（虧損）表",
     "綜合利潤(虧損)表",
     "綜合利潤表",
     "利潤/(虧損)表",
@@ -570,7 +572,9 @@ _HK_STATEMENT_STOP_HINTS: dict[str, tuple[str, ...]] = {
     "综合(虧損)利潤及全面(虧損)利潤表": _HK_USGAAP_IS_STOP_HINTS,
     "綜合(虧損)利潤及全面(虧損)利潤表": _HK_USGAAP_IS_STOP_HINTS,
     "未經審核綜合利潤/(虧損)表": _HK_USGAAP_IS_STOP_HINTS,
+    "未經審核綜合利潤╱（虧損）表": _HK_USGAAP_IS_STOP_HINTS,
     "綜合利潤/(虧損)表": _HK_USGAAP_IS_STOP_HINTS,
+    "綜合利潤╱（虧損）表": _HK_USGAAP_IS_STOP_HINTS,
     "綜合利潤(虧損)表": _HK_USGAAP_IS_STOP_HINTS,
     "綜合利潤表": _HK_USGAAP_IS_STOP_HINTS,
     "利潤/(虧損)表": _HK_USGAAP_IS_STOP_HINTS,
@@ -1938,7 +1942,7 @@ def _hk_statement_col_plan(
 ) -> tuple[int, bool]:
     """Return (col_index, is_3m_only) for an HK statement span."""
     line_from = doc.line_of(span_start)
-    line_to = min(doc.line_of(span_end), line_from + 18, len(doc.lines) - 1)
+    line_to = min(doc.line_of(span_end), line_from + 28, len(doc.lines) - 1)
     hdr_lines: list[str] = []
     for idx in range(line_from, line_to + 1):
         s = doc.lines[idx].strip()
@@ -1957,6 +1961,74 @@ def _hk_statement_col_plan(
         is_income=is_income,
         window_fallback=doc.flat[span_start : min(span_end, span_start + 350)],
     )
+
+
+_HK_PAGE_BREAK_NEIGHBOR_RE = re.compile(
+    r"年報|中期報告|季報|業績公告|有限公司|綜合財務狀況表|簡明綜合財務狀況表|綜合資產負債表|簡明綜合資產負債表|財務狀況表|於二零|於20\d{2}|未經審核|經審核|人民幣百萬元|人民幣千元|港幣百萬元|港元百萬元"
+)
+_HK_BS_HEADER_META_RE = re.compile(
+    r"年報|中期報告|季報|業績公告|有限公司|綜合財務狀況表|簡明綜合財務狀況表|綜合資產負債表|簡明綜合資產負債表|財務狀況表|於二零|於20\d{2}|於(?:十?[一二]|三|六|九)月|未經審核|經審核|附註|人民幣|港幣|港元|美元|百萬元|千元|（百萬元）|\(百萬元\)|^(?:二零[零〇一二三四五六七八九]{2}|20\d{2})年?$|^(?:十?[一二]|三|六|九)月(?:三十一?|二十[一-九])日$"
+)
+_HK_NOTE_REF_ONLY_RE = re.compile(r"^\d{1,2}(?:\([a-z0-9]+\))?$", re.I)
+_HK_BARE_PAGE_NUM_RE = re.compile(r"^\d{1,4}$")
+_HK_PCT_TABLE_HDR_RE = re.compile(
+    r"(?:人民幣|人民币|港幣|港元|美元|RMB|HK\$|US\$|USD)\s*[%％]",
+    re.IGNORECASE,
+)
+
+
+def _is_page_number_line(lines: Sequence[str], idx: int) -> bool:
+    """Return True if `lines[idx]` is a bare page number adjacent to running/page-break headers."""
+    s = lines[idx].strip()
+    if not _HK_BARE_PAGE_NUM_RE.match(s):
+        return False
+    val = int(s)
+    if val < 1 or val > 2000:
+        return False
+    if idx > 0 and _numeric_tokens(lines[idx - 1].strip()):
+        return False
+    if idx + 1 < len(lines) and _numeric_tokens(lines[idx + 1].strip()):
+        return False
+    nearby_nonempty: list[str] = []
+    for direction in (-1, 1):
+        found = 0
+        for step in range(1, 5):
+            pos = idx + direction * step
+            if pos < 0 or pos >= len(lines):
+                break
+            st = lines[pos].strip()
+            if not st:
+                continue
+            nearby_nonempty.append(st)
+            found += 1
+            if found >= 2:
+                break
+    return any(_HK_PAGE_BREAK_NEIGHBOR_RE.search(st) for st in nearby_nonempty)
+
+
+def _is_year_header_block(lines: Sequence[str], block: Sequence[tuple[int, str]]) -> bool:
+    """Return True if a pure-numeric block represents calendar year column headers (e.g. 2025 / 2024)."""
+    if not block:
+        return False
+    if not all(_YEAR_LIKE_RE.match(tok.strip()) for _ln, tok in block):
+        return False
+    years = [int(tok.strip()) for _ln, tok in block]
+    if any(abs(years[k] - years[k + 1]) == 1 for k in range(len(years) - 1)):
+        return True
+    lo = max(0, block[0][0] - 4)
+    hi = min(len(lines), block[-1][0] + 5)
+    window = "\n".join(lines[lo:hi])
+    return bool(re.search(r"百萬元|千元|附註|綜合財務狀況表|綜合資產負債表", window))
+
+
+def _prev_has_num_or_dash(lines: Sequence[str], before_idx: int) -> bool:
+    """Return True if the nearest non-empty, non-note-ref line before `before_idx` carries a digit or dash."""
+    for pos in range(before_idx - 1, max(-1, before_idx - 10), -1):
+        st = lines[pos].strip()
+        if not st or _HK_NOTE_REF_ONLY_RE.match(st):
+            continue
+        return bool(_NUM_RE.search(st) or st in ("–", "—", "-", "－"))
+    return False
 
 
 def _extract_hk_section_total_from_doc(
@@ -1989,36 +2061,100 @@ def _extract_hk_section_total_from_doc(
         if header_idx is None:
             continue
 
-        last_numeric: Optional[int] = None
-        for idx in range(header_idx + 1, min(header_idx + 120, len(doc.lines))):
+        blocks: list[list[tuple[int, str]]] = []
+        cur_block: list[tuple[int, str]] = []
+        seen_item_label = False
+
+        def _flush_block() -> None:
+            nonlocal cur_block
+            if cur_block:
+                blocks.append(cur_block)
+                cur_block = []
+
+        for idx in range(header_idx + 1, min(header_idx + 160, len(doc.lines))):
             stripped = doc.lines[idx].strip()
             if not stripped:
+                _flush_block()
                 continue
             if any(stripped.startswith(hint) for hint in stop_hints):
+                _flush_block()
                 break
+            if _is_page_number_line(doc.lines, idx):
+                _flush_block()
+                continue
             tokens = _numeric_tokens(stripped)
-            if tokens and abs(_parse_amount_token(tokens[0]) or 0.0) >= 100:
-                last_numeric = idx
-        if last_numeric is None:
+            if not tokens:
+                _flush_block()
+                if not _HK_NOTE_REF_ONLY_RE.match(stripped) and not _HK_BS_HEADER_META_RE.search(stripped):
+                    seen_item_label = True
+                continue
+            if len(tokens) >= 2:
+                _flush_block()
+                blocks.append([(idx, t) for t in tokens])
+            else:
+                cur_block.append((idx, tokens[0]))
+        _flush_block()
+
+        if not seen_item_label or not blocks:
             continue
 
-        tokens = _numeric_tokens(doc.lines[last_numeric])
-        picked_tok = tokens[col_index] if col_index < len(tokens) else tokens[0]
+        valid_blocks: list[list[tuple[int, str]]] = []
+        for blk in blocks:
+            if _is_year_header_block(doc.lines, blk):
+                continue
+            if all(abs(_parse_amount_token(t) or 0.0) < 100 for _ln, t in blk):
+                continue
+            valid_blocks.append(blk)
+        if not valid_blocks:
+            continue
+
+        col_counts: dict[int, int] = {}
+        for blk in valid_blocks:
+            if 2 <= len(blk) <= 4:
+                col_counts[len(blk)] = col_counts.get(len(blk), 0) + 1
+        if col_counts:
+            expected_cols = max(col_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        else:
+            expected_cols = max(2, col_index + 1)
+
+        chosen: Optional[tuple[int, str]] = None
+        for blk in reversed(valid_blocks):
+            cand = blk
+            if (
+                expected_cols in (2, 3, 4)
+                and len(cand) == 2 * expected_cols
+                and not _prev_has_num_or_dash(doc.lines, cand[0][0])
+            ):
+                cand = cand[-expected_cols:]
+            elif len(cand) >= 5:
+                continue
+            elif not _prev_has_num_or_dash(doc.lines, cand[0][0]):
+                continue
+            picked_idx, picked_tok = cand[col_index] if col_index < len(cand) else cand[0]
+            raw_val = _parse_amount_token(picked_tok)
+            if raw_val is None or abs(raw_val) < 100:
+                continue
+            chosen = (picked_idx, picked_tok)
+            break
+        if chosen is None:
+            continue
+
+        picked_idx, picked_tok = chosen
         raw_val = _parse_amount_token(picked_tok)
         if raw_val is None:
             continue
         unit_scale = _detect_unit_scale(
             doc.lines,
-            last_numeric,
+            picked_idx,
             dominant_scale=doc.dominant_unit_scale,
         )
         value_mn = abs(round((raw_val * unit_scale) / 1e6, 4))
-        src_l = doc.src_line_1based(last_numeric)
+        src_l = doc.src_line_1based(picked_idx)
         source = {
             "tier": "L1",
             "file": rel_file,
             "line": src_l,
-            "quote": _make_quote(doc.lines[last_numeric]),
+            "quote": _make_quote(doc.lines[picked_idx]),
         }
         note = (
             f"资产负债表小节合计（原表无科目名，取「{header_hints[0]}」段内合计行 "
@@ -2907,38 +3043,65 @@ def _extract_hk_bs_multi_sum_from_doc(
             m = row_re.match(s)
             if not m:
                 continue
-            nums: list[float] = []
+            col_vals: list[tuple[float, int]] = []
             for tok in _NUM_RE.findall(s[m.end() :]):
                 clean_tok = tok.strip()
                 if "," not in clean_tok and "." not in clean_tok and clean_tok.isdigit() and len(clean_tok) <= 2:
                     continue
                 pv = _parse_amount_token(clean_tok)
                 if pv is not None:
-                    nums.append(pv)
-            src_idx = idx
-            if not nums:
-                # PyMuPDF often splits label and numeric columns onto following lines.
-                for j in range(idx + 1, min(line_to + 1, idx + 5)):
+                    col_vals.append((pv, idx))
+            if not col_vals:
+                # PyMuPDF often splits label and numeric columns onto following lines (one cell per line).
+                for j in range(idx + 1, min(line_to + 1, idx + 8)):
                     sj = doc.lines[j].strip()
                     if not sj:
+                        if col_vals:
+                            break
                         continue
-                    if re.fullmatch(r"\d{1,2}(?:\([a-z0-9]+\))?", sj, re.I):
+                    if not col_vals and _HK_NOTE_REF_ONLY_RE.match(sj):
                         continue
-                    if _CJK_RE.search(sj) and not re.search(r"(?:附[註注]|二零|人民幣|港幣|港元|美元|百萬元|千元)", sj):
-                        break
-                    for tok in _NUM_RE.findall(sj):
-                        clean_tok = tok.strip()
-                        if "," not in clean_tok and "." not in clean_tok and clean_tok.isdigit() and len(clean_tok) <= 2:
+                    if sj in ("–", "—", "-", "－"):
+                        if col_vals:
+                            col_vals.append((0.0, j))
                             continue
+                        has_next_num = False
+                        for k in range(j + 1, min(line_to + 1, j + 4)):
+                            sk = doc.lines[k].strip()
+                            if not sk:
+                                continue
+                            has_next_num = bool(_NUM_RE.search(sk) or sk in ("–", "—", "-", "－"))
+                            break
+                        if has_next_num:
+                            col_vals.append((0.0, j))
+                            continue
+                        break
+                    if _CJK_RE.search(sj) or re.search(r"[A-Za-z]", sj):
+                        if not col_vals and re.search(r"(?:附[註注]|二零|人民幣|港幣|港元|美元|百萬元|千元)", sj):
+                            continue
+                        break
+                    row_nums: list[tuple[float, int]] = []
+                    for m_tok in _NUM_RE.finditer(sj):
+                        after = sj[m_tok.end() : m_tok.end() + 2]
+                        if after and after[0] in ("%", "％"):
+                            continue
+                        clean_tok = m_tok.group(0).strip()
                         pv = _parse_amount_token(clean_tok)
                         if pv is not None:
-                            nums.append(pv)
-                    if nums:
-                        src_idx = j
+                            row_nums.append((pv, j))
+                    if not row_nums:
+                        if col_vals:
+                            break
+                        continue
+                    if len(row_nums) >= 2:
+                        col_vals.extend(row_nums)
                         break
-            if not nums:
+                    col_vals.append(row_nums[0])
+                    if len(col_vals) >= 6:
+                        break
+            if not col_vals:
                 continue
-            picked_num = nums[col_index] if col_index < len(nums) else nums[0]
+            picked_num, src_idx = col_vals[col_index] if col_index < len(col_vals) else col_vals[0]
             val = abs(picked_num)
             if val < 1.0:
                 continue
@@ -2966,6 +3129,12 @@ def _extract_hk_bs_multi_sum_from_doc(
     return None, f"原文 {rel_file} 未匹配到 {field_name} 对应 BS 科目行"
 
 
+_HK_CUM_HDR_TRIGGER_RE = re.compile(
+    r"截至|months?\s+ended|years?\s+ended|止\s*[3三6六9九]\s*[個个]?月|止年度|^\d{1,2}\s*財務成本",
+    re.IGNORECASE,
+)
+
+
 def _extract_hk_cumulative_row_from_doc(
     doc: _Text,
     rel_file: str,
@@ -2975,26 +3144,39 @@ def _extract_hk_cumulative_row_from_doc(
     join_next_line: bool = False,
     abs_val: bool = True,
 ) -> tuple[Optional[ExtractionHit], Optional[str]]:
-    """Extract YTD/annual column value for HK note/summary rows (supports 4/5-col & 3M vs 9M separate tables)."""
+    """Extract YTD/annual column value for HK note/summary rows (supports 4/5-col, vertical cells & 3M vs 9M)."""
     if not doc.lines:
         return None, f"原文 {rel_file} 为空"
+    is_spans, has_is_anchor = _find_hk_statement_spans(doc, _HK_INCOME_HINTS)
+    is_line_ranges: list[tuple[int, int]] = (
+        [(doc.line_of(sp_s), doc.line_of(sp_e)) for sp_s, sp_e in is_spans]
+        if has_is_anchor
+        else []
+    )
     cands: list[tuple[int, int, float, int, str, bool]] = []
     for i, raw in enumerate(doc.lines):
         s = raw.strip()
         if not s or "。" in s or re.search(r"[\.·…]{3,}\s*\d+$", s):
             continue
-        match_str = s
-        if join_next_line:
-            parts = [s]
+        m = label_re.match(s)
+        label_end_line = i
+        tail = s[m.end() :] if m is not None else ""
+        if m is None and join_next_line:
+            next_idx: Optional[int] = None
             for j in range(i + 1, min(len(doc.lines), i + 5)):
                 sj = doc.lines[j].strip()
                 if sj:
-                    parts.append(sj)
-                    if len(parts) >= 2:
-                        break
-            match_str = re.sub(r"\s+", " ", " ".join(parts))
-        m = label_re.match(match_str)
-        if not m:
+                    next_idx = j
+                    break
+            if next_idx is not None:
+                sj = doc.lines[next_idx].strip()
+                match_str = re.sub(r"\s+", " ", f"{s} {sj}")
+                m = label_re.match(match_str)
+                if m is not None:
+                    label_end_line = next_idx
+                    offset_in_next = m.end() - (len(s) + 1)
+                    tail = sj[max(0, offset_in_next) :]
+        if m is None:
             continue
         # Skip rows inside IFRS/GAAP reconciliation appendix tables
         near_ctx = "\n".join(doc.lines[max(0, i - 30) : i])
@@ -3002,10 +3184,7 @@ def _extract_hk_cumulative_row_from_doc(
             r"綜合利潤|綜合收益表|綜合損益表|Consolidated\s+Statements?\s+of\s+Income", near_ctx, re.I
         ):
             continue
-        num_line = s
-        src_line = i
-        tail = s[m.end():] if m.end() <= len(s) else ""
-        nums_raw: list[float] = []
+        col_vals: list[tuple[float, int]] = []
         for m_num in _NUM_RE.finditer(tail):
             after = tail[m_num.end() : m_num.end() + 2]
             if after and after[0] in ("%", "％"):
@@ -3015,68 +3194,197 @@ def _extract_hk_cumulative_row_from_doc(
                 continue
             pv = _parse_amount_token(tok)
             if pv is not None:
-                nums_raw.append(pv)
-        if not nums_raw and join_next_line:
-            for j in range(i + 1, min(len(doc.lines), i + 5)):
+                col_vals.append((pv, label_end_line))
+        if not col_vals and join_next_line:
+            for j in range(label_end_line + 1, min(len(doc.lines), label_end_line + 13)):
                 sj = doc.lines[j].strip()
-                if not sj or re.fullmatch(r"\d{1,2}(?:\([a-z0-9]+\))?", sj, re.I):
+                if not sj:
+                    if col_vals:
+                        break
                     continue
+                if not col_vals and _HK_NOTE_REF_ONLY_RE.match(sj):
+                    nxt_fmt = False
+                    for k in range(j + 1, min(len(doc.lines), j + 4)):
+                        sk = doc.lines[k].strip()
+                        if not sk:
+                            continue
+                        nxt_fmt = bool(
+                            re.search(r"\(\s*\d|\d,\d|\d+\.\d|-\d", sk)
+                        )
+                        break
+                    if nxt_fmt:
+                        continue
+                if sj in ("–", "—", "-", "－"):
+                    if col_vals:
+                        col_vals.append((0.0, j))
+                        continue
+                    nxt_num = False
+                    for k in range(j + 1, min(len(doc.lines), j + 4)):
+                        sk = doc.lines[k].strip()
+                        if not sk:
+                            continue
+                        nxt_num = bool(_numeric_tokens(sk))
+                        break
+                    if nxt_num:
+                        col_vals.append((0.0, j))
+                        continue
+                    break
+                if _CJK_RE.search(sj) or re.search(r"[A-Za-z]", sj) or sj.endswith(("%", "％")):
+                    break
+                row_nums: list[tuple[float, int]] = []
                 for m_num in _NUM_RE.finditer(sj):
                     after = sj[m_num.end() : m_num.end() + 2]
                     if after and after[0] in ("%", "％"):
                         continue
                     tok = m_num.group(0).strip()
-                    if "," not in tok and "." not in tok and tok.isdigit() and len(tok) <= 2:
-                        continue
                     pv = _parse_amount_token(tok)
                     if pv is not None:
-                        nums_raw.append(pv)
-                if nums_raw:
-                    num_line = sj
-                    src_line = j
+                        row_nums.append((pv, j))
+                if not row_nums:
+                    if col_vals:
+                        break
+                    continue
+                if len(row_nums) >= 2:
+                    col_vals.extend(row_nums)
                     break
-        if not nums_raw:
+                col_vals.append(row_nums[0])
+                if len(col_vals) >= 8:
+                    break
+        if not col_vals:
             continue
-        # Walk upward up to 50 lines to find the closest explicit period table header
+
+        matched_is_range = next(((a, b) for a, b in is_line_ranges if a <= i <= b), None)
+        in_primary_is = matched_is_range is not None
+
+        # Walk upward up to 120 lines to find the closest explicit period table header
         hdr_slice: list[str] = []
-        for hk in range(i - 1, max(-1, i - 51), -1):
+        hdr_anchor: Optional[int] = None
+        for hk in range(i - 1, max(-1, i - 121), -1):
             hl = doc.lines[hk].strip()
-            if hl and ("截至" in hl or "months ended" in hl.lower() or "years ended" in hl.lower()) and any(
-                tok in hl.lower()
-                for tok in ("三個月", "三个月", "3個月", "六個月", "六个月", "6個月", "九個月", "九个月", "9個月", "年度", "十二個月", "months ended", "years ended")
-            ):
-                hdr_slice = list(doc.lines[max(0, hk - 1) : min(i, hk + 4)])
+            if not hl:
+                continue
+            if _HK_CUM_HDR_TRIGGER_RE.search(hl):
+                if (
+                    ("截至" in hl or "months ended" in hl.lower() or "years ended" in hl.lower())
+                    and not any(
+                        tok in hl.lower()
+                        for tok in (
+                            "三個月", "三个月", "3個月", "六個月", "六个月", "6個月",
+                            "九個月", "九个月", "9個月", "年度", "十二個月", "months ended", "years ended",
+                        )
+                    )
+                ):
+                    # Split vertical header like 「截至2026年」/「9月30日」/「止3個月」
+                    sub_join = " ".join(
+                        doc.lines[k].strip() for k in range(hk, min(i, hk + 4)) if doc.lines[k].strip()
+                    )
+                    if not any(
+                        tok in sub_join.lower()
+                        for tok in (
+                            "三個月", "三个月", "3個月", "六個月", "六个月", "6個月",
+                            "九個月", "九个月", "9個月", "年度", "十二個月", "months ended", "years ended",
+                        )
+                    ):
+                        continue
+                hdr_anchor = hk
                 break
-        if not hdr_slice:
+        if hdr_anchor is not None:
+            top = hdr_anchor
+            if not re.search(
+                r"未經審核綜合利潤|綜合利潤|Consolidated\s+Statements?",
+                doc.lines[hdr_anchor].strip(),
+                re.I,
+            ):
+                for uk in range(hdr_anchor - 1, max(-1, hdr_anchor - 17), -1):
+                    ul = doc.lines[uk].strip()
+                    if not ul:
+                        continue
+                    if "。" in ul or "；" in ul or _HK_PCT_TABLE_HDR_RE.search(ul):
+                        break
+                    if _HK_DATA_LINE_RE.search(ul) and not re.search(
+                        r"截至|止\s*[3三6六9九]|months?\s+ended|years?\s+ended|人民幣|人民币|美元|港幣|港元|\bRMB\b|\bUSD\b|million|thousand",
+                        ul,
+                        re.I,
+                    ):
+                        break
+                    top = uk
+                    if re.search(r"未經審核綜合利潤|綜合利潤|Consolidated\s+Statements?", ul, re.I):
+                        break
+            bot = hdr_anchor + 1
+            for dk in range(hdr_anchor + 1, min(i, hdr_anchor + 25)):
+                dl = doc.lines[dk].strip()
+                if not dl:
+                    bot = dk + 1
+                    continue
+                if _HK_DATA_LINE_RE.search(dl) and not re.search(
+                    r"截至|止\s*[3三6六9九]|months?\s+ended|years?\s+ended|人民幣|人民币|美元|港幣|港元|\bRMB\b|\bUSD\b|million|thousand",
+                    dl,
+                    re.I,
+                ):
+                    break
+                bot = dk + 1
+            hdr_slice = list(doc.lines[top:bot])
+        elif matched_is_range is not None:
+            sp_from, sp_to = matched_is_range
+            for dk in range(sp_from, min(sp_to, sp_from + 28, len(doc.lines) - 1) + 1):
+                dl = doc.lines[dk].strip()
+                if not dl:
+                    continue
+                if dk > sp_from and _HK_DATA_LINE_RE.search(dl) and not re.search(
+                    r"截至|止\s*[3三6六9九]|months?\s+ended|years?\s+ended|人民幣|人民币|美元|港幣|港元|\bRMB\b|\bUSD\b|million|thousand",
+                    dl,
+                    re.I,
+                ):
+                    break
+                hdr_slice.append(dl)
+        else:
             hdr_slice = list(doc.lines[max(0, i - 35) : i])
+
         hdr_win = "\n".join(hdr_slice)
+        pre_ctx = "\n".join(doc.lines[max(0, i - 10) : i])
+        if (
+            _HK_PCT_TABLE_HDR_RE.search(hdr_win)
+            or "佔收入合計的百分比" in pre_ctx
+            or "百分比列示" in pre_ctx
+        ):
+            continue
+
         plan_col, is_3m_only = _col_plan_from_header_lines(hdr_slice, is_income=True, window_fallback=hdr_win)
         has_3m = bool(_HK_3M_HDR_RE.search(hdr_win))
         has_cum = bool(re.search(r"九個月|九个月|9個月|六個月|六个月|6個月|six\s+months?\s+ended|nine\s+months?\s+ended", hdr_win, re.I))
         has_fy = bool(re.search(r"年度|十二個月|全年|years?\s+ended", hdr_win, re.I))
         ccys = _extract_col_currencies(hdr_win)
-        if len(ccys) >= 3 and ccys[-1] == "USD" and ccys[0] != "USD" and plan_col < len(nums_raw):
-            picked = nums_raw[plan_col]
-        elif len(nums_raw) >= 5 and has_3m and (has_cum or has_fy):
-            picked = nums_raw[3]
-        elif len(nums_raw) == 4 and has_3m and (has_cum or has_fy):
-            picked = nums_raw[2]
-        elif plan_col > 0 and plan_col < len(nums_raw):
-            picked = nums_raw[plan_col]
+        n_cols = len(col_vals)
+        if len(ccys) >= 3 and ccys[-1] == "USD" and ccys[0] != "USD" and plan_col < n_cols:
+            pick_idx = plan_col
+        elif n_cols >= 5 and has_3m and (has_cum or has_fy):
+            pick_idx = 3
+        elif n_cols == 4 and has_3m and (has_cum or has_fy):
+            pick_idx = 2
+        elif 0 < plan_col < n_cols:
+            pick_idx = plan_col
         else:
-            picked = nums_raw[0]
+            pick_idx = 0
+        picked, picked_line = col_vals[pick_idx]
         if abs_val:
             picked = abs(picked)
         if abs(picked) < 1.0:
             continue
         unit_scale = _detect_unit_scale(
             doc.lines,
-            src_line,
+            picked_line,
             dominant_scale=doc.dominant_unit_scale,
         )
         val_mn = round((picked * unit_scale) / 1e6, 4)
-        prio = 2 if (has_cum or has_fy) else (0 if has_3m else 1)
-        cands.append((prio, -i, val_mn, src_line, num_line, is_3m_only))
+        if in_primary_is and (has_cum or has_fy or not has_3m):
+            prio = 3
+        elif has_cum or has_fy:
+            prio = 2
+        elif not has_3m:
+            prio = 1
+        else:
+            prio = 0
+        cands.append((prio, -i, val_mn, picked_line, doc.lines[picked_line].strip(), is_3m_only))
     if not cands:
         return None, f"原文 {rel_file} 未匹配到 {field_name} 对应科目行"
     cands.sort(reverse=True)
@@ -3165,6 +3473,7 @@ def _extract_one_field_from_doc(
                 rel_file,
                 field_name="capital_expenditure_accrual",
                 label_re=re.compile(r"^資本開支\s*(?:\([a-z]\))?(?:\s|$)"),
+                join_next_line=True,
                 abs_val=True,
             )
         if fname == "non_ifrs_net_profit":

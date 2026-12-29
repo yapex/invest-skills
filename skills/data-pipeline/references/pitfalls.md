@@ -5,7 +5,7 @@
 1. **本位币与 HKD 污染**：`westock` 港股三表常按期末汇率折算成 `HKD`，与年报原币（`CNY`/`USD`）差 3%–15%。**防线**：`detect_filing_currency()` 识别年报原币，丢弃跨币种 HKD L2 财务值，用 `fx_direct` 折算 `pe_ttm`；无年报回落才带 `HK_FX_NOTE`。
 2. **毒字段 `TotalAccountReceivable`**：混入预付与其他应收。**防线**：`POISON_KEYS_HK` 屏蔽，改由 L1 原件提取贸易应收。
 3. **港股词表独立**：`ProfitToShareholders` 归母、`EarningAfterTax` 净利、`OperatingIncome` 营收、`Tax` 税项；集中维护于 `_MARKET_SOURCE_KEYS`。
-4. **小节裸数字与前缀**：腾讯式小计为裸数字行；正则用 `(?<!非)流動資產合計` 防误命中非流动资产；`parent_equity` 用 `total_equity − minority_interest_equity` 补齐；改规则必升 `PARSER_VERSION`。
+4. **小节裸数字、纵排多列与前缀**：腾讯式小计为裸数字行且 PyMuPDF 常一格一行纵排；连续纵排数字按 `col_index` 取值并过滤跨页页码/年份列头/10 年摘要；正则用 `(?<!非)流動資產合計` 防误命中非流动资产；`parent_equity` 用 `total_equity − minority_interest_equity` 补齐；改规则必升 `PARSER_VERSION`。
 5. **6 项必回 L1 + CapEx 两行**：CapEx（`HK_CAPEX_LINE_PATTERNS` 物业设备+无形资产两行加总，差约 16%）、贸易应收、有息负债、期末股本、已付股息、回购须由 `filings_fallback` 从覆盖期次年/中报原件提取（10 年序列需 ~10 份年报），`_L1_OVERRIDE_FIELDS["hk"]` 强制覆盖 L2。
 6. **行情与代码差异**：腾讯 `qt.gtimg.cn` 港股总市值在 `[44]`（`[37]` 是成交量）；`ifind_mcp` 内部将 5 位代码转 4 位（`0700.HK`）再统一返回 5 位。
 

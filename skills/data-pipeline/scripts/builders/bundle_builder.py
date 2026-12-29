@@ -170,6 +170,12 @@ _DERIVED_IDENTITIES: tuple[tuple[str, tuple[str, str], str, bool], ...] = (
     ),
     (
         "gross_profit",
+        ("operating_revenue", "operating_cost"),
+        "operating_revenue - operating_cost",
+        False,
+    ),
+    (
+        "gross_profit",
         ("total_revenue", "operating_cost"),
         "total_revenue - operating_cost",
         False,
@@ -248,6 +254,7 @@ def _derive_identity_fields(fields: dict[str, dict[str, Any]]) -> list[str]:
             entry["values"][period] = {
                 "value": value,
                 "period_end": lcell.get("period_end"),
+                "derived": True,
                 "source": src,
             }
             existing = entry["values"]

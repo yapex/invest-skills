@@ -25,7 +25,7 @@
 
 ## 三、Filings-First L1 解析与对账
 
-- **港股小节合计**（`_extract_hk_section_total_from_doc`）：锚定小节标题区取末条纯数字行兜底，正则必带否定后顾 `(?<!非)`（防「非流動資產合計」误命中「流動資產合計」）；**改解析规则必升 `PARSER_VERSION`**。
+- **港股小节合计与纵排多列**（`_extract_hk_section_total_from_doc` / `_extract_hk_cumulative_row_from_doc` / `_extract_hk_bs_multi_sum_from_doc`）：连续纵排数字按 `col_index` 取值（禁末行/首行截断），过滤跨页页码/年份列头/无小计明细/10 年摘要/`%` 占比概要表，正则必带否定后顾 `(?<!非)`；**改解析规则必升 `PARSER_VERSION`**。
 - **A/H 全三大表与 `L1ParseCache`**：自动识别元/千元/万元/百万元/亿元归 `{CCY}_mn`，按 `(abs_path, mtime_ns, size, parser_version)` 缓存至 `l1_parsed/`；港股 `detect_filing_currency()` 识别原币（`CNY`/`USD`），丢弃跨币种 HKD L2 数值。
 - **覆盖与对账**：`_apply_l1_filings_first()` 以 L1 覆盖 L2（同币种相对偏差 >2%，港股 CapEx 除外，写 `manifest.json` `reconciliation_warnings`）；L1.5 电话会写入 `transcript_index`。
 

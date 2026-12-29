@@ -699,3 +699,484 @@ def test_sec_xbrl_earliest_disclosed_at_and_us_derived_operating_profit() -> Non
     assert fields["operating_profit"]["values"]["FY2025"]["value"] == 3702.0
     assert fields["operating_profit"]["values"]["FY2025"]["source"]["derived"] == "gross_profit - sga_expense"
     assert fields["operating_profit"]["values"]["FY2024"]["value"] == 6500.0  # reported value never overwritten
+
+
+def test_detect_filing_currency_prefers_hkd_unit_clause_over_broad_rmb_mentions() -> None:
+    from builders.filings_fallback import detect_filing_currency
+
+    text = (
+        "（除另有註明外，於本公告中的財務數字均以港元為單位）\n"
+        "滬深港通北向交易人民幣2,124億元。\n"
+        "雙櫃台人民幣計價股份與人民幣債券結算量持續上升。\n"
+        "人民幣外匯期貨成交量創新高，人民幣存款增加。\n"
+    )
+    assert detect_filing_currency(text) == "HKD"
+
+
+def test_hkex_q3_statement_header_unit_scale_detected_as_million() -> None:
+    from builders.filings_fallback import _UNIT_ANY_RE, _scale_of_unit_match
+
+    header = "| | 截至2026年9月30日止九個月百萬元 | 截至2025年9月30日止九個月百萬元 |"
+    match = _UNIT_ANY_RE.search(header)
+    assert match is not None
+    assert _scale_of_unit_match(match) == 1e6
+
+
+def test_derive_identity_fields_prefers_operating_revenue_and_marks_derived_true() -> None:
+    from builders.bundle_builder import _derive_identity_fields
+
+    fields: dict[str, dict[str, Any]] = {
+        "total_revenue": {
+            "unit": "CNY_mn",
+            "cumulative": True,
+            "values": {
+                "FY2026Q3": {
+                    "value": 133283.6525,
+                    "period_end": "2026-09-30",
+                    "source": {"tier": "L1", "file": "600519_q3.txt", "line": 605},
+                }
+            },
+        },
+        "operating_revenue": {
+            "unit": "CNY_mn",
+            "cumulative": True,
+            "values": {
+                "FY2026Q3": {
+                    "value": 130970.7436,
+                    "period_end": "2026-09-30",
+                    "source": {"tier": "L1", "file": "600519_q3.txt", "line": 608},
+                }
+            },
+        },
+        "operating_cost": {
+            "unit": "CNY_mn",
+            "cumulative": True,
+            "values": {
+                "FY2026Q3": {
+                    "value": 13645.7189,
+                    "period_end": "2026-09-30",
+                    "source": {"tier": "L1", "file": "600519_q3.txt", "line": 619},
+                }
+            },
+        },
+    }
+    derived = _derive_identity_fields(fields)
+    assert any("operating_revenue - operating_cost" in d for d in derived)
+    cell = fields["gross_profit"]["values"]["FY2026Q3"]
+    assert cell["value"] == pytest.approx(117325.0247, abs=1e-4)
+    assert cell["derived"] is True
+    assert cell["source"]["derived"] == "operating_revenue - operating_cost"
+
+
+def test_hk_vertical_section_totals_pick_current_col_and_ignore_page_numbers() -> None:
+    from builders.filings_fallback import _compact, _extract_hk_section_total_from_doc
+
+    lines = [
+        "簡明綜合財務狀況表",
+        "於二零二六年九月三十日",
+        "未經審核",
+        "經審核",
+        "二零二六年",
+        "二零二五年",
+        "九月三十日",
+        "十二月三十一日",
+        "附註",
+        "人民幣百萬元",
+        "人民幣百萬元",
+        "資產",
+        "非流動資產",
+        " 物業、設備及器材",
+        "242,500",
+        "149,905",
+        " 定期存款",
+        "41,215",
+        "70,302",
+        " ",
+        "1,638,573",
+        "1,443,526",
+        " ",
+        "流動資產",
+        " 存貨",
+        "727",
+        "530",
+        " 現金及現金等價物",
+        "231,717",
+        "141,041",
+        " ",
+        "708,144",
+        "595,460",
+        " ",
+        "資產總額",
+        "2,346,717",
+        "2,038,986",
+        "負債",
+        "非流動負債",
+        " 借款",
+        "291,379",
+        "208,369",
+        " 遞延收入",
+        "1,994",
+        "2,210",
+        " ",
+        "385,170",
+        "330,190",
+        "",
+        "二零二五年年報",
+        "133",
+        "簡明綜合財務狀況表",
+        "於二零二五年十二月三十一日",
+        "2025",
+        "2024",
+        "附註",
+        "人民幣百萬元",
+        "人民幣百萬元",
+        "流動負債",
+        " 應付賬款",
+        "199,176",
+        "121,127",
+        " 遞延收入",
+        "129,400",
+        "110,309",
+        " ",
+        "543,416",
+        "412,751",
+        " ",
+        "負債總額",
+        "1,048,773",
+        "797,921",
+    ]
+    doc = _compact(lines, is_markdown=False)
+    expected = {
+        "non_current_assets": (1_638_573.0, "1,638,573"),
+        "current_assets": (708_144.0, "708,144"),
+        "non_current_liabilities": (385_170.0, "385,170"),
+        "current_liabilities": (543_416.0, "543,416"),
+    }
+    for field, (want_val, want_tok) in expected.items():
+        hit, err = _extract_hk_section_total_from_doc(doc, field, "hk00700/2026_q3.txt")
+        assert err is None and hit is not None, (field, err)
+        assert hit.value_mn == pytest.approx(want_val), (field, hit.value_mn, want_val)
+        want_line = lines.index(want_tok) + 1
+        assert hit.source["line"] == want_line, (field, hit.source["line"], want_line)
+
+
+def test_hk_section_total_rejects_summary_table_and_unsubtotaled_vertical_section() -> None:
+    from builders.filings_fallback import _compact, _extract_hk_section_total_from_doc
+
+    summary_lines = [
+        "綜合財務狀況表",
+        "（百萬元）",
+        "非流動資產",
+        "33,554",
+        "28,053",
+        "24,977",
+        "23,573",
+        "24,235",
+        "23,413",
+        "23,856",
+        "20,165",
+        "19,586",
+        "19,508",
+        "流動資產",
+        "547,221",
+        "353,576",
+        "316,202",
+        "382,478",
+        "375,069",
+        "375,693",
+        "255,195",
+        "235,783",
+        "298,018",
+        "227,810",
+        "流動負債",
+        "(518,875) (324,525) (286,511) (352,948) (345,964) (346,334) (230,937) (213,581) (278,566) (210,688)",
+        "非流動負債",
+        "(3,171)",
+        "(2,697)",
+        "(2,872)",
+        "(3,004)",
+        "(3,430)",
+        "(3,536)",
+        "(3,613)",
+        "(1,464)",
+        "(1,663)",
+        "(4,246)",
+        "股本權益總額",
+        "58,729",
+    ]
+    summary_doc = _compact(summary_lines, is_markdown=False)
+    for field in ("non_current_assets", "current_assets", "current_liabilities", "non_current_liabilities"):
+        hit, _err = _extract_hk_section_total_from_doc(summary_doc, field, "hk00388/2025_an.txt")
+        assert hit is None, (field, hit)
+
+    unsubtotaled_lines = [
+        "綜合財務狀況表",
+        "於二零二五年十二月三十一日",
+        "人民幣百萬元",
+        "非流動資產",
+        " 物業、設備及器材",
+        "50,000",
+        "40,000",
+        " 商譽",
+        "10,000",
+        "9,000",
+        "流動資產",
+        " 存貨",
+        "500",
+        "400",
+        "資產總額",
+        "60,500",
+        "49,400",
+    ]
+    unsub_doc = _compact(unsubtotaled_lines, is_markdown=False)
+    hit_nca, _err_nca = _extract_hk_section_total_from_doc(unsub_doc, "non_current_assets", "hk00001/2025_an.txt")
+    assert hit_nca is None, hit_nca
+
+
+def test_hk_vertical_5col_and_4col_cumulative_interest_and_accrual_capex() -> None:
+    from builders.filings_fallback import extract_hk_field_from_text
+
+    q3_lines = [
+        "其他財務資料",
+        "未經審核",
+        "未經審核",
+        "截至下列日期止三個月",
+        "截至下列日期止九個月",
+        "二零二六年",
+        "九月三十日",
+        "二零二六年",
+        "六月三十日",
+        "二零二五年",
+        "九月三十日",
+        "二零二六年",
+        "九月三十日",
+        "二零二五年",
+        "九月三十日",
+        "（人民幣百萬元，另有指明者除外）",
+        "EBITDA (a)",
+        "79,439",
+        "85,776",
+        "80,357",
+        "249,382",
+        "233,641",
+        "利息及相關開支",
+        "3,672",
+        "3,212",
+        "3,206",
+        "10,018",
+        "10,133",
+        "資本開支(d)",
+        "81,433",
+        "52,784",
+        "12,983",
+        "166,153",
+        "59,566",
+    ]
+    q3_text = "\n".join(q3_lines)
+    hit_ie, err_ie = extract_hk_field_from_text(q3_text, "interest_expense", "hk00700/2026_q3.txt")
+    assert err_ie is None and hit_ie is not None, err_ie
+    assert hit_ie.value_mn == pytest.approx(10_018.0)
+    assert hit_ie.source["line"] == q3_lines.index("10,018") + 1
+
+    hit_cap, err_cap = extract_hk_field_from_text(q3_text, "capital_expenditure_accrual", "hk00700/2026_q3.txt")
+    assert err_cap is None and hit_cap is not None, err_cap
+    assert hit_cap.value_mn == pytest.approx(166_153.0)
+    assert hit_cap.source["line"] == q3_lines.index("166,153") + 1
+
+    an_lines = [
+        "其他財務資料",
+        "未經審核",
+        "截至下列日期止三個月",
+        "截至下列日期止年度",
+        "二零二五年",
+        "十二月三十一日",
+        "二零二五年",
+        "九月三十日",
+        "二零二四年",
+        "十二月三十一日",
+        "二零二五年",
+        "十二月三十一日",
+        "二零二四年",
+        "十二月三十一日",
+        "（人民幣百萬元，另有指明者除外）",
+        "利息及相關開支",
+        "3,323",
+        "3,206",
+        "3,340",
+        "13,456",
+        "12,447",
+    ]
+    hit_an, err_an = extract_hk_field_from_text("\n".join(an_lines), "interest_expense", "hk00700/2025_an.txt")
+    assert err_an is None and hit_an is not None, err_an
+    assert hit_an.value_mn == pytest.approx(13_456.0)
+
+    ir_lines = [
+        "10 財務成本",
+        "未經審核",
+        "未經審核",
+        "截至六月三十日止三個月",
+        "截至六月三十日止六個月",
+        "二零二六年",
+        "二零二五年",
+        "二零二六年",
+        "二零二五年",
+        "人民幣百萬元人民幣百萬元人民幣百萬元人民幣百萬元",
+        "利息及相關開支",
+        "3,212",
+        "3,541",
+        "6,346",
+        "6,927",
+    ]
+    hit_ir, err_ir = extract_hk_field_from_text("\n".join(ir_lines), "interest_expense", "hk00700/2026_ir.txt")
+    assert err_ir is None and hit_ir is not None, err_ir
+    assert hit_ir.value_mn == pytest.approx(6_346.0)
+
+
+def test_hk_usgaap_vertical_q3_mda_pct_table_and_english_prose_interest_expense() -> None:
+    from builders.filings_fallback import extract_hk_field_from_text
+
+    # Scenario A: 09961 vertical 4-col Q3 IS (>60 lines between split header and 利息支出)
+    q3_lines = [
+        "攜程集團有限公司",
+        "未經審核綜合利潤╱（虧損）表",
+        "（除股份及每股數據外，以百萬元列示）",
+        "截至2025年",
+        "9月30日",
+        "止3個月",
+        "截至2026年",
+        "6月30日",
+        "止3個月",
+        "截至2026年",
+        "9月30日",
+        "止3個月",
+        "截至2026年",
+        "9月30日",
+        "止3個月",
+        "人民幣",
+        "人民幣",
+        "人民幣",
+        "美元",
+        "（百萬元）",
+        "（百萬元）",
+        "（百萬元）",
+        "（百萬元）",
+        "淨營業收入合計",
+        "18,338",
+        "15,663",
+        "19,253",
+        "2,872",
+        "營業成本",
+        "(3,359)",
+        "(3,160)",
+        "(3,646)",
+        "(544)",
+    ]
+    for i in range(15):
+        q3_lines.extend([f"營業費用項目{i}", "100", "110", "120", "17"])
+    q3_lines.extend([
+        "利息支出",
+        "(183)",
+        "(117)",
+        "(93)",
+        "(14)",
+        "其他收入╱（支出）",
+        "17,032",
+        "(1,199)",
+        "152",
+        "23",
+    ])
+    hit_q3, err_q3 = extract_hk_field_from_text("\n".join(q3_lines), "interest_expense", "hk09961/2026_q3.txt")
+    assert err_q3 is None and hit_q3 is not None, err_q3
+    assert hit_q3.value_mn == pytest.approx(93.0)
+    assert hit_q3.is_single_quarter is True
+
+    # Scenario B: MD&A table with alternating % columns before audited income statement
+    mda_md = "\n".join([
+        "## 經營業績",
+        "下表載列所示期間我們綜合營運報表概要(按絕對金額及佔收入合計的百分比列示）。",
+        "截至12月31日止年度",
+        "<table><tr><td></td><td colspan=\"2\">2023年</td><td colspan=\"2\">2024年</td><td colspan=\"3\">2025年</td></tr>"
+        "<tr><td></td><td>人民幣</td><td>%</td><td>人民幣</td><td>%</td><td>人民幣</td><td>美元</td><td>%</td></tr>"
+        "<tr><td></td><td></td><td></td><td>(百萬元，百分比除外)</td><td></td><td></td><td></td><td></td></tr>"
+        "<tr><td>利息支出</td><td>(2,067)</td><td>(5)</td><td>(1,735)</td><td>(3)</td><td>(849)</td><td>(121)</td><td>(1)</td></tr></table>",
+        "香港，2026年4月28日",
+        "攜程集團有限公司",
+        "## 綜合利潤及全面利潤表截至2023年、2024年及2025年12月31日止年度(除股份及每股數據外，以百萬元列示)",
+        "<table><tr><td></td><td>2023年</td><td>2024年</td><td>2025年</td><td>2025年</td></tr>"
+        "<tr><td></td><td>人民幣</td><td>人民幣</td><td>人民幣</td><td>美元</td></tr>"
+        "<tr><td>收入合計</td><td>44,562</td><td>53,377</td><td>62,510</td><td>8,939</td></tr>"
+        "<tr><td>營業成本</td><td>(8,121)</td><td>(9,975)</td><td>(12,122)</td><td>(1,733)</td></tr>"
+        "<tr><td>利息支出</td><td>(2,067)</td><td>(1,735)</td><td>(849)</td><td>(121)</td></tr></table>",
+    ])
+    hit_mda, err_mda = extract_hk_field_from_text(mda_md, "interest_expense", "hk09961/2025_an.md")
+    assert err_mda is None and hit_mda is not None, err_mda
+    assert hit_mda.value_mn == pytest.approx(849.0)
+
+    # Scenario C: English narrative paragraph before English income statement table
+    en_md = "\n".join([
+        "Interest Expense",
+        "",
+        "Interest expense decreased by 16% to RMB1.7 billion (US$238 million) in 2024 from RMB2.1 billion in 2023.",
+        "",
+        "## Consolidated Statements of Income",
+        "For the years ended December 31, 2022, 2023 and 2024",
+        "(in millions)",
+        "| | 2022 RMB | 2023 RMB | 2024 RMB | 2024 USD |",
+        "| --- | --- | --- | --- | --- |",
+        "| Total revenues | 20,055 | 44,562 | 53,377 | 7,312 |",
+        "| Cost of revenues | (4,513) | (8,121) | (9,975) | (1,366) |",
+        "| Interest expense | (1,514) | (2,067) | (1,735) | (238) |",
+    ])
+    hit_en, err_en = extract_hk_field_from_text(en_md, "interest_expense", "hk09961/TCOM_2024_an.md")
+    assert err_en is None and hit_en is not None, err_en
+    assert hit_en.value_mn == pytest.approx(1_735.0)
+
+
+def test_hk_bs_multi_sum_vertical_ascending_col_and_nil_dash() -> None:
+    from builders.filings_fallback import extract_hk_field_from_text
+
+    text = "\n".join([
+        "未經審核綜合資產負債表",
+        "（除股份及每股數據外，以百萬元列示）",
+        "2025年",
+        "12月31日",
+        "2026年",
+        "9月30日",
+        "2026年",
+        "9月30日",
+        "人民幣",
+        "人民幣",
+        "美元",
+        "（百萬元）",
+        "（百萬元）",
+        "（百萬元）",
+        "資產",
+        "非流動資產",
+        "預付款項",
+        "10,000",
+        "15,000",
+        "2,100",
+        "流動資產",
+        "預付款項",
+        "–",
+        "5,000",
+        "700",
+        "資產總額",
+        "200,000",
+        "220,000",
+        "31,000",
+        "流動負債",
+        "負債總額",
+        "100,000",
+        "110,000",
+        "15,500",
+    ])
+    hit, err = extract_hk_field_from_text(text, "prepayment", "hk09961/2026_q3.txt")
+    assert err is None and hit is not None, err
+    assert hit.value_mn == pytest.approx(20_000.0)
+
+
+def test_parser_version_bumped_for_hk_column_alignment_fix() -> None:
+    from builders.filings_fallback import PARSER_VERSION
+
+    assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 15)
