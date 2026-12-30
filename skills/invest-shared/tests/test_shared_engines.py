@@ -1,6 +1,7 @@
 """invest-shared 三大下沉引擎独立单测：path_checker / market_base / report_lint（Python 3.10 兼容）。"""
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -659,6 +660,40 @@ def test_w1_natural_chinese_glosses_pass_and_bare_tokens_still_warn():
     bad_md = "# 报告\n\n十年 CAGR 19.4%，MAU 14 亿，EBITDA 稳健。\n"
     hits = {h["token"] for h in report_lint.scan_unexplained_abbreviations(bad_md)}
     assert {"CAGR", "MAU", "EBITDA"}.issubset(hits)
+
+
+def test_report_lint_help_w1_new_glosses_and_ste_cli_details(tmp_path):
+    """report_lint --help 不崩溃（% 转义）、W1 识别新增中文全称、--check-ste 文本模式打印逐行明细。"""
+    p_help = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_lint.py"), "--help"],
+        capture_output=True, text=True,
+    )
+    assert p_help.returncode == 0, p_help.stderr
+    assert "100%" in p_help.stdout
+
+    ok_md = (
+        "# 报告\n\n"
+        "报告息税前营业利润（EBIT）31.56 亿元；"
+        "销售、一般及行政费用（SG&A）占比 6.1%；"
+        "采用折现现金流（DCF）模型估值。\n"
+    )
+    assert report_lint.scan_unexplained_abbreviations(ok_md) == []
+
+    bad_md = (
+        "# 报告\n\n"
+        "本季度公司业务呈现大幅下滑趋势，利润率被明显压缩。\n"
+        "管理层随后进行调整并作出解释，认为短期阵痛难免，但现金牛基本盘稳健。\n"
+    )
+    bad_file = tmp_path / "ste_detail.md"
+    bad_file.write_text(bad_md, encoding="utf-8")
+    p_ste = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_lint.py"), "--check-ste", str(bad_file)],
+        capture_output=True, text=True,
+    )
+    assert p_ste.returncode == 0, p_ste.stderr
+    assert "WARN  W2 " in p_ste.stdout
+    assert "  - [" in p_ste.stdout
+    assert "L3" in p_ste.stdout and "L4" in p_ste.stdout
 
 
 

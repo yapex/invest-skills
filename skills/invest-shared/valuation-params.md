@@ -27,7 +27,7 @@
 - **P2 利率关**：`r ≥ 10Y` 国债，低利率不松扣。
 - **P3 温度计**：10 年 PE/PB 分位（>70% 收紧折扣，>90% 禁买），对照回购价位。
 - **P4 逆向开关**：仅核心生意与壁垒未伤、受非长期风险暂罚时启用；防蟑螂理论。
-- **外部交叉验证**：Reverse DCF 已入主线，并列巴菲特/康姆斯 15× 周期归一化经营 FCF 校验（`combs_fcf_screen.py`）。常见红灯：`RED_CYCLICAL_OR_BLIND_BOX`（营收/盈利骤降、亏损、利润率跌破历史峰值 70% 且降 ≥3pp，或重资产 FCF 波动 >2.3× 且回撤 <58%）、`RED_FRAGILE_DEBT` / `RED_CASH_DEBT_MISMATCH` / `RED_WORKING_CAPITAL_TRAP` / `RED_GOODWILL_BLOAT` / `RED_POOR_FCF` / `RED_UNPROVEN` / `RED_FINANCIAL_OR_INSURER`；DCF 建仓线高于 15× 上限时须写明护城河溢价与资产垫依据，DCF 仍为主线。
+- **外部交叉验证**：Reverse DCF 已入主线，并列巴菲特/康姆斯 15× 周期归一化经营 FCF 校验（`combs_fcf_screen.py`）。常见红灯：`RED_CYCLICAL_OR_BLIND_BOX`（营收/盈利骤降、亏损、利润率跌破历史峰值 70% 且降 ≥3pp，或重资产 FCF 波动 >2.3× 且回撤 <58%）、`RED_COMBS_UNDER_7PCT`（有效每股 FCF 复合增速 `< 7%`）、`RED_FRAGILE_DEBT` / `RED_CASH_DEBT_MISMATCH` / `RED_WORKING_CAPITAL_TRAP` / `RED_GOODWILL_BLOAT` / `RED_POOR_FCF` / `RED_UNPROVEN` / `RED_FINANCIAL_OR_INSURER`；DCF 建仓线高于 15× 上限时须写明护城河溢价与资产垫依据，DCF 仍为主线。
 
 ## 四、净现金口径与 R1 超额净现金加回
 
@@ -40,8 +40,8 @@
 - **R1 独立加回与利息去重**：
   - `广义现金 = 货币资金 + 短期金融投资/交易性金融资产 + 非流动可售金融资产/有价证券`（防重复计入；**战略联营/合营及参股股权不计入超额净现金，防与损益表重复计入，仅单列作估值外资产安全垫**）；
   - `营运安全垫 = max(2% × 营收, max(0, (流动负债 − 短期有息负债) − (流动资产 − 流动口径广义现金)))`；
-  - `超额净现金（税前）= max(0, 广义现金 − 总有息负债 − 营运安全垫)`；`保守超额净现金 = 超额净现金 × 85%`（`--cash-haircut` 可覆盖）；
-  - 基数含现金利息且超额净现金 > 0 时：`利息扣减 = 超额净现金 × clamp(rf × 0.80, 1.0%, 4.5%) × 75%`，`E_op = max(base × 50%, base − 利息扣减)`；仅对 `E_op` 跑经营 DCF / `V3` / `implied_g` 后再加回 `保守超额净现金`（`dcf_scenario.py --excess-net-cash`）。
+  - `超额净现金（税前）= max(0, 广义现金 − 总有息负债 − 营运安全垫)`；计算前须扣除法定存款准备金等受限现金，且对财务公司/销售子公司等少数股东权益做保守扣减或同口径剥离；`保守超额净现金 = 超额净现金 × 85%`（`--cash-haircut` 可覆盖）；
+  - 基数含现金利息且超额净现金 > 0 时：`利息扣减 = 超额净现金 × clamp(rf × 0.80, 1.0%, 4.5%) × 75%`，`E_op = max(base × 50%, base − 利息扣减)`；仅对 `E_op` 跑经营 DCF / `V3` / `implied_g` 后再加回 `保守超额净现金`。**参数口径区分（防双扣/漏扣）**：`dcf_scenario.py --excess-net-cash` 传入**折前**超额净现金（脚本内部乘 `0.85` 并按 `2%` 等利率扣利息），而 `implied_growth_revalue.py --excess-net-cash` 传入**已乘 85% 的保守**超额净现金（即 `dcf_scenario.py` 输出的保守加回值）。
 
 ## 五、正文极简与附录留痕
 

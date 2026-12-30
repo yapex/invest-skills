@@ -242,10 +242,10 @@ ABBR_GLOSS_SPECS: Tuple[Tuple[str, re.Pattern, re.Pattern], ...] = (
     ),
     ("SAMR", re.compile(r"(?<![A-Za-z0-9])SAMR(?![A-Za-z0-9])"), re.compile(r"国家市场监督管理总局|市场监管总局|市监总局")),
     ("EBITDA", re.compile(r"(?<![A-Za-z0-9])EBITDA(?![A-Za-z0-9])"), re.compile(r"(?:息税|税息)折旧摊销前")),
-    ("EBIT", re.compile(r"(?<![A-Za-z0-9])EBIT(?![A-Za-z0-9])"), re.compile(r"息税前利润")),
+    ("EBIT", re.compile(r"(?<![A-Za-z0-9])EBIT(?![A-Za-z0-9])"), re.compile(r"息税前(?:营业)?利润")),
     ("CapEx", re.compile(r"(?<![A-Za-z0-9])(?:CapEx|CAPEX)(?![A-Za-z0-9])"), re.compile(r"资本开支|资本性支出|购建固定资产")),
     ("OpEx", re.compile(r"(?<![A-Za-z0-9])(?:OpEx|OPEX)(?![A-Za-z0-9])"), re.compile(r"营业费用|运营费用|经营费用")),
-    ("SG&A", re.compile(r"(?<![A-Za-z0-9])(?:SG&A|SGA)(?![A-Za-z0-9])"), re.compile(r"销售及?管理|销售与管理|销售及行政|销管费用")),
+    ("SG&A", re.compile(r"(?<![A-Za-z0-9])(?:SG&A|SGA)(?![A-Za-z0-9])"), re.compile(r"销售及?管理|销售与管理|销售及行政|销售[、与和]?一般及行政|销管费用")),
     (
         "Non-GAAP",
         re.compile(r"(?<![A-Za-z0-9\-])(?:Non-GAAP|non-GAAP)(?![A-Za-z0-9])"),
@@ -275,7 +275,7 @@ ABBR_GLOSS_SPECS: Tuple[Tuple[str, re.Pattern, re.Pattern], ...] = (
     ("QoQ", re.compile(r"(?<![A-Za-z0-9])QoQ(?![A-Za-z0-9])"), re.compile(r"环比")),
     ("ROIC", re.compile(r"(?<![A-Za-z0-9])ROIC(?![A-Za-z0-9])"), re.compile(r"投入资本回报率|资本回报率")),
     ("WACC", re.compile(r"(?<![A-Za-z0-9])WACC(?![A-Za-z0-9])"), re.compile(r"加权平均资本成本")),
-    ("DCF", re.compile(r"(?<![A-Za-z0-9])DCF(?![A-Za-z0-9])"), re.compile(r"现金流折现|自由现金流折现")),
+    ("DCF", re.compile(r"(?<![A-Za-z0-9])DCF(?![A-Za-z0-9])"), re.compile(r"现金流折现|自由现金流折现|折现现金流")),
 )
 
 INTERNAL_ID_RE = re.compile(r"(?<![A-Za-z0-9/._\-])(?:([A-Z]{2,4})-(\d{2,4})|(R0\d{2}))(?![A-Za-z0-9\-])")
@@ -534,7 +534,7 @@ def _main_abbr_cli(argv=None) -> int:
     ap = argparse.ArgumentParser(description="扫描 MD/HTML 报告中术语缩写首现释义（W1）或中文 STE 100% 表达规范（W2）")
     grp = ap.add_mutually_exclusive_group(required=True)
     grp.add_argument("--check-abbr", default=None, help="待检查缩写与内部编号首现释义（W1）的 Markdown 或 HTML 文件路径")
-    grp.add_argument("--check-ste", default=None, help="待检查中文 STE 100% 表达规范（W2）的 Markdown 或 HTML 文件路径")
+    grp.add_argument("--check-ste", default=None, help="待检查中文 STE 100%% 表达规范（W2）的 Markdown 或 HTML 文件路径")
     ap.add_argument("--html", action="store_true", help="显式按 HTML 解析（.html/.htm 后缀自动识别）")
     ap.add_argument("--json", action="store_true", help="输出 JSON 结果")
     args = ap.parse_args(argv)
@@ -557,6 +557,23 @@ def _main_abbr_cli(argv=None) -> int:
             events: List[Tuple[str, str, str]] = []
             check_w2_ste(content, lambda st, c, d: events.append((c, st, d)), is_html=is_html, code="W2")
             print(f"{events[0][1]}  {events[0][0]} {events[0][2]}")
+            details: List[Tuple[int, str]] = []
+            if res["long_ratio_exceeded"]:
+                for h in res["long_sents"]:
+                    details.append((h["line"], f"[长句] L{h['line']} ({h['length']}字): {h['text']}"))
+            for h in res["ge3_commas"]:
+                details.append((h["line"], f"[逗号链] L{h['line']} ({h['commas']}处): {h['text']}"))
+            for h in res["passive_bei"]:
+                details.append((h["line"], f"[被字] L{h['line']}: {h['snippet']}"))
+            for h in res["weak_verbs"]:
+                details.append((h["line"], f"[弱动词] L{h['line']} {h['token']}: {h['snippet']}"))
+            for h in res["blacklist"]:
+                details.append((h["line"], f"[黑话] L{h['line']} {h['token']}: {h['snippet']}"))
+            details.sort(key=lambda item: item[0])
+            for _, line_msg in details[:20]:
+                print(f"  - {line_msg}")
+            if len(details) > 20:
+                print(f"  ...（其余 {len(details) - 20} 处略，可用 --json 查看全量）")
         return 0
 
     hits = scan_unexplained_abbreviations(content, is_html=is_html)
