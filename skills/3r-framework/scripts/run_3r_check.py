@@ -169,6 +169,7 @@ def run_core_calculators(
     *,
     fx: float | None = None,
     shares: float | None = None,
+    rf: float = 0.03,
 ) -> int:
     """按序运行 6 个核心纯包计算器并原样分段输出。"""
     failed = []
@@ -208,7 +209,7 @@ def run_core_calculators(
         print(f"\n[汇总] {len(failed)}/{total} 个核心计算器失败：{summary}", file=sys.stderr)
         return 1
     print(f"\n[汇总] {total}/{total} 个核心计算器全部完成。")
-    _print_combs_15x_crosscheck(bundle_path, fx=fx, shares=shares)
+    _print_combs_15x_crosscheck(bundle_path, fx=fx, shares=shares, rf=rf)
     return 0
 
 
@@ -217,6 +218,7 @@ def _print_combs_15x_crosscheck(
     *,
     fx: float | None = None,
     shares: float | None = None,
+    rf: float = 0.03,
 ) -> None:
     """Print non-fatal parallel Combs 15x normalized operating FCF cross-check anchor."""
     print(f"\n{'=' * 12} [补充] 巴菲特/康姆斯 15x 归一化经营 FCF 交叉校验 {'=' * 12}")
@@ -224,7 +226,7 @@ def _print_combs_15x_crosscheck(
         import combs_fcf_screen  # noqa: E402
         doc = load_bundle(bundle_path)
         sh_yi = (float(shares) / YI) if (shares is not None and shares > 0) else None
-        res = combs_fcf_screen.screen_bundle(doc, rf_10y=0.03, fx_override=fx, shares_override_yi=sh_yi)
+        res = combs_fcf_screen.screen_bundle(doc, rf_10y=rf, fx_override=fx, shares_override_yi=sh_yi)
         flags = ", ".join(res["red_flags"]) if res["red_flags"] else "无"
         print(
             f"分桶={res['bucket']} | 档位={res['quality_tier']} | 护城河={res['moat_status']} | "
@@ -254,6 +256,7 @@ def main() -> int:
     )
     ap.add_argument("--fx", type=float, default=None, help="可选行情→报表汇率（默认自动从包读取）")
     ap.add_argument("--shares", type=float, default=None, help="可选最新总股本（股，默认取包内最新非空期）")
+    ap.add_argument("--rf", type=float, default=0.03, help="无风险利率（用于 Combs 15x 交叉校验，默认 0.03；美股可传 0.042）")
     args = ap.parse_args()
     bundle_path = Path(args.bundle)
 
@@ -270,7 +273,7 @@ def main() -> int:
         if args.check_only:
             return 0
 
-    return run_core_calculators(bundle_path, fx=args.fx, shares=args.shares)
+    return run_core_calculators(bundle_path, fx=args.fx, shares=args.shares, rf=args.rf)
 
 
 if __name__ == "__main__":

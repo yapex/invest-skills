@@ -296,13 +296,28 @@ def compute_capital_allocation_ledger(
         if max_gw_jump is None or delta > max_gw_jump["delta_yi"]:
             max_gw_jump = {"year": y_cur, "delta_yi": delta}
 
+    def _detect_split_warn(pairs: list[tuple[int, float]]) -> Optional[str]:
+        for idx in range(1, len(pairs)):
+            y_prev, v_prev = pairs[idx - 1]
+            y_cur, v_cur = pairs[idx]
+            if v_prev and v_prev > 0 and v_cur is not None:
+                ratio = v_cur / v_prev
+                if ratio > 2.0 or ratio < 0.5:
+                    return (
+                        f"疑似未复权拆股/合股跳变（{y_prev}→{y_cur}: "
+                        f"{v_prev:.2f}→{v_cur:.2f}亿，{ratio:.2f}x），股本净变动不可直用"
+                    )
+        return None
+
     sh_pairs = [(y, per_year[str(y)]["shares_yi"]) for y in yrs_asc if per_year[str(y)]["shares_yi"] is not None]
     shares_span = f"{sh_pairs[0][0]}–{sh_pairs[-1][0]}" if len(sh_pairs) >= 2 else (str(sh_pairs[0][0]) if sh_pairs else None)
     sh_chg_pct = round((sh_pairs[-1][1] - sh_pairs[0][1]) / sh_pairs[0][1] * 100.0, 1) if (len(sh_pairs) >= 2 and sh_pairs[0][1]) else None
+    sh_split_warn = _detect_split_warn(sh_pairs)
 
     wsh_pairs = [(y, per_year[str(y)]["weighted_shares_yi"]) for y in yrs_asc if per_year[str(y)]["weighted_shares_yi"] is not None]
     wsh_span = f"{wsh_pairs[0][0]}–{wsh_pairs[-1][0]}" if len(wsh_pairs) >= 2 else (str(wsh_pairs[0][0]) if wsh_pairs else None)
     wsh_chg_pct = round((wsh_pairs[-1][1] - wsh_pairs[0][1]) / wsh_pairs[0][1] * 100.0, 1) if (len(wsh_pairs) >= 2 and wsh_pairs[0][1]) else None
+    wsh_split_warn = _detect_split_warn(wsh_pairs)
 
     w_pe_pct, timing_verdict = compute_buyback_pe_timing(bundle, bb_m)
 
@@ -421,6 +436,8 @@ def compute_capital_allocation_ledger(
         "acquisitions_paid_sum_yi": acq_sum,
         "goodwill_start_yi": gw_pairs[0][1] if gw_pairs else None,
         "goodwill_end_yi": gw_pairs[-1][1] if gw_pairs else None,
+        "goodwill_end_year": gw_pairs[-1][0] if gw_pairs else None,
+        "latest_goodwill_yi": latest_gw,
         "goodwill_peak_yi": max((g for _, g in gw_pairs), default=None),
         "max_goodwill_jump": max_gw_jump,
         "latest_goodwill_to_assets_pct": round(latest_gw / latest_ta * 100.0, 1) if (latest_gw is not None and latest_ta) else None,
@@ -440,10 +457,12 @@ def compute_capital_allocation_ledger(
         "shares_start_yi": sh_pairs[0][1] if sh_pairs else None,
         "shares_end_yi": sh_pairs[-1][1] if sh_pairs else None,
         "shares_change_pct": sh_chg_pct,
+        "shares_split_warning": sh_split_warn,
         "weighted_shares_span": wsh_span,
         "weighted_shares_start_yi": wsh_pairs[0][1] if wsh_pairs else None,
         "weighted_shares_end_yi": wsh_pairs[-1][1] if wsh_pairs else None,
         "weighted_shares_change_pct": wsh_chg_pct,
+        "weighted_shares_split_warning": wsh_split_warn,
         "sbc_sum_yi": sbc_sum,
         "sbc_years_count": sbc_years_count,
         "sbc_to_ocf_pct": sbc_to_ocf_pct,
@@ -527,12 +546,22 @@ def format_ledger_markdown(ledger: dict[str, Any], amt_u: str) -> str:
             f"中位数 {ct.get('roic_incl_gw_median_pct')}%、最新 {ct.get('roic_incl_gw_latest_pct')}%{trend_part}"
         )
 
+    gw_to_a_s = f"{ct['latest_goodwill_to_assets_pct']}%" if ct.get("latest_goodwill_to_assets_pct") is not None else "—"
+    gw_to_e_s = f"{ct['latest_goodwill_to_equity_pct']}%" if ct.get("latest_goodwill_to_equity_pct") is not None else "—"
+    latest_gw_missing = ("latest_goodwill_yi" in ct and ct["latest_goodwill_yi"] is None and ct.get("goodwill_end_yi") is not None)
+    if latest_gw_missing:
+        gw_summary_s = f"商誉 {ct.get('goodwill_start_yi')} → 峰 {ct.get('goodwill_peak_yi')} → 未披露（末期有值 {ct.get('goodwill_end_year')}: {ct.get('goodwill_end_yi')}） {amt_u}"
+    else:
+        gw_summary_s = f"商誉 {ct.get('goodwill_start_yi')} → 峰 {ct.get('goodwill_peak_yi')} → 末 {ct.get('goodwill_end_yi')} {amt_u}"
+    sh_split_note = f"；⚠️ {ct['shares_split_warning']}" if ct.get("shares_split_warning") else ""
+    wsh_split_note = f"；⚠️ 加权股本{ct['weighted_shares_split_warning']}" if ct.get("weighted_shares_split_warning") else ""
+
     lines: list[str] = [
         f"## 《商界局外人》十年资本配置五方向预计算总账（{ct.get('span_years', '')}）",
         f"- **① 有机再投资**：累计经营现金流（OCF）{ct.get('ocf_sum_yi')} {amt_u} / 资本开支（CapEx）{ct.get('capex_sum_yi')} {amt_u}（占 OCF {ct.get('capex_to_ocf_pct')}%）/ 自由现金流（FCF）{ct.get('fcf_sum_yi')} {amt_u}；累计研发 {ct.get('rd_sum_yi') if ct.get('rd_sum_yi') is not None else '—'} {amt_u}",
-        f"- **② 并购与剥离**：非 CapEx 投资现金净流合计 {ct.get('non_capex_cfi_sum_yi')} {amt_u}（负=净并购支出，正=剥离回笼）{acq_note}；商誉 {ct.get('goodwill_start_yi')} → 峰 {ct.get('goodwill_peak_yi')} → 末 {ct.get('goodwill_end_yi')} {amt_u}（最大单年跃升：{gw_jump_s}；商誉/总资产 {ct.get('latest_goodwill_to_assets_pct')}% / 占权益 {ct.get('latest_goodwill_to_equity_pct')}%）{roic_trend_s}",
+        f"- **② 并购与剥离**：非 CapEx 投资现金净流合计 {ct.get('non_capex_cfi_sum_yi')} {amt_u}（负=净并购支出，正=剥离回笼）{acq_note}；{gw_summary_s}（最大单年跃升：{gw_jump_s}；商誉/总资产 {gw_to_a_s} / 占权益 {gw_to_e_s}）{roic_trend_s}",
         f"- **③ 现金分红与总回报**：累计实付分红 {ct.get('div_sum_yi')} {amt_u}（占 FCF {ct.get('div_to_fcf_pct')}%，正分红 {ct.get('positive_div_years')}/{ct.get('years_count')} 年）；分红+回购合计 {ct.get('shareholder_return_sum_yi')} {amt_u}（占 FCF {ct.get('shareholder_return_to_fcf_pct')}%，覆盖后余 {ct.get('fcf_after_return_yi')} {amt_u}；再扣并购余 {ct.get('fcf_after_return_and_ma_yi')} {amt_u}）",
-        f"- **④ 回购、股本缩减与择时**：累计回购 {ct.get('bb_sum_yi')} {amt_u}（占 FCF {ct.get('bb_to_fcf_pct')}%）；期末总股本（{ct.get('shares_span') or '统计窗'}）{ct.get('shares_start_yi')} → {ct.get('shares_end_yi')} 亿股（净变动 {sh_chg_s}）{wsh_note}{sbc_note}；回购择时：{ct.get('buyback_timing_verdict')}",
+        f"- **④ 回购、股本缩减与择时**：累计回购 {ct.get('bb_sum_yi')} {amt_u}（占 FCF {ct.get('bb_to_fcf_pct')}%）；期末总股本（{ct.get('shares_span') or '统计窗'}）{ct.get('shares_start_yi')} → {ct.get('shares_end_yi')} 亿股（净变动 {sh_chg_s}）{sh_split_note}{wsh_note}{wsh_split_note}{sbc_note}；回购择时：{ct.get('buyback_timing_verdict')}",
         f"- **⑤ 债务、外部融资与资金来源判定**：有息负债（{ct.get('debt_span') or '统计窗'}）{ct.get('debt_start_yi')} → 峰 {ct.get('debt_peak_yi')} → 末 {ct.get('debt_end_yi')} {amt_u}（净增 {debt_delta_s}）；最新净债务 {ct.get('latest_net_debt_yi')} {amt_u}（净债务/OCF = {ct.get('net_debt_to_ocf')}x）；筹资净流入年份：{ct.get('net_financing_inflow_years') or '无'}；净外部融资代理（筹资净流+分红+回购）{net_ext_s}{direct_debt_s}；**资金判定：{ct.get('funding_verdict')}**",
         "",
         f"| 资本配置科目（{amt_u} / 亿股 / %） | " + " | ".join(str(y) for y in cap_years) + " | 累计 / 变动 |",
@@ -547,7 +576,12 @@ def format_ledger_markdown(ledger: dict[str, Any], amt_u: str) -> str:
     ]
     if has_acq:
         row_specs.append(("直接并购净支出", "acquisitions_paid_yi", lambda v: f"{v:.2f}", f"{ct.get('acquisitions_paid_sum_yi'):.2f}" if ct.get("acquisitions_paid_sum_yi") is not None else "—"))
-    gw_tail = f"{ct['goodwill_start_yi']:.2f}→{ct['goodwill_end_yi']:.2f}" if (ct.get("goodwill_start_yi") is not None and ct.get("goodwill_end_yi") is not None) else "—"
+    if latest_gw_missing and ct.get("goodwill_start_yi") is not None:
+        gw_tail = f"{ct['goodwill_start_yi']:.2f}→未披露（末期有值 {ct.get('goodwill_end_year')}: {ct['goodwill_end_yi']:.2f}）"
+    elif ct.get("goodwill_start_yi") is not None and ct.get("goodwill_end_yi") is not None:
+        gw_tail = f"{ct['goodwill_start_yi']:.2f}→{ct['goodwill_end_yi']:.2f}"
+    else:
+        gw_tail = "—"
     row_specs.extend([
         ("商誉", "goodwill_yi", lambda v: f"{v:.2f}", gw_tail),
         ("现金分红", "dividends_yi", lambda v: f"{v:.2f}", f"{ct.get('div_sum_yi'):.2f}" if ct.get("div_sum_yi") is not None else "—"),
@@ -584,7 +618,10 @@ def format_ledger_markdown(ledger: dict[str, Any], amt_u: str) -> str:
             pre_s = f"{ev['roic_pre_avg_pct']:.1f}%" if ev.get("roic_pre_avg_pct") is not None else "—"
             yr_s = f"{ev['roic_year_pct']:.1f}%" if ev.get("roic_year_pct") is not None else "—"
             post_s = f"{ev['roic_post_avg_pct']:.1f}%" if ev.get("roic_post_avg_pct") is not None else "—"
-            lines.append(f"| {ev['year']} | {out_s} | {ev['outflow_basis']} | {gw_d_s} | {pre_s} | {yr_s} | {post_s} |")
+            basis_s = ev["outflow_basis"]
+            if basis_s == "非CapEx投资净流代理" and (ev.get("goodwill_delta_yi") is None or ev["goodwill_delta_yi"] <= 0):
+                basis_s = f"{basis_s}（商誉零增，须核是否理财/同业存单）"
+            lines.append(f"| {ev['year']} | {out_s} | {basis_s} | {gw_d_s} | {pre_s} | {yr_s} | {post_s} |")
 
     return "\n".join(lines)
 

@@ -102,14 +102,15 @@ def main():
     start = args.start or (today - datetime.timedelta(days=3652)).isoformat()
 
     print(f"## {code} 回购价位分位记分卡")
-    print(f"回购窗 [{start}, {end}] ｜ PE分位窗 10年月度样本（market_series.pe_ttm）")
-    for line in pe_method_lines(b):
-        print(line)
-
     monthly = monthly_pe(b)
     seq_pes = [p for _, p in monthly]
     if len(seq_pes) < 20:
         sys.exit(f"月度 PE 样本不足: {len(seq_pes)}（data-requirements.md 要求 pe_ttm ≥60 点）")
+    sample_warn = " ⚠️样本不足5年" if len(seq_pes) < 60 else ""
+    print(f"回购窗 [{start}, {end}] ｜ PE分位窗 {len(seq_pes)}个月度样本（{monthly[0][0][:7]}–{monthly[-1][0][:7]}）{sample_warn}（market_series.pe_ttm）")
+    for line in pe_method_lines(b):
+        print(line)
+
     pe_by_ym = {d[:7]: p for d, p in monthly}
     print(f"月度 PE 样本 {len(seq_pes)} 个月 ｜ 区间 {min(seq_pes):.1f}–{max(seq_pes):.1f}")
 

@@ -10,14 +10,15 @@ ap.add_argument("files", nargs="+")
 ap.add_argument("--keywords", required=True)
 ap.add_argument("--window", type=int, default=30)
 args = ap.parse_args()
-kw = re.compile(args.keywords)
+raw_kw = args.keywords.replace(",", "|") if ("|" not in args.keywords and "," in args.keywords) else args.keywords
+kw = re.compile(raw_kw)
 
 for path in args.files:
     lines = open(path).read().split("\n")
     print(f"########## {path} ##########")
     hits = [i for i, ln in enumerate(lines) if kw.search(ln)]
     if not hits:
-        print("（未命中关键词；港股年报请使用繁体词族，如 資本開支|預付款項|回購）")
+        print("（未命中关键词；多词请用 | 分隔，港股年报请用繁体词族如 資本開支|預付款項|回購）")
     shown = set()
     for i in hits:
         if any(abs(i - s) < args.window for s in shown):

@@ -6,6 +6,7 @@
 
 - 第三方接口通常仅覆 ~7 年，10 年序列须走 SEC XBRL `companyfacts` JSON：仅筛 `form == "10-K"` 且 duration `350–380` 天行，按 `end` 日落 `FY{YYYY}`，同年多份申报取 `filed` 最新值（差 `>5%` 告警）。
 - 常用 Tag：`RevenueFromContractWithCustomerExcludingAssessedTax`（旧期 `SalesRevenueNet`）、`NetIncomeLoss`、`NetCashProvidedByUsedInOperatingActivities`、`PaymentsToAcquirePropertyPlantAndEquipment`、`StockholdersEquity`、`PaymentsOfDividendsCommonStock`、`PaymentsForRepurchaseOfCommonStock`、`GrossProfit`。
+- **SBC 防双扣**：US GAAP 归母净利（`parent_net_profit`）已扣除股权激励费用（SBC），DCF 基数取归母净利时切勿重复扣除；仅在用 `OCF − CapEx` 作基数时须扣除 SBC。
 - **拆股逐条修正**：拆股前后同表并存未重述旧列与已重述对比列，**禁全表统一乘除**——仅 `filed < split_date` 的记录乘拆股系数，并与拆股调整后的 `market_series.close` 对齐。
 
 ## 2. 10-K 原文检索注意

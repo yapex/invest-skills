@@ -183,6 +183,8 @@ def main():
     else:
         print('⚠️ 十年累计 FCF ≤ 0, 3.5 判据不适用')
         retained_fcf = None
+    if divs and not bbs:
+        print('⚠️ 包内 buyback_paid 缺失（回购暂按 0 计），若公司披露回购请回年报现金流附注核补')
     # 旧净利口径降级为交叉参考（虚高幅度因公司而异: 非现金项/SBC占比高者可达~80%, 低 CapEx 高现金转化公司仅 ~10-20%）
     np_sum = sum(t['np'] for t in table.values())
     dip_sum = sum(abs(v) / YI for v in divs.values())

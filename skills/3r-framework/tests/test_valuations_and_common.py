@@ -1112,6 +1112,84 @@ def test_gold_content_falls_back_to_fy_total_shares_when_data_through_missing(tm
     assert "MOIC" in out
 
 
+def test_v352_capital_allocation_gold_content_buyback_pct_run_check_and_txt_windows(tmp_path):
+    """v3.5.2 回归：拆股警告与商誉缺失防 None%/假趋势、零商誉增并购提醒、缺回购提示、--rf 透传、动态 PE 窗、逗号关键词。"""
+    import capital_allocation
+
+    # 1) capital_allocation: 4x split warning, missing latest goodwill (no None%, no X->X), proxy M&A zero-gw hint
+    b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    fys = sorted(k for k in b["fields"]["operating_cash_flow"]["values"] if k.startswith("FY") and len(k) == 6)
+    last_fy = fys[-1]
+    prev_fy = fys[-2]
+    b["fields"]["total_shares"] = {
+        "unit": "shares",
+        "values": {
+            fys[0]: {"value": 1e9, "source": {"tier": "L1", "provider": "t"}},
+            prev_fy: {"value": 1e9, "source": {"tier": "L1", "provider": "t"}},
+            last_fy: {"value": 4e9, "source": {"tier": "L1", "provider": "t"}},
+        },
+    }
+    b["fields"]["goodwill"] = {
+        "unit": "CNY_mn",
+        "basis": "current",
+        "values": {
+            fys[0]: {"value": 5717.0, "source": {"tier": "L1", "provider": "t"}},
+            prev_fy: {"value": 5717.0, "source": {"tier": "L1", "provider": "t"}},
+        },
+    }
+    b["fields"]["investing_cash_flow"] = {
+        "unit": "CNY_mn",
+        "basis": "current",
+        "values": {
+            prev_fy: {"value": -1000.0, "source": {"tier": "L1", "provider": "t"}},
+            last_fy: {"value": -90000.0, "source": {"tier": "L1", "provider": "t"}},
+        },
+    }
+    ledger = capital_allocation.compute_capital_allocation_ledger(b)
+    assert ledger["totals"]["shares_split_warning"] is not None
+    assert "4.00x" in ledger["totals"]["shares_split_warning"]
+    md = capital_allocation.format_ledger_markdown(ledger, "亿 CNY")
+    assert "None%" not in md
+    assert "57.17→57.17" not in md
+    assert "未披露（末期有值" in md
+    assert "疑似未复权拆股/合股跳变" in md
+    assert "商誉零增，须核是否理财/同业存单" in md
+
+    # 2) gold_content: missing buyback_paid warns while dividends exist
+    b_no_bb = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b_no_bb["fields"].pop("buyback_paid", None)
+    p_no_bb = tmp_path / "no_bb.json"
+    p_no_bb.write_text(json.dumps(b_no_bb, ensure_ascii=False), encoding="utf-8")
+    out_gc = out_of(SCRIPTS / "gold_content.py", str(p_no_bb))
+    assert "包内 buyback_paid 缺失" in out_gc
+
+    # 3) run_3r_check --rf 0.042 passes through cleanly
+    p_rf = run(SCRIPTS / "run_3r_check.py", str(SAMPLE_BUNDLE), "--skip-validate", "--rf", "0.042")
+    assert p_rf.returncode == 0, p_rf.stderr
+    assert "康姆斯 15x" in p_rf.stdout
+
+    # 4) buyback_percentile prints actual monthly count (<60 warns 样本不足5年)
+    b_short_pe = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b_short_pe["market_series"]["pe_ttm"]["values"] = {
+        f"{2023 + i // 12}-{i % 12 + 1:02d}-28": 15.0 + i * 0.2 for i in range(24)
+    }
+    p_pe = tmp_path / "short_pe.json"
+    p_pe.write_text(json.dumps(b_short_pe, ensure_ascii=False), encoding="utf-8")
+    p_bb = tmp_path / "bb.json"
+    p_bb.write_text(json.dumps([], ensure_ascii=False), encoding="utf-8")
+    out_bp = out_of(SCRIPTS / "buyback_percentile.py", str(p_pe), "--buyback-file", str(p_bb))
+    assert "10年月度样本" not in out_bp
+    assert "24个月度样本" in out_bp
+    assert "样本不足5年" in out_bp
+
+    # 5) txt_table_windows supports comma-separated keywords
+    tf = tmp_path / "filing.txt"
+    tf.write_text("intro\ncapital expenditure 123\nother\nrepurchase 456\n", encoding="utf-8")
+    out_tw = out_of(SCRIPTS / "txt_table_windows.py", str(tf), "--keywords", "capital expenditure,repurchase")
+    assert "capital expenditure 123" in out_tw
+    assert "repurchase 456" in out_tw
+
+
 
 
 
