@@ -1239,4 +1239,37 @@ def test_run_bundle_stdout_prints_prepay_deferred_exp_and_growth_gaps(tmp_path):
     assert "应收增速差" in line and "（不合格）" in line, line
 
 
+def test_run_bundle_other_income_gap_preserves_profit_structure_and_labels_intangibles_only(tmp_path):
+    """缺 other_income 时获现率仍降级不判，但 [8/8] 利润结构正常输出；缺商誉仅计无形时明确标注且增速差带年度标签。"""
+    b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    b["fields"].pop("other_income", None)
+    b["fields"].pop("goodwill", None)
+    b["fields"]["intangible_assets"] = {
+        "unit": "CNY_mn",
+        "basis": "current",
+        "values": {p: {"value": 5000.0, "source": {"tier": "L1", "provider": "t"}}
+                   for p in ("FY2025", "FY2026Q3")},
+    }
+    b["fields"]["accounts_receivable"]["values"]["FY2025"]["value"] = 33000.0
+    out_bundle = tmp_path / "cn_no_oi_no_gw.json"
+    out_bundle.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    p_json = _run_cli(CALC_DIR / "run_bundle.py", out_bundle, "--skip-validate", "--json")
+    assert p_json.returncode == 0, p_json.stderr
+    data = json.loads(p_json.stdout)
+    row_q3 = next(x for x in data["layer2"] if x["period"] == "FY2026Q3")
+    assert row_q3["core_profit_cash_ratio"]["verdict"] == "不判"
+    ps = data["layer1_signals"]["profit_structure"]
+    assert ps["core_share"] is not None
+    gw_g = data["layer1_signals"]["value_trap_guards"]["goodwill_fcf_payback"]
+    assert gw_g["goodwill_missing"] is True
+    assert gw_g["intangibles_included"] is True
+
+    p_txt = _run_cli(CALC_DIR / "run_bundle.py", out_bundle, "--skip-validate")
+    assert p_txt.returncode == 0, p_txt.stderr
+    assert "商誉+无形偿付" in p_txt.stdout
+    assert "[缺商誉仅计无形]" in p_txt.stdout
+    assert "应收增速差(FY2025)" in p_txt.stdout
+
+
 

@@ -427,7 +427,8 @@ def _layer1_signals(bundle, rev, periods, layer2_rows, spec=None, bio=None, adj_
 
     latest_l2 = next((r for r in reversed(layer2_rows) if r["period"] == latest_p), None) if latest_p else None
     l2_core = (latest_l2.get("core_profit_cash_ratio") or {}) if latest_l2 else {}
-    if l2_core.get("verdict") == "不判" or l2_core.get("zero_defaults"):
+    core_zero_defaults = [k for k in (l2_core.get("zero_defaults") or []) if k != "other_income"]
+    if core_zero_defaults or l2_core.get("core_profit") is None:
         core_profit = None
     else:
         core_profit = l2_core.get("core_profit")
@@ -771,7 +772,8 @@ def _print(r):
     for label_g, key_g in (("应收增速差", "ar_rev_growth_gap"), ("存货增速差", "inv_rev_growth_gap")):
         g_item = ad.get(key_g) or {}
         if g_item.get("verdict") in ("关注", "不合格"):
-            extra_gaps.append(f" · {label_g} {_fmt_flag(g_item)}")
+            p_tag = f"({g_item['period']})" if g_item.get("period") else ""
+            extra_gaps.append(f" · {label_g}{p_tag} {_fmt_flag(g_item)}")
     print(
         f"  资产与存货: 存货周转(近3年) {inv_t_tail}"
         f" · 商誉/权益 {_fmt_flag(bloat.get('goodwill_to_equity'))}"
@@ -800,8 +802,13 @@ def _print(r):
         saw_g = vtg.get("heavy_asset_fcf_sawtooth") or {}
         fin_g = vtg.get("financial_insurer_gate") or {}
         ex_tag = "(回购缩表免疫)" if gw_g.get("buyback_equity_shrink_exempt") else ""
+        gw_miss_tag = (
+            "[缺商誉仅计无形]"
+            if (gw_g.get("goodwill_missing") and gw_g.get("intangibles_included"))
+            else ("[缺商誉]" if gw_g.get("goodwill_missing") else "")
+        )
         print(
-            f"  价值陷阱门: 商誉偿付 {_fmt(gw_g.get('payback_years'))}年{ex_tag}（{gw_g.get('verdict', '—')}）"
+            f"  价值陷阱门: 商誉+无形偿付 {_fmt(gw_g.get('payback_years'))}年{ex_tag}{gw_miss_tag}（{gw_g.get('verdict', '—')}）"
             f" · 重资产FCF锯齿 峰谷比 {_fmt(saw_g.get('peak_to_trough_ratio'))}（{saw_g.get('verdict', '—')}）"
             f" · 类金融/医保门={'命中' if fin_g.get('is_financial_or_insurer') else '否'}（{fin_g.get('verdict', '—')}）"
         )

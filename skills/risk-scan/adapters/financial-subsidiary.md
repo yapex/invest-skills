@@ -11,6 +11,15 @@
 | 存放中央银行和同业款项净增加额（`central_bank_deposits_net`） | 流出侧 | `OCF_adj = OCF + 该项` |
 | 拆出资金净增加额（`interbank_lending_net`） | 流出侧 | `OCF_adj = OCF + 该项` |
 
+### `--fin-sub-file` JSON 示例（默认单位 `yi`=亿元；无发生额填 `0.0`，禁填 `null`）
+
+```json
+{
+  "unit": "yi",
+  "FY2025": {"customer_deposits_net": 12.3, "customer_loans_net": -4.5, "central_bank_deposits_net": 6.7, "interbank_lending_net": 0.0}
+}
+```
+
 ## 执行纪律
 
 1. 先还原再判净现比/获现率/偿债覆盖，报告并列表观值与还原值并注明剔除四项。

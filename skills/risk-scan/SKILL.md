@@ -1,6 +1,6 @@
 ---
 name: risk-scan
-version: 2.4.1
+version: 2.4.2
 license: MIT
 description: >
   财报排雷/风险扫描 v2.0（证伪排雷+排险偿债）：Layer 0 硬伤一票否决与公告全量扫描、calculators/run_bundle.py 8 段固化计算、
@@ -8,7 +8,7 @@ description: >
   触发词：财报排雷、排雷、排险、排优、财务造假排查、财报体检、风险扫描、利润为真吗、偿债、有没有雷、能不能信。
 ---
 
-# risk-scan — 财报排雷（风险扫描）v2.4.1
+# risk-scan — 财报排雷（风险扫描）v2.4.2
 
 > **路径约定**：相对本目录；基础层 `../invest-shared/…`（异地用 `INVEST_SHARED_HOME`）。
 > **定位**：① **证伪排雷工具，不选股、不估值、不荐股**；② **开工并行加载 `../invest-shared/analysis-principles/SKILL.md`**（异常归因见 `../invest-shared/attribution-protocol.md`）；③ **程序算死、结论前置、特例插件化**。
@@ -45,4 +45,4 @@ description: >
 
 `../invest-shared/scripts/compile_dossier.py` 调度 `scripts/compile_ring.py` 预跑 `run_bundle.py` 并抽取公告索引与异常锚窗产出 `brief_risk.md`；模型按块输出研判（缺口可经 `need_evidence` 补抽 1 轮）；`../invest-shared/scripts/hydrate_report.py --ring risk-scan` 调度 `scripts/hydrate_ring.py` 回填底表、做 `W1` 兜底与数值溯源审计并跑全套验收门（规则与标准 6 步 100% 等价）。
 
-> **版本记录**：`references/CHANGELOG.md`（当前 v2.4.1）。
+> **版本记录**：`references/CHANGELOG.md`（当前 v2.4.2）。

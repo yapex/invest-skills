@@ -328,10 +328,17 @@ def asset_divergence_check(
         trap_verdict = "无法判断"
         trap_label = "无法判断"
 
+    ar_gap_obj: Dict[str, Any] = {"value": ar_gap, "verdict": ar_gap_verdict}
+    if ar_gap is not None and ar_p is not None:
+        ar_gap_obj["period"] = ar_p
+    inv_gap_obj: Dict[str, Any] = {"value": inv_gap, "verdict": inv_gap_verdict}
+    if inv_gap is not None and inv_p is not None:
+        inv_gap_obj["period"] = inv_p
+
     return {
         "inventory_turnover": inv_turnover,
-        "ar_rev_growth_gap": {"value": ar_gap, "verdict": ar_gap_verdict},
-        "inv_rev_growth_gap": {"value": inv_gap, "verdict": inv_gap_verdict},
+        "ar_rev_growth_gap": ar_gap_obj,
+        "inv_rev_growth_gap": inv_gap_obj,
         "bloat": bloat,
         "inventory_trap": {
             "hits": trap_hits,
@@ -656,6 +663,8 @@ def value_trap_guards_check(
     return {
         "goodwill_fcf_payback": {
             "goodwill_plus_intangibles": round(gw_total, 4) if gw_total is not None else None,
+            "goodwill_missing": gw_v is None,
+            "intangibles_included": bool(intang_v is not None and intang_v > 0),
             "goodwill_to_equity": gw_to_eq,
             "payback_years": gw_payback,
             "net_debt_goodwill_payback_years": nd_gw_payback,
