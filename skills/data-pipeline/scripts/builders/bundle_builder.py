@@ -15,7 +15,7 @@ from builders._shared import (
     load_standard_fields,
     load_validate_bundle,
 )
-from builders.companion import build_manifest
+from builders.companion import audit_disclosures_line_drift, build_manifest
 from builders.field_mapper import infer_fiscal_year_end, infer_period_key, map_financials_envelope
 from builders.filing_fetcher import ensure_filings
 from builders.filings_fallback import build_fallback_patch, derive_ytd_from_single_quarter
@@ -1395,6 +1395,7 @@ def build_bundle(
     # 4. Filings-First L1 extraction (L1 overrides L2, HK original currency detection & cross-ccy guard)
     reconciliation_warnings: list[dict[str, Any]] = []
     patch: dict[str, Any] = {}
+    fin_sub_supp: dict[str, dict[str, Any]] = {}
     if fallback_filings and ir is not None:
         candidate_periods = set(period_ends.keys())
         if period:
@@ -1416,6 +1417,9 @@ def build_bundle(
         )
         fallback_notes.extend(patch.pop("_fallback_notes", []))
         detected_l1_ccy = patch.pop("_detected_currency", None)
+        raw_fs = patch.pop("_fin_sub_supplemental", None)
+        if isinstance(raw_fs, dict):
+            fin_sub_supp = raw_fs
 
         if mkt == "hk" and currency is None and detected_l1_ccy:
             report_ccy = str(detected_l1_ccy).upper()
@@ -1475,6 +1479,35 @@ def build_bundle(
             market=mkt,
             l2_dropped=l2_dropped,
         )
+
+    # Financial-subsidiary guard: strip hithink L2 interest_expense when L1 confirms a CN fin-sub
+    _fin_sub_detect_keys = ("fin_sub_interest_expense", "absorbed_deposits", "customer_deposits_net")
+    has_fin_sub = mkt == "cn" and any(
+        isinstance(rec, dict) and any(rec.get(k) is not None for k in _fin_sub_detect_keys)
+        for rec in fin_sub_supp.values()
+    )
+    if has_fin_sub and isinstance(fields.get("interest_expense"), dict):
+        ie_entry = fields["interest_expense"]
+        ie_vals = ie_entry.get("values") or {}
+        stripped_periods: list[str] = []
+        for p_key in list(ie_vals.keys()):
+            cell = ie_vals[p_key]
+            src = cell.get("source") if isinstance(cell, dict) else None
+            if (
+                isinstance(src, dict)
+                and src.get("tier") != "L1"
+                and str(src.get("provider") or "").lower() == "hithink"
+            ):
+                ie_vals.pop(p_key, None)
+                stripped_periods.append(p_key)
+        if stripped_periods:
+            stripped_periods.sort(key=lambda p: bio.parse_period(p) or (0, 0))
+            fallback_notes.append(
+                "财务子公司隔离: L1 检出金融子公司特征，已剔除 hithink L2 interest_expense（疑含顶层金融利息支出）期次: "
+                + ", ".join(stripped_periods)
+            )
+            if not ie_vals and not (ie_entry.get("single_quarter") or {}):
+                fields.pop("interest_expense", None)
 
     if l2_dropped:
         present_periods = {
@@ -1666,6 +1699,20 @@ def build_bundle(
         fiscal_calendar=eff_calendar,
         data_through=data_through,
     )
+    if cutoff_key is not None and fin_sub_supp:
+        fin_sub_supp = {
+            p: rec
+            for p, rec in fin_sub_supp.items()
+            if (bio.parse_period(p) or (0, 0)) <= cutoff_key
+        }
+    disc_audit: list[dict[str, Any]] = []
+    if db is not None and ir is not None:
+        disc_audit = audit_disclosures_line_drift(db, ir, canon)
+        drifted_files = [item["file"] for item in disc_audit if item.get("status") == "drifted"]
+        if drifted_files:
+            fallback_notes.append(
+                f"disclosures 行号漂移（只读审计，未修改原文件）: {', '.join(drifted_files)}"
+            )
     manifest = build_manifest(
         canon,
         data_through,
@@ -1680,6 +1727,8 @@ def build_bundle(
         reconciliation_warnings=reconciliation_warnings,
         xbrl_supplemental=xbrl_supp or None,
         split_events=split_events or None,
+        fin_sub_supplemental=fin_sub_supp or None,
+        disclosure_line_audit=disc_audit or None,
     )
 
     # 12. Optional save to invest-db
