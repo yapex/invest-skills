@@ -1,6 +1,6 @@
 ---
 name: data-pipeline
-version: 0.4.4
+version: 0.5.0
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，
@@ -68,10 +68,10 @@ bench_pipeline.py sh600519 hk00700 usAAPL --no-cache
 
 | 市场 | L1 核心来源 | 禁用 `--no-auto-fetch` 且缺原件后果 |
 |---|---|---|
-| CN | `cninfo` 年/季报 TXT 全三大表解析，L2 兜底 | 退化纯 L2 合并，部分科目缺 L1 核验 |
+| CN | `cninfo` 年/季报 TXT 全三大表解析，L2 兜底；支持 `other_income`、`interest_income`/`interest_expense`（严限「财务费用」附列，含空行上期列判 `0.0`）、`buyback_paid`（主表+「支付的其他与筹资活动有关的现金」附注+`合计`核验）与 `manifest.fin_sub_supplemental` 财务子公司带符号明细；检出财司时自动剔除 `hithink` L2 `interest_expense` | 退化纯 L2 合并，部分科目缺 L1 核验或混入财司利息 |
 | HK | 覆盖期次 `hkex` 年报+中报，自动原币归位并防 HKD 污染 | CapEx/贸易应收/有息负债/期末股本/股息/回购大面积为空且无法原币归位 |
-| US | `sec_xbrl` 直接产出 `tier: "L1"`（`anchor: "section"`）；支持 `SellExpense`/`AdminExpense`→`SGA` 派生映射、`PPE_Gross - PPE_AccumDep`→`TotalFixedAsset` 派生净值、`ShareBasedCompensation`/`AcquisitionsPaid`/`DebtIssued`/`DebtRepaid` 提取与 `manifest.xbrl_supplemental` 透出，并在 `_filter_by_years`/`infer_fiscal_year_end` 中隔离 `dei` 封面股本行防十年资产负债表折半 | — |
-| 全市场原件卫生 | `sec_edgar` / `ir_materials` 采用状态栈剥离 `<ix:header>/<ix:hidden>/<script>` 与隐藏元素（`sec_html2txt`）、自动重构过长脏行缓存（`len(line1) >= 5000`）并对同一报告期原件路径去重；`transcript` 自动清洗网页导航页脚噪点并以标题优先修正季/年度 `period` 识别 | 降低下游文本解析与电话会时间轴错配 |
+| US | `sec_xbrl` 直接产出 `tier: "L1"`（`anchor: "section"`）；支持 `SellExpense`/`AdminExpense`→`SGA` 派生映射、`PPE_Gross - PPE_AccumDep`→`TotalFixedAsset` 派生净值、`ShareBasedCompensation`/`AcquisitionsPaid`/`DebtIssued`/`DebtRepaid` 提取与 `manifest.xbrl_supplemental` 透出，并在 `_filter_by_years`/`infer_fiscal_year_end` 中隔离 `dei` 封面股本行防十年资产负债表折半；自动探测拆股事件（`manifest.split_events`）回溯对齐股本/EPS 与不复权 `pe_ttm` | — |
+| 全市场原件卫生 | `sec_edgar` / `ir_materials` 采用状态栈剥离 `<ix:header>/<ix:hidden>/<script>` 与隐藏元素（`sec_html2txt`）、自动重构过长脏行缓存（`len(line1) >= 5000`）并对同一报告期原件路径去重；`transcript` 自动清洗网页导航页脚噪点、拦截反爬/付费墙空壳（`valid=false`）并从 `raw/` 晋升合规逐字稿；`events` 链升级为 `cninfo → hkex → sec_edgar → westock` 全量 L1 公告；`invest_db` 合并裸码/规范码并只读输出 `manifest.disclosure_line_audit` 行号漂移审计 | 降低下游文本解析、电话会与公告时间轴错配 |
 
 ## 四、下游闭环与复用协议
 
