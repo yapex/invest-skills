@@ -1548,6 +1548,12 @@ def build_bundle(
     }
 
     # 8. Build market_series (close & pe_ttm)
+    split_events: list[dict[str, Any]] = []
+    for _pname, _env in fin_pairs:
+        if isinstance(_env.data, dict) and isinstance(_env.data.get("split_events"), list):
+            split_events = list(_env.data["split_events"])
+            break
+
     ms: dict[str, Any] = {}
     if kline_env is not None:
         close_s = build_close_series(kline_env, qccy, as_of=as_of)
@@ -1563,6 +1569,7 @@ def build_bundle(
                     fx_rate=fx_rate,
                     fx_date=fx_date,
                     as_of=as_of,
+                    split_events=split_events or None,
                 )
                 if pe_s.get("values"):
                     ms["pe_ttm"] = pe_s
@@ -1621,6 +1628,7 @@ def build_bundle(
         transcript_index=transcript_idx,
         reconciliation_warnings=reconciliation_warnings,
         xbrl_supplemental=xbrl_supp or None,
+        split_events=split_events or None,
     )
 
     # 12. Optional save to invest-db

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date, timedelta
 from typing import Any, Optional
 
 from builders._shared import load_bundle_io
@@ -161,6 +162,52 @@ def _pick_shares_for_date(
     return shares_map[earliest_p]
 
 
+def _resolve_split_ex_dates(
+    close_vals: dict[str, float],
+    split_events: Optional[list[dict[str, Any]]],
+    *,
+    as_of: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Locate actual ex-split trading date for each split event against unadjusted daily closes."""
+    if not split_events:
+        return []
+    sorted_dates = sorted(d for d in close_vals if not (as_of and d > as_of))
+    resolved: list[dict[str, Any]] = []
+    for ev in split_events:
+        if not isinstance(ev, dict):
+            continue
+        ratio = ev.get("ratio")
+        eff_str = str(ev.get("effective_date") or "").strip()[:10]
+        first_filed = str(ev.get("first_post_split_filed") or "").strip()[:10]
+        if not _is_finite(ratio) or float(ratio) <= 0 or abs(float(ratio) - 1.0) <= 1e-6 or not eff_str:
+            continue
+        r_f = float(ratio)
+        ex_date: Optional[str] = None
+        if sorted_dates:
+            try:
+                eff_dt = date.fromisoformat(eff_str)
+                win_start = (eff_dt - timedelta(days=30)).isoformat()
+                win_end = (eff_dt + timedelta(days=30)).isoformat()
+                win_dates = [d for d in sorted_dates if win_start <= d <= win_end]
+                for i in range(1, len(win_dates)):
+                    p_prev = close_vals.get(win_dates[i - 1])
+                    p_curr = close_vals.get(win_dates[i])
+                    if _is_finite(p_prev) and _is_finite(p_curr) and float(p_prev) > 0 and float(p_curr) > 0:
+                        px_ratio = float(p_prev) / float(p_curr)
+                        if 0.65 * r_f <= px_ratio <= 1.35 * r_f:
+                            ex_date = win_dates[i]
+                            break
+                if ex_date is None and sorted_dates[-1] < eff_str and (not as_of or not first_filed or as_of >= first_filed):
+                    ex_date = eff_str
+            except ValueError:
+                ex_date = eff_str
+        else:
+            ex_date = eff_str
+        if ex_date:
+            resolved.append({"ex_date": ex_date, "ratio": r_f})
+    return resolved
+
+
 def build_pe_ttm_series(
     close_series: dict[str, Any],
     fields: dict[str, dict[str, Any]],
@@ -171,6 +218,7 @@ def build_pe_ttm_series(
     fx_rate: Optional[float] = None,
     fx_date: Optional[str] = None,
     as_of: Optional[str] = None,
+    split_events: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Build contract-compliant point-in-time market_series.pe_ttm with disclosure-date gating.
 
@@ -229,6 +277,9 @@ def build_pe_ttm_series(
                 f"行情币种 {qccy} ≠ 报表币种 {ccy}，缺少有效折算汇率 fx_rate，无法计算跨币种 PE(TTM)"
             )
 
+    is_unadjusted = str(close_series.get("adjust", "none") if isinstance(close_series, dict) else "none").lower() == "none"
+    resolved_splits = _resolve_split_ex_dates(close_vals, split_events, as_of=as_of) if is_unadjusted else []
+
     pe_values: dict[str, Optional[float]] = {}
     if norm_disc and close_vals:
         first_disc_date = min(norm_disc.values())
@@ -251,6 +302,11 @@ def build_pe_ttm_series(
             else:
                 px_report_ccy = float(px)
 
+            unadj_factor = 1.0
+            for sev in resolved_splits:
+                if d_str < sev["ex_date"]:
+                    unadj_factor *= sev["ratio"]
+
             disclosed = [p for p, dd in norm_disc.items() if dd <= d_str]
             if not disclosed:
                 pe_values[d_str] = None
@@ -264,13 +320,15 @@ def build_pe_ttm_series(
                 if ttm_np is None or ttm_np <= 0 or shares is None or shares <= 0:
                     pe_values[d_str] = None
                 else:
-                    pe_values[d_str] = round((px_report_ccy * shares) / ttm_np, 4)
+                    eff_shares = shares / unadj_factor
+                    pe_values[d_str] = round((px_report_ccy * eff_shares) / ttm_np, 4)
             else:
                 ttm_eps = _compute_ttm_for_period(eps_map, latest_p, disclosed_set, all_disclosures=norm_disc)
                 if ttm_eps is None or ttm_eps <= 0:
                     pe_values[d_str] = None
                 else:
-                    pe_values[d_str] = round(px_report_ccy / ttm_eps, 4)
+                    eff_eps = ttm_eps * unadj_factor
+                    pe_values[d_str] = round(px_report_ccy / eff_eps, 4)
 
     result: dict[str, Any] = {
         "freq": close_series.get("freq", "daily") if isinstance(close_series, dict) else "daily",

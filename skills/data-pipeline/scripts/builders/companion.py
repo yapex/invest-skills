@@ -33,6 +33,7 @@ def build_manifest(
     reconciliation_warnings: Optional[list[dict[str, Any]]] = None,
     built_date: Optional[str] = None,
     xbrl_supplemental: Optional[dict[str, dict[str, Any]]] = None,
+    split_events: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Assemble companion manifest.json with events, ir_materials, fx, invest_db inventory, and validation."""
     canon = canonical_symbol(symbol)
@@ -111,4 +112,6 @@ def build_manifest(
     }
     if xbrl_supplemental:
         out["xbrl_supplemental"] = xbrl_supplemental
+    if split_events:
+        out["split_events"] = list(split_events)
     return out

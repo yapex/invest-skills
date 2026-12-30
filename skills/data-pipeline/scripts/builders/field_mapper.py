@@ -795,6 +795,12 @@ def map_financials_envelope(
                     cell_note = f"S&M={sm_mn}, G&A={ga_mn} ({ccy}_mn)"
                 elif fname == "fixed_assets" and row.get("_fixed_assets_derived"):
                     source_obj["derived"] = str(row["_fixed_assets_derived"])
+                split_info = row.get("_split_adjusted")
+                if isinstance(split_info, dict) and matched_key in split_info:
+                    sp = split_info[matched_key]
+                    factor = float(sp.get("factor") or 1.0)
+                    sp_note = f"已按拆股因子 {factor:g}x 回溯对齐至拆股后口径"
+                    cell_note = f"{cell_note}；{sp_note}" if cell_note else sp_note
                 cell: dict[str, Any] = {
                     "value": scaled,
                     "period_end": period_ends[pkey],
