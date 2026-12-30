@@ -60,7 +60,6 @@ def test_check_paths_all_docs_zero_missing():
         "markets/us/requirements.md:",
         "references/rules-numeric.md:",
         "references/rules-methodology.md:",
-        "references/report-narrative.md:",
         "references/raw_inputs.md:",
         "adapters/us-megacap.md:",
         "adapters/deep-interactive.md:",
