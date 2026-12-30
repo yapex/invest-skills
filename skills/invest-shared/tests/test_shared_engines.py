@@ -272,6 +272,38 @@ def test_report_lint_markdown_helpers():
     ]
 
 
+def test_find_heading_section_ignores_fenced_code_blocks():
+    lines = [
+        "# 报告标题",
+        "## 一、概览",
+        "正文内容",
+        "```markdown",
+        "## 附录",
+        "代码块里的假标题",
+        "```",
+        "## 附录：估值计算与复核留痕",
+        "```bash",
+        "# 1) 运行估值脚本",
+        "python3 scripts/dcf_scenario.py --bundle bundle.json",
+        "```",
+        "~~~sh",
+        "## 假二级标题",
+        "python3 scripts/implied_growth_revalue.py --price 100",
+        "~~~",
+        "尾部说明",
+        "## 结束",
+    ]
+    si, sj = report_lint.find_heading_section(lines, re.compile(r"附录"))
+    assert si == 7, f"不应匹配代码块内的假 ## 附录，实际 si={si}"
+    assert sj == 17, f"不应在 bash # 注释或 ~~~sh ## 假标题处截断，实际 sj={sj}"
+    body = "\n".join(lines[si:sj])
+    assert "dcf_scenario.py" in body
+    assert "implied_growth_revalue.py" in body
+
+    gi, gj = report_lint.find_heading_section(lines, re.compile(r"概览"))
+    assert (gi, gj) == (1, 7)
+
+
 def test_report_lint_load_and_format_and_cli(tmp_path, capsys):
     mod_file = tmp_path / "my_assert.py"
     mod_file.write_text("TAG = 'ok'\n", encoding="utf-8")

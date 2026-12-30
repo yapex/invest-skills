@@ -42,6 +42,13 @@ BODY_TRANSCRIPT_START_RE = re.compile(
     r")",
     re.I | re.M,
 )
+_PAYWALL_RE = re.compile(
+    r"Upgrade\s+to\s+unlock|Subscribe\s+to\s+read|Subscribe\s+to\s+continue|"
+    r"Unlock\s+full\s+transcript|Sign\s+up\s+to\s+read\s+the\s+full\s+transcript|"
+    r"Already\s+have\s+a\s+subscription\?\s*Sign\s+in|Already\s+premium\?\s*Sign\s+in|"
+    r"finance\.yahoo\.com/plus/select-plan",
+    re.I,
+)
 _ERROR_PAGE_PATTERNS = (
     (re.compile(r"Target URL returned error (?:40[134]|429|50\d)|403:\s*Forbidden", re.I), "HTTP 403/错误响应"),
     (
@@ -53,8 +60,26 @@ _ERROR_PAGE_PATTERNS = (
         "Cloudflare/反爬安全校验拦截",
     ),
     (re.compile(r"Access Denied", re.I), "Access Denied 拒绝访问"),
-    (re.compile(r"Upgrade to unlock|Subscribe to read", re.I), "付费墙拦截"),
+    (_PAYWALL_RE, "付费墙拦截"),
 )
+_NAV_LINK_LINE_RE = re.compile(r"^\s*(?:[*+-]|\d+\.)\s+\[[^\]]+\]\(https?://", re.I)
+_NAV_NOISE_LINE_RE = re.compile(
+    r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|skip\s+to\s+(?:navigation|main)|^\s*premium\s*$)",
+    re.I,
+)
+
+
+def _substantive_chars(chunk):
+    """统计剔除空行、导航链接与常见页头噪声后的有效非空白字符数。"""
+    total = 0
+    for ln in (chunk or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if _NAV_LINK_LINE_RE.match(ln) or _NAV_NOISE_LINE_RE.search(ln):
+            continue
+        total += len("".join(s.split()))
+    return total
 
 
 def _body_after_header(text):
@@ -71,11 +96,21 @@ def _body_after_header(text):
 
 
 def detect_error_page(text):
-    """识别反爬/HTTP 错误/付费墙拦截页；若正文已含真实电话会开篇则返回 None。"""
+    """识别反爬/HTTP 错误/付费墙拦截页；不再因出现单句开场白就短电路放行被截断页面。"""
     body = _body_after_header(text or "")
-    if BODY_TRANSCRIPT_START_RE.search(body):
-        return None
-    hits = [label for rx, label in _ERROR_PAGE_PATTERNS if rx.search(body)]
+    start_m = BODY_TRANSCRIPT_START_RE.search(body)
+    hits = []
+    for rx, label in _ERROR_PAGE_PATTERNS:
+        m = rx.search(body)
+        if not m:
+            continue
+        if label == "付费墙拦截":
+            slice_start = start_m.start() if (start_m and start_m.start() < m.start()) else 0
+            if _substantive_chars(body[slice_start:m.start()]) < 1500:
+                hits.append(label)
+        else:
+            if (not start_m) or _substantive_chars(body[start_m.start():]) < 1500:
+                hits.append(label)
     return " / ".join(hits) if hits else None
 
 

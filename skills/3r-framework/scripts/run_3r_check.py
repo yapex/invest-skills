@@ -302,14 +302,25 @@ def _print_combs_15x_crosscheck(
         import combs_fcf_screen  # noqa: E402
         doc = load_bundle(bundle_path)
         sh_yi = (float(shares) / YI) if (shares is not None and shares > 0) else None
-        res = combs_fcf_screen.screen_bundle(doc, rf_10y=rf, fx_override=fx, shares_override_yi=sh_yi)
+        res = combs_fcf_screen.screen_bundle(
+            doc, rf_10y=rf, fx_override=fx, shares_override_yi=sh_yi, source_path=str(bundle_path),
+        )
         flags = ", ".join(res["red_flags"]) if res["red_flags"] else "无"
+        fs_note = ""
+        if res.get("fin_sub_net_lending_yi") is not None and res["fin_sub_net_lending_yi"] > 0:
+            abs_s = f"{res['fin_sub_absorbed_deposits_yi']:.2f}" if res.get("fin_sub_absorbed_deposits_yi") is not None else "0.00(缺省)"
+            fs_note = (
+                f" | 财司净拆出=+{res['fin_sub_net_lending_yi']:.2f}亿"
+                f"(拆出{res['fin_sub_lending_funds_yi']:.2f}-吸存{abs_s})"
+            )
         print(
             f"分桶={res['bucket']} | 档位={res['quality_tier']} | 护城河={res['moat_status']} | "
             f"归一化经营FCF={res['e_op_c_yi']} | 12x击球线={res['watch_12x_quote']} | "
             f"合理上限({res['buy_mult']}x)={res['fair_buy_line_quote']} | 15x上限={res['cap_15x_quote']} | "
-            f"红灯={flags}"
+            f"红灯={flags}{fs_note}"
         )
+        for h_code, h_msg in (res.get("red_flag_hints") or {}).items():
+            print(f"  [排查提示] {h_code}: {h_msg}")
         return res
     except Exception as exc:
         print(f"交叉校验跳过：{exc}")

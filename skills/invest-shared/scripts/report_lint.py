@@ -32,24 +32,45 @@ def strip_parens(s: str) -> str:
     return re.sub(r"（[^）]*）|\([^)]*\)", "", s)
 
 
-def find_heading_section(lines, title_re) -> Tuple[int, int]:
-    """定位首个标题匹配 title_re 的节，返回 (start_idx, end_idx)；找不到返回 (-1, -1)。
+def iter_non_fenced_lines(lines):
+    """遍历不在 Markdown 围栏代码块（``` / ~~~）内的 (0-based 索引, 原行)。"""
+    fence_char: Optional[str] = None
+    fence_len = 0
+    for i, raw in enumerate(lines):
+        stripped = raw.lstrip()
+        fm = _FENCE_RE.match(stripped)
+        if fm:
+            tok = fm.group(1)
+            if fence_char is None:
+                fence_char = tok[0]
+                fence_len = len(tok)
+            elif tok[0] == fence_char and len(tok) >= fence_len and not stripped[len(tok):].strip():
+                fence_char = None
+                fence_len = 0
+            continue
+        if fence_char is None:
+            yield i, raw
 
-    节边界为下一个同级或更高级标题（例如 ## 节到下一个 ## 或 # 为止）。
+
+def find_heading_section(lines, title_re) -> Tuple[int, int]:
+    """定位首个非代码块标题匹配 title_re 的节，返回 (start_idx, end_idx)；找不到返回 (-1, -1)。
+
+    节边界为下一个非代码块的同级或更高级标题（例如 ## 节到下一个 ## 或 # 为止）。
     """
-    for i, line in enumerate(lines):
+    non_fenced = list(iter_non_fenced_lines(lines))
+    for pos, (i, line) in enumerate(non_fenced):
         m = HEADING_RE.match(line)
         if not m:
             continue
         level = len(m.group(1))
         if title_re.search(m.group(2)):
-            j = i + 1
-            while j < len(lines):
-                nm = HEADING_RE.match(lines[j])
+            end_idx = len(lines)
+            for j, nxt_line in non_fenced[pos + 1 :]:
+                nm = HEADING_RE.match(nxt_line)
                 if nm and len(nm.group(1)) <= level:
+                    end_idx = j
                     break
-                j += 1
-            return i, j
+            return i, end_idx
     return -1, -1
 
 
@@ -139,6 +160,7 @@ def emit_lint_event(
     results,
     *,
     skill_name: str,
+    component: Optional[str] = None,
     md_path: str = "",
     html_path: str = "",
     mode: str = "",
@@ -148,7 +170,7 @@ def emit_lint_event(
     rl = _load_run_logger()
     if rl is None:
         return
-    logger = rl.RunLogger(layer="gate", component=f"{skill_name}.lint")
+    logger = rl.RunLogger(layer="gate", component=component or f"{skill_name}.lint")
     if not logger.enabled:
         return
     pass_count = sum(1 for _, st, _ in results if st == "PASS")

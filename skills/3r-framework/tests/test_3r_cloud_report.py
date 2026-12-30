@@ -366,6 +366,24 @@ def test_s4_v3_0_3_forbids_inline_raw_locators_in_body_and_allows_in_appendix():
         assert "附录" in res["S4"][1]
 
 
+def test_s4_and_v1_ignore_hash_comments_inside_fenced_code_blocks_in_appendix():
+    """P1-4 回归：附录 bash 代码块中的 `# 注释` 不得截断节区导致 V1/S4 误报。"""
+    text = SAMPLE.read_text(encoding="utf-8")
+    head, _app = text.split("## 附录：估值计算与复核留痕", 1)
+    fenced_local = (
+        head
+        + "## 附录：估值计算与复核留痕\n\n"
+        + "```bash\n"
+        + "# 运行主线估值脚本\n"
+        + "python3 scripts/dcf_scenario.py --bundle bundle.json --shares 12.5 --price 1557.39\n"
+        + "```\n\n"
+        + "- [1] 定位：`2025_an.txt L412`。\n"
+    )
+    res = _by_code(R3.check(fenced_local, mode="local"))
+    assert res["V1"][0] == "PASS", res["V1"]
+    assert res["S4"][0] == "PASS", res["S4"]
+
+
 def test_w1_warns_nonblocking_on_unexplained_abbr_and_internal_id(tmp_path):
     """W1：正文出现未首现释义的英文缩写（如 DSO）或内部编号（如 CT-03）→ 非阻断 WARN，exit 0。"""
     text = SAMPLE.read_text(encoding="utf-8")

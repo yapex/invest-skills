@@ -175,8 +175,8 @@ def _conclusion_section(lines):
 
 
 def _sources_section(lines):
-    """定位文末资料定位/自算留痕节（兼容 v3 `## 六、` 与 v4 `### 3.3 数据引用索引与验算记录`）。"""
-    for i, line in enumerate(lines):
+    """定位文末资料定位/自算留痕节（兼容 v3 `## 六、` 与 v4 `### 3.3 数据引用索引与验算记录`，跳过代码块）。"""
+    for i, line in _iter_non_fenced(lines):
         if SOURCES_HEADING_RE.match(line):
             _, end_j = _heading_section_range(lines, i)
             return "\n".join(lines[i:end_j]), i, end_j
@@ -186,18 +186,16 @@ def _sources_section(lines):
 def _heading_section_range(lines, start_idx):
     m = HEADING_RE.match(lines[start_idx])
     level = len(m.group(1)) if m else 2
-    j = start_idx + 1
-    while j < len(lines):
-        nm = HEADING_RE.match(lines[j])
+    for j, line in _iter_non_fenced(lines[start_idx + 1 :]):
+        nm = HEADING_RE.match(line)
         if nm and len(nm.group(1)) <= level:
-            break
-        j += 1
-    return start_idx + 1, j
+            return start_idx + 1, start_idx + 1 + j
+    return start_idx + 1, len(lines)
 
 
 def _falsify_section(lines):
-    """定位判断—证伪对照表节：'### 5.1' / '### 8.3' 或含「证伪对照表」的标题行。"""
-    for i, line in enumerate(lines):
+    """定位判断—证伪对照表节：'### 5.1' / '### 8.3' 或含「证伪对照表」的标题行（跳过代码块）。"""
+    for i, line in _iter_non_fenced(lines):
         if line.startswith(FALSIFY_KEYS[0]) or line.startswith(FALSIFY_KEYS[1]) or (
             HEADING2_RE.match(line) and FALSIFY_KEYS[2] in line
         ):

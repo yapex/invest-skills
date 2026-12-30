@@ -177,22 +177,23 @@ def check_t2(lines, add):
 
 
 def _excluded_line_indices(lines, *title_res):
-    """收集匹配任一章节标题正则的整节行索引集合，供 T3/Q1 排除非目标节污染。"""
+    """收集匹配任一章节标题正则的整节行索引集合（跳过代码块），供 T3/Q1 排除非目标节污染。"""
     excluded = set()
+    non_fenced = list(_iter_non_fenced(lines))
     for pat in title_res:
-        for i, line in enumerate(lines):
+        for pos, (i, line) in enumerate(non_fenced):
             m = HEADING_RE.match(line)
             if not m:
                 continue
             level = len(m.group(1))
             if pat.search(m.group(2)):
-                j = i + 1
-                while j < len(lines):
-                    nm = HEADING_RE.match(lines[j])
+                end_idx = len(lines)
+                for j, nxt_line in non_fenced[pos + 1 :]:
+                    nm = HEADING_RE.match(nxt_line)
                     if nm and len(nm.group(1)) <= level:
+                        end_idx = j
                         break
-                    j += 1
-                excluded.update(range(i, j))
+                excluded.update(range(i, end_idx))
     return excluded
 
 
@@ -292,18 +293,7 @@ def check_s3(lines, add):
 
 def _iter_non_fenced(lines):
     """遍历不在 ``` / ~~~ 围栏代码块内的 (0-based 索引, 原行)。"""
-    fence = None
-    for i, raw in enumerate(lines):
-        m = FENCE_RE.match(raw.lstrip())
-        if m:
-            marker = m.group(1)[0]
-            if fence is None:
-                fence = marker
-            elif fence == marker:
-                fence = None
-            continue
-        if fence is None:
-            yield i, raw
+    yield from _RL.iter_non_fenced_lines(lines)
 
 
 def check_s4(lines, add):
@@ -344,10 +334,10 @@ def check_s4(lines, add):
 def check_s5(lines, add):
     """S5：禁传统研报黑名单章节（公司概况 / 核心竞争力）。"""
     hits = []
-    for idx, line in enumerate(lines, start=1):
+    for idx, line in _iter_non_fenced(lines):
         m = HEADING_RE.match(line)
         if m and S5_BLACKLIST_RE.search(m.group(2)):
-            hits.append((idx, m.group(2).strip()))
+            hits.append((idx + 1, m.group(2).strip()))
     if hits:
         ln, title = hits[0]
         add("FAIL", "S5", f"命中传统研报黑名单章节 {len(hits)} 处，首处第 {ln} 行：{title}")
@@ -403,20 +393,21 @@ def _extract_pricing_blocks(body_lines):
     """提取正文中与提价权/定价权/B3 直接相关的独立语义块（小节、独立列表项、独立表格行或自然段）。"""
     blocks = []
 
-    # 1) 标题命中提价权/定价权/B3 的完整小节
-    for i, line in enumerate(body_lines):
+    # 1) 标题命中提价权/定价权/B3 的完整小节（跳过围栏代码块）
+    non_fenced_body = list(_iter_non_fenced(body_lines))
+    for pos, (i, line) in enumerate(non_fenced_body):
         m = HEADING_RE.match(line)
         if not m:
             continue
         level = len(m.group(1))
         if Q1_HEADING_RE.search(m.group(2)):
-            j = i + 1
-            while j < len(body_lines):
-                nm = HEADING_RE.match(body_lines[j])
+            end_j = len(body_lines)
+            for j, nxt_line in non_fenced_body[pos + 1 :]:
+                nm = HEADING_RE.match(nxt_line)
                 if nm and len(nm.group(1)) <= level:
+                    end_j = j
                     break
-                j += 1
-            blocks.append("\n".join(body_lines[i:j]))
+            blocks.append("\n".join(body_lines[i:end_j]))
 
     # 2) 按空行 / 标题 / 表格行 / 列表项切分正文块，仅保留命中提价权/定价权的块
     current = []

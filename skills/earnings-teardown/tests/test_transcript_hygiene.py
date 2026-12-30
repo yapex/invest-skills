@@ -126,3 +126,83 @@ def test_check_transcripts_and_h8_reject_cloudflare_403_and_fix_materials_compan
     )
     assert status == "FAIL"
     assert "拦截页" in desc
+
+
+def test_detect_error_page_catches_paywall_after_opening_line_and_keeps_full_transcript(tmp_path: Path) -> None:
+    """P0 regression: Yahoo paywall truncated right after IR Director opening line must be rejected;
+    full transcripts with tail boilerplate or Q&A mention of 'Access Denied' must NOT be falsely rejected."""
+    sys.path.insert(0, str(SKILL_DIR / "scripts"))
+    import _transcript_util as tu
+    import report_assertions as ra
+
+    tdir = tmp_path / "usAAPL" / "transcripts"
+    tdir.mkdir(parents=True)
+
+    nav_lines = "\n".join([f"* [Menu {i}](https://finance.yahoo.com/menu/{i})" for i in range(25)])
+    paywall_body = (
+        "# usAAPL 2026Q3 transcript\n"
+        "来源: Yahoo Finance\n"
+        "URL: https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q3-2026-earnings_call.html\n"
+        "拉取日: 2026-12-05\n"
+        "层级: L3\n\n"
+        f"{nav_lines}\n\n"
+        "Suhasini Chandramouli\n\n"
+        "Director of Investor Relations\n\n"
+        "0:00:00\n\n"
+        "Good afternoon, welcome to the Apple Q3 fiscal year 2026 earnings conference call. "
+        "My name is Suhasini Chandramouli, Director of Investor Relations. Today's call is being recorded.\n\n"
+        "Premium\n\n"
+        "## Upgrade to unlock our full archive of historical earnings transcripts and get so much more.\n\n"
+        "A Silver or Gold subscription plan is required to access historical transcripts.\n"
+        "[Upgrade](https://finance.yahoo.com/plus/select-plan/historicalTranscripts/)\n"
+    )
+    pw_file = tdir / "2026Q3_transcript.md"
+    pw_file.write_text(paywall_body, encoding="utf-8")
+
+    # 1) detect_error_page must flag paywall despite opening line
+    err = tu.detect_error_page(paywall_body)
+    assert err is not None and "付费墙拦截" in err
+
+    # 2) check_transcripts must classify it as noncompliant and exit 1 on --require 2026Q3
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--transcripts-dir", str(tdir), "--json", "--require", "2026Q3"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    pay = json.loads(proc.stdout)
+    assert pay["rows"] == []
+    assert len(pay["noncompliant"]) == 1
+    assert pay["noncompliant"][0]["file"] == "2026Q3_transcript.md"
+    assert "付费墙拦截" in pay["noncompliant"][0]["reason"]
+
+    # 3) H8 archive gate must FAIL on paywall-truncated transcript
+    st, desc, _ = ra._check_transcript_archive(
+        "# 苹果 2026Q3\n\n[call 2026Q3 00:00] 电话会开场。\n",
+        None,
+        str(tdir),
+    )
+    assert st == "FAIL"
+    assert "拦截页" in desc
+
+    # 4) Negative protection: full transcript (>= 2000 substantive chars) with tail promo or Q&A phrase -> None
+    long_speech = "Revenue grew strongly across services and hardware segments this quarter. " * 35
+    full_text = (
+        "# usAAPL 2026Q4 transcript\n"
+        "来源: roic.ai\n"
+        "URL: https://www.roic.ai/quote/AAPL/transcripts/2026-q4\n"
+        "拉取日: 2026-12-28\n"
+        "层级: L3\n\n"
+        f"Prepared Remarks\n{long_speech}\n"
+        "Q&A\nAnalyst asked about Access Denied errors on third-party stores.\n"
+        "Subscribe to read more research updates.\n"
+    )
+    assert tu.detect_error_page(full_text) is None
+
+    # 5) Short clean transcript with no error pattern -> None
+    short_clean = (
+        "# demo 2026Q2 transcript\n来源: IR\nURL: https://example.com\n拉取日: 2026-12-01\n层级: L1\n\n"
+        "Prepared Remarks\nRevenue rose 10% year over year.\n"
+    )
+    assert tu.detect_error_page(short_clean) is None
+

@@ -115,6 +115,27 @@ def _resolve_year_debt(
     return None
 
 
+def _is_debt_or_ext_backed(
+    gap_yi: float,
+    *,
+    net_ext_sum: Optional[float],
+    net_debt_issued_sum: Optional[float],
+    debt_delta_yi: Optional[float],
+) -> bool:
+    """Return True only when debt/external financing materially backed the funding gap."""
+    sig = max(0.5, 0.10 * max(0.0, gap_yi))
+    if debt_delta_yi is not None and debt_delta_yi > sig:
+        return True
+    if net_ext_sum is not None and net_ext_sum > sig:
+        return True
+    if net_debt_issued_sum is not None and net_debt_issued_sum > sig:
+        no_debt_drop_conflict = debt_delta_yi is None or debt_delta_yi >= -sig
+        no_ext_outflow_conflict = net_ext_sum is None or net_ext_sum >= -sig
+        if no_debt_drop_conflict and no_ext_outflow_conflict:
+            return True
+    return False
+
+
 def compute_capital_allocation_ledger(
     bundle: dict[str, Any],
     xbrl_supplemental: Optional[dict[str, Any]] = None,
@@ -355,19 +376,28 @@ def compute_capital_allocation_ledger(
         else None
     )
 
-    debt_backed = (
-        (net_ext_sum is not None and net_ext_sum > 0.5)
-        or (net_debt_issued_sum is not None and net_debt_issued_sum > 0.5)
-        or (debt_delta_yi is not None and debt_delta_yi > 0.5)
-    )
     if fcf_sum is None or fcf_sum <= 0:
         funding_verdict = "⚠️ 累计自由现金流非正或缺失，股东回报高度依赖外部融资或存量现金"
     elif fcf_after_return is not None and fcf_after_return < -0.5:
-        if debt_backed:
+        if _is_debt_or_ext_backed(
+            abs(fcf_after_return),
+            net_ext_sum=net_ext_sum,
+            net_debt_issued_sum=net_debt_issued_sum,
+            debt_delta_yi=debt_delta_yi,
+        ):
             funding_verdict = "❌ 分红与回购合计超累计自由现金流，存在净举债/外部融资支撑回报隐患"
         else:
             funding_verdict = "⚠️ 分红与回购合计略超累计自由现金流，缺口主要动用账面留存现金或投资回笼"
-    elif fcf_after_return_and_ma is not None and fcf_after_return_and_ma < -0.5 and debt_backed:
+    elif (
+        fcf_after_return_and_ma is not None
+        and fcf_after_return_and_ma < -0.5
+        and _is_debt_or_ext_backed(
+            abs(fcf_after_return_and_ma),
+            net_ext_sum=net_ext_sum,
+            net_debt_issued_sum=net_debt_issued_sum,
+            debt_delta_yi=debt_delta_yi,
+        )
+    ):
         funding_verdict = "⚠️ 内生自由现金流全额覆盖日常分红与回购，但叠加外延并购后的资金缺口由净举债/外部融资补足"
     else:
         funding_verdict = "✅ 内生自由现金流全额覆盖分红、回购与再投资（无需净举债支撑股东回报）"

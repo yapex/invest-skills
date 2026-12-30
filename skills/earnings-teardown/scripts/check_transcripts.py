@@ -23,10 +23,12 @@
 --require 语义：给了 --company 就只查那家公司；不给则对每个公司目录分别查（缺哪家报哪家）。
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -218,7 +220,71 @@ def check_require(rows, companies, required):
     return missing
 
 
+def _load_run_logger():
+    try:
+        import market_specs  # noqa: E402
+        rl_path = market_specs.shared_scripts_dir() / "run_logger.py"
+    except Exception:
+        return None
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _emit_transcripts_event(*, root, company, rows, noncompliant, incomplete, hygiene_warns, missing, duration_ms):
+    rl = _load_run_logger()
+    if rl is None:
+        return
+    logger = rl.RunLogger(layer="gate", component="earnings-teardown.check_transcripts", symbol=str(company or ""))
+    if not logger.enabled:
+        return
+    if missing:
+        level, status, rc = "ERROR", "fail", "GATE_FAIL"
+    elif any("付费墙" in str(n.get("reason") or "") for n in noncompliant):
+        level, status, rc = "WARN", "warn", "PAYWALL_STUB"
+    elif any(("Cloudflare" in str(n.get("reason") or "") or "403" in str(n.get("reason") or "")) for n in noncompliant):
+        level, status, rc = "WARN", "warn", "HTTP_403_CLOUDFLARE"
+    elif any(r.get("nav_noise_lines", 0) >= 20 for r in hygiene_warns):
+        level, status, rc = "WARN", "warn", "NAV_NOISE_HIGH"
+    elif noncompliant or incomplete or hygiene_warns:
+        level, status, rc = "WARN", "warn", "GATE_WARN"
+    else:
+        level, status, rc = "INFO", "ok", ""
+    logger.emit(
+        "gate.transcripts",
+        level=level,
+        status=status,
+        reason_code=rc,
+        duration_ms=duration_ms,
+        metrics={
+            "valid_count": len(rows),
+            "noncompliant_count": len(noncompliant),
+            "incomplete_count": len(incomplete),
+            "missing_count": len(missing),
+            "hygiene_warn_count": len(hygiene_warns),
+        },
+        detail={
+            "transcripts_dir": str(root),
+            "noncompliant": [f"{n['company']}/{n['file']}" for n in noncompliant[:10]],
+            "missing": [f"{c}/{p}" for c, p in sorted(missing)[:10]],
+        },
+    )
+
+
 def main():
+    t0 = time.monotonic()
     ap = argparse.ArgumentParser(description="电话会转写覆盖清单（期间/层级/字符数/Q&A）")
     ap.add_argument("--transcripts-dir", default=None,
                     help=f"转写根目录（缺省读环境变量 {DEFAULT_DIR_ENV}，再退 {IR_MATERIALS_ENV}）")
@@ -255,6 +321,7 @@ def main():
 
     rows, noncompliant, incomplete = scan(root, a.company)
     missing = check_require(rows, companies, required) if required else set()
+    hygiene_warns = [r for r in rows if r.get("period_mismatch") or r.get("nav_noise_lines", 0) >= 20]
 
     if a.json:
         print(json.dumps({
@@ -285,7 +352,6 @@ def main():
             print("\n## 头部不合规（缺 来源/URL/拉取日/层级 之一，层级标 L?）")
             for n in incomplete:
                 print(f"- {n['company']}/{n['file']}（期间 {n['period']}）：缺 {'、'.join(n['missing'])}")
-        hygiene_warns = [r for r in rows if r.get("period_mismatch") or r.get("nav_noise_lines", 0) >= 20]
         if hygiene_warns:
             print("\n## 期次错配 / 网页噪声告警")
             for r in hygiene_warns:
@@ -303,6 +369,16 @@ def main():
             else:
                 print("- 全部齐全")
 
+    _emit_transcripts_event(
+        root=root,
+        company=a.company,
+        rows=rows,
+        noncompliant=noncompliant,
+        incomplete=incomplete,
+        hygiene_warns=hygiene_warns,
+        missing=missing,
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+    )
     if missing:
         for comp, p in sorted(missing):
             print(f"缺失期间：{comp} {p}", file=sys.stderr)

@@ -424,3 +424,100 @@ def test_combs_fcf_screen_sync_to_ai_desk_dry_run_and_apply():
     assert seen[0][1]["tier"] == "观察"
     assert seen[1][1]["preserve_existing_status"] is True
     assert len(seen[1][1]["lines"]) == 2
+
+
+def test_combs_fcf_screen_includes_fin_sub_net_lending_and_autodiscovers_manifest(tmp_path: Path):
+    """P1-3 回归：随包 manifest.fin_sub_supplemental 存在时，Combs 纳入净拆出资金（拆出-吸存，下限0）；无财司时完全不变。"""
+    mod = _load_mod(VAL_SCRIPTS / "combs_fcf_screen.py", "_valuation_skill_combs_fcf_screen")
+    b = _make_bundle(code="sh600519", company="合成酒业", close_px=150.0, shares_yi=10.0, cash=20.0, debt=0.0)
+    bpath = tmp_path / "bundle.json"
+    bpath.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    # 1) Baseline without fin_sub_supplemental
+    res_plain = mod.screen_bundle(b, rf_10y=0.03, source_path=str(bpath))
+    assert res_plain["fin_sub_net_lending_yi"] is None
+    assert res_plain["fin_sub_lending_funds_yi"] is None
+    assert res_plain["fin_sub_absorbed_deposits_yi"] is None
+
+    # 2) Explicit fin_sub_supplemental with lending > absorbed (156056.46 - 17272.31 = 138784.15 mn = 1387.84 yi)
+    fin_sub = {
+        f"FY{y}": {
+            "unit": "CNY_mn",
+            "lending_funds": 156056.46,
+            "absorbed_deposits": 17272.31,
+        }
+        for y in range(2016, 2026)
+    }
+    res_adj = mod.screen_bundle(b, rf_10y=0.03, fin_sub_supplemental=fin_sub)
+    assert res_adj["fin_sub_net_lending_yi"] == pytest.approx(1387.84, abs=0.05)
+    assert res_adj["fin_sub_lending_funds_yi"] == pytest.approx(1560.56, abs=0.05)
+    assert res_adj["fin_sub_absorbed_deposits_yi"] == pytest.approx(172.72, abs=0.05)
+    assert res_adj["nfa_conserv_yi"] > res_plain["nfa_conserv_yi"] + 1000.0
+    assert res_adj["cap_15x_quote"] > res_plain["cap_15x_quote"]
+    # Interest deduction keeps e_op_fcf <= plain e_op_fcf
+    assert res_adj["e_op_fcf_yi"] < res_plain["e_op_fcf_yi"]
+
+    # 3) Sibling bundle_manifest.json auto-discovery matches explicit call
+    mpath = tmp_path / "bundle_manifest.json"
+    mpath.write_text(json.dumps({"fin_sub_supplemental": fin_sub}, ensure_ascii=False), encoding="utf-8")
+    res_auto = mod.screen_bundle(b, rf_10y=0.03, source_path=str(bpath))
+    assert res_auto["nfa_conserv_yi"] == pytest.approx(res_adj["nfa_conserv_yi"], abs=1e-4)
+    assert res_auto["cap_15x_quote"] == pytest.approx(res_adj["cap_15x_quote"], abs=1e-4)
+
+    # 4) Clamps at 0.0 when absorbed_deposits > lending_funds
+    fin_sub_neg = {"FY2025": {"unit": "CNY_mn", "lending_funds": 1000.0, "absorbed_deposits": 2500.0}}
+    res_neg = mod.screen_bundle(b, rf_10y=0.03, fin_sub_supplemental=fin_sub_neg)
+    assert res_neg["fin_sub_net_lending_yi"] == 0.0
+    assert res_neg["nfa_conserv_yi"] == pytest.approx(res_plain["nfa_conserv_yi"], abs=1e-4)
+
+
+def test_combs_red_flag_hints_keep_hard_reject_and_emit_diagnostic_cues():
+    """P2-2: Structural false-positive red flags stay REJECTED, while adding targeted diagnostic hints."""
+    mod = _load_mod(VAL_SCRIPTS / "combs_fcf_screen.py", "_valuation_skill_combs_fcf_screen")
+
+    # 1) Apple-like: high other_receivables (>8% assets) + strong cash conversion (fcf_to_ni >= 0.80)
+    b_aapl = _make_bundle(code="usAAPL", company="合成苹果", market="us", currency="USD", fcf_margin=0.20, ni_margin=0.18)
+    ta_2025 = b_aapl["fields"]["total_assets"]["values"]["FY2025"]["value"]
+    b_aapl["fields"]["other_receivables"] = {
+        "unit": "USD_mn",
+        "cumulative": False,
+        "values": {"FY2025": {"value": round(ta_2025 * 0.10, 2), "source": {"tier": "L1", "provider": "fixture"}}},
+    }
+    res_aapl = mod.screen_bundle(b_aapl, rf_10y=0.03)
+    assert res_aapl["bucket"] == "REJECTED"
+    assert "RED_WORKING_CAPITAL_TRAP" in res_aapl["red_flags"]
+    assert "非贸易应收" in res_aapl["red_flag_hints"]["RED_WORKING_CAPITAL_TRAP"]
+
+    # 2) Low cash conversion + high other_receivables -> NO non-trade-receivables hint
+    b_bad_or = _make_bundle(code="sh600999", company="合成高其他应收", fcf_margin=0.08, ni_margin=0.20)
+    ta_bad = b_bad_or["fields"]["total_assets"]["values"]["FY2025"]["value"]
+    b_bad_or["fields"]["other_receivables"] = {
+        "unit": "CNY_mn",
+        "cumulative": False,
+        "values": {"FY2025": {"value": round(ta_bad * 0.10, 2), "source": {"tier": "L1", "provider": "fixture"}}},
+    }
+    res_bad_or = mod.screen_bundle(b_bad_or, rf_10y=0.03)
+    assert "RED_WORKING_CAPITAL_TRAP" in res_bad_or["red_flags"]
+    assert "RED_WORKING_CAPITAL_TRAP" not in res_bad_or["red_flag_hints"]
+
+    # 3) Tencent-like: steady revenue growth + all positive profit + strong FCF, one-off operating_profit spike triggers cyclical red flag
+    b_tce = _make_bundle(code="hk00700", company="合成腾讯", market="hk", currency="CNY", quote_currency="HKD", fx_rate=0.86, rev_g=0.10, fcf_margin=0.22, ni_margin=0.20)
+    b_tce["fields"]["operating_profit"]["values"]["FY2021"]["value"] *= 2.4
+    res_tce = mod.screen_bundle(b_tce, rf_10y=0.03)
+    assert res_tce["bucket"] == "REJECTED"
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in res_tce["red_flags"]
+    assert "公允价值" in res_tce["red_flag_hints"]["RED_CYCLICAL_OR_BLIND_BOX"]
+
+    # 4) True loss-making cyclical company -> NO fair-value hint
+    b_cyc = _make_bundle(code="sh600888", company="合成周期亏损", fcf_margin=0.20, ni_margin=0.18)
+    b_cyc["fields"]["parent_net_profit"]["values"]["FY2022"]["value"] = -500.0
+    if "net_profit" in b_cyc["fields"]:
+        b_cyc["fields"]["net_profit"]["values"]["FY2022"]["value"] = -500.0
+    res_cyc = mod.screen_bundle(b_cyc, rf_10y=0.03)
+    assert "RED_CYCLICAL_OR_BLIND_BOX" in res_cyc["red_flags"]
+    assert "RED_CYCLICAL_OR_BLIND_BOX" not in res_cyc["red_flag_hints"]
+
+    # 5) Clean company -> empty hints dict
+    b_clean = _make_bundle(code="sh600001", company="合成净牌")
+    res_clean = mod.screen_bundle(b_clean, rf_10y=0.03)
+    assert res_clean["red_flag_hints"] == {}

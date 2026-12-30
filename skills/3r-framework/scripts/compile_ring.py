@@ -697,7 +697,9 @@ def compile_ring(
     latest_fy_metrics = ten_year_metrics.get(latest_fy, {}) if latest_fy else {}
     suggested_base = ttm_np_yi if ttm_np_yi is not None else latest_fy_metrics.get("parent_np_yi")
 
-    combs_cc = combs_fcf_screen.screen_bundle(bundle, rf_10y=0.03, fx_override=fx_rate, shares_override_yi=shares_yi)
+    combs_cc = combs_fcf_screen.screen_bundle(
+        bundle, rf_10y=0.03, fx_override=fx_rate, shares_override_yi=shares_yi, source_path=str(bundle_path),
+    )
     summary = {
         "ok": ok_calc,
         "company": meta.get("company") or meta.get("code") or "",

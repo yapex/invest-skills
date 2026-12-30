@@ -9,9 +9,11 @@
         [--charts CHARTS-XX.md] [--skip-fieldwork] [--skip-h8] [--transcripts-dir DIR] [--metrics-json 报告.accept.json]
 """
 import argparse
+import importlib.util
 import json
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -86,7 +88,31 @@ def write_metrics_json(path, report_path, npass, nfail, code, version):
     dst.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _load_report_lint():
+    try:
+        import market_specs  # noqa: E402
+        rl_path = market_specs.shared_scripts_dir() / "report_lint.py"
+    except Exception:
+        return None
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_report_lint"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def main():
+    t0 = time.monotonic()
     ap = argparse.ArgumentParser(description="拆解报告机械验收（实质门 + 转写留档 + ACCEPT 落盘）")
     ap.add_argument("--md", required=True, help="待验收的报告 md")
     ap.add_argument("--out", help="ACCEPT 文件路径（PASS/FAIL 都写）")
@@ -132,6 +158,17 @@ def main():
         summary += f" WARN={nwarn}"
     out_lines.append(summary + f" exit={code}")
     print("\n".join(out_lines))
+
+    rl_mod = _load_report_lint()
+    if rl_mod is not None and hasattr(rl_mod, "emit_lint_event"):
+        rl_mod.emit_lint_event(
+            [(c, st, d) for st, c, d in results],
+            skill_name="earnings-teardown",
+            component="earnings-teardown.accept",
+            md_path=str(md),
+            mode="local",
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+        )
 
     if a.out:
         dst = Path(a.out).expanduser()

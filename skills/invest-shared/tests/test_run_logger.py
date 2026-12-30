@@ -333,3 +333,90 @@ def test_core_skills_calc_and_lint_logging_hooks(tmp_path: Path) -> None:
     )
     assert p_tail.returncode == 0, p_tail.stderr
     assert json.loads(p_tail.stdout)["summary"]["error_count"] >= 1
+
+
+def test_validate_market_check_transcripts_and_accept_report_emit_gate_events(tmp_path: Path) -> None:
+    """P2-1: validate_market.py, check_transcripts.py, and accept_report.py emit gate JSONL events when enabled and stay silent otherwise."""
+    skills_root = SCRIPTS_DIR.parents[1]
+    sample_et = skills_root / "earnings-teardown" / "examples" / "sample-bundle.json"
+    md_et = skills_root / "earnings-teardown" / "examples" / "cloud-report-sample.md"
+
+    bad_bundle = tmp_path / "bad_bundle.json"
+    bad_bundle.write_text(json.dumps({"meta": {}, "fields": {}, "issues": []}), encoding="utf-8")
+
+    tdir = tmp_path / "usDEMO" / "transcripts"
+    tdir.mkdir(parents=True)
+    (tdir / "2026Q3_transcript.md").write_text(
+        "# usDEMO 2026Q3 transcript\n"
+        "来源: Yahoo Finance\n"
+        "URL: https://finance.yahoo.com/quote/DEMO/earnings_call.html\n"
+        "拉取日: 2026-12-30\n"
+        "层级: L3\n\n"
+        "Director of Investor Relations\n"
+        "Good afternoon, welcome to DEMO Q3 2026 earnings call.\n"
+        "Premium\n"
+        "## Upgrade to unlock our full archive of historical earnings transcripts\n",
+        encoding="utf-8",
+    )
+
+    # 1) Disabled mode: zero stray log files
+    clean_env = _clean_env()
+    for cmd in (
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "validate_market.py"), str(sample_et)],
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "check_transcripts.py"), "--transcripts-dir", str(tdir), "--json"],
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "accept_report.py"), "--md", str(md_et), "--skip-h8", "--skip-fieldwork"],
+    ):
+        p_off = subprocess.run(cmd, env=clean_env, capture_output=True, text=True)
+        assert p_off.returncode == 0, f"cmd failed in noop mode: {cmd}\n{p_off.stderr}"
+    assert not list(tmp_path.glob("*.jsonl"))
+
+    # 2) Enabled mode
+    log_file = tmp_path / "gate_aux.jsonl"
+    env = _clean_env({"INVEST_RUN_ID": "run_aux_01", "INVEST_LOG_FILE": str(log_file)})
+
+    p_vm_ok = subprocess.run(
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "validate_market.py"), str(sample_et)],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_vm_ok.returncode == 0, p_vm_ok.stderr
+
+    p_vm_bad = subprocess.run(
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "validate_market.py"), str(bad_bundle)],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_vm_bad.returncode == 1
+
+    p_tr_pw = subprocess.run(
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "check_transcripts.py"), "--transcripts-dir", str(tdir), "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_tr_pw.returncode == 0, p_tr_pw.stderr
+
+    p_tr_miss = subprocess.run(
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "check_transcripts.py"), "--transcripts-dir", str(tdir), "--require", "2026Q3", "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_tr_miss.returncode == 1
+
+    p_acc = subprocess.run(
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "accept_report.py"), "--md", str(md_et), "--skip-h8", "--skip-fieldwork"],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_acc.returncode == 0, f"accept_report failed:\n{p_acc.stdout}\n{p_acc.stderr}"
+
+    rows = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert all(r["run_id"] == "run_aux_01" for r in rows)
+
+    vm_rows = [r for r in rows if r["component"] == "earnings-teardown.validate_market" and r["event"] == "gate.validate_market"]
+    assert len(vm_rows) == 2
+    assert vm_rows[0]["status"] == "ok"
+    assert vm_rows[1]["status"] == "fail" and vm_rows[1]["reason_code"] == "VALIDATION_FAILED"
+
+    tr_rows = [r for r in rows if r["component"] == "earnings-teardown.check_transcripts" and r["event"] == "gate.transcripts"]
+    assert len(tr_rows) == 2
+    assert tr_rows[0]["reason_code"] == "PAYWALL_STUB"
+    assert tr_rows[1]["status"] == "fail" and tr_rows[1]["reason_code"] == "GATE_FAIL"
+
+    acc_rows = [r for r in rows if r["component"] == "earnings-teardown.accept" and r["event"] == "gate.result"]
+    assert len(acc_rows) == 1
+    assert {"pass_count", "fail_count", "skip_count"}.issubset(acc_rows[0]["metrics"].keys())

@@ -1190,6 +1190,77 @@ def test_v352_capital_allocation_gold_content_buyback_pct_run_check_and_txt_wind
     assert "repurchase 456" in out_tw
 
 
+def test_capital_allocation_funding_verdict_distinguishes_cash_drawdown_from_net_borrowing():
+    """P1-5 回归：分红+回购略超 FCF 但总债大幅下降且筹资净流出时，不得误判「净举债撑回购」。"""
+    import capital_allocation
+
+    def _make_bundle_and_supp(
+        *,
+        ocf_yi: float,
+        cap_yi: float,
+        div_yi: float,
+        bb_yi: float,
+        cff_yi: float,
+        debt_start_yi: float,
+        debt_end_yi: float,
+        net_debt_issued_per_yr_yi: float,
+        years_n: int = 10,
+    ):
+        yrs = list(range(2026 - years_n + 1, 2027))
+        fields = {
+            name: {"unit": "USD_mn", "values": {}}
+            for name in (
+                "operating_cash_flow",
+                "capital_expenditure",
+                "dividends_paid",
+                "buyback_paid",
+                "financing_cash_flow",
+                "interest_bearing_debt",
+                "cash_and_equivalents",
+            )
+        }
+        xbrl_sup = {}
+        for idx, y in enumerate(yrs):
+            pk = f"FY{y}"
+            src = {"tier": "L1", "provider": "t"}
+            d = debt_start_yi + (debt_end_yi - debt_start_yi) * (idx / max(1, years_n - 1))
+            fields["operating_cash_flow"]["values"][pk] = {"value": ocf_yi * 100.0, "source": src}
+            fields["capital_expenditure"]["values"][pk] = {"value": cap_yi * 100.0, "source": src}
+            fields["dividends_paid"]["values"][pk] = {"value": div_yi * 100.0, "source": src}
+            fields["buyback_paid"]["values"][pk] = {"value": bb_yi * 100.0, "source": src}
+            fields["financing_cash_flow"]["values"][pk] = {"value": cff_yi * 100.0, "source": src}
+            fields["interest_bearing_debt"]["values"][pk] = {"value": d * 100.0, "source": src}
+            fields["cash_and_equivalents"]["values"][pk] = {"value": 300.0 * 100.0, "source": src}
+            xbrl_sup[pk] = {"unit": "USD_mn", "net_debt_issued": net_debt_issued_per_yr_yi * 100.0}
+        b = {"meta": {"market": "us", "currency": "USD"}, "fields": fields}
+        return b, xbrl_sup
+
+    # 1) Apple-like: FCF=8957, ret=9150 (gap=-193), debt_delta=-355, net_ext=-513, xbrl net_debt_issued=+0.88
+    b_aapl, sup_aapl = _make_bundle_and_supp(
+        ocf_yi=1003.2, cap_yi=107.5, div_yi=145.2, bb_yi=769.8,
+        cff_yi=-966.3, debt_start_yi=1156.0, debt_end_yi=801.0, net_debt_issued_per_yr_yi=0.088,
+    )
+    verdict_aapl = capital_allocation.compute_capital_allocation_ledger(b_aapl, xbrl_supplemental=sup_aapl)["totals"]["funding_verdict"]
+    assert "动用账面留存现金或投资回笼" in verdict_aapl
+    assert "❌" not in verdict_aapl and "净举债" not in verdict_aapl
+
+    # 2) True debt-backed buybacks: FCF=500, ret=700 (gap=-200), debt_delta=+220, net_ext=+210
+    b_debt, sup_debt = _make_bundle_and_supp(
+        ocf_yi=60.0, cap_yi=10.0, div_yi=10.0, bb_yi=60.0,
+        cff_yi=-49.0, debt_start_yi=100.0, debt_end_yi=320.0, net_debt_issued_per_yr_yi=22.0,
+    )
+    verdict_debt = capital_allocation.compute_capital_allocation_ledger(b_debt, xbrl_supplemental=sup_debt)["totals"]["funding_verdict"]
+    assert "❌" in verdict_debt and "净举债" in verdict_debt
+
+    # 3) External equity/financing-backed buybacks: FCF=500, ret=650 (gap=-150), debt_delta=0, net_ext=+120
+    b_ext, sup_ext = _make_bundle_and_supp(
+        ocf_yi=60.0, cap_yi=10.0, div_yi=15.0, bb_yi=50.0,
+        cff_yi=-53.0, debt_start_yi=100.0, debt_end_yi=100.0, net_debt_issued_per_yr_yi=0.0,
+    )
+    verdict_ext = capital_allocation.compute_capital_allocation_ledger(b_ext, xbrl_supplemental=sup_ext)["totals"]["funding_verdict"]
+    assert "❌" in verdict_ext and "外部融资" in verdict_ext
+
+
 
 
 

@@ -191,11 +191,80 @@ def _extract_bundle_fx_to_rep(bundle: Mapping[str, Any], fx_override: Optional[f
     return 1.0, ccy, qccy
 
 
+def _supp_to_yi(raw_val: Any, unit_str: Optional[str]) -> Optional[float]:
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    try:
+        v = float(raw_val)
+    except (TypeError, ValueError):
+        return None
+    u = str(unit_str or "").strip().lower()
+    if u.endswith("_mn"):
+        return v / 100.0
+    if u.endswith("_k"):
+        return v / 1e5
+    return v / vc.YI
+
+
+def _load_sibling_fin_sub_supplemental(
+    bundle_path: Optional[Path] = None,
+    manifest_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Locate fin_sub_supplemental from explicit manifest_path or sibling manifest files."""
+    candidates: list[Path] = []
+    if manifest_path is not None:
+        candidates.append(Path(manifest_path).expanduser())
+    if bundle_path is not None:
+        bp = Path(bundle_path).expanduser()
+        stem = bp.stem
+        candidates.append(bp.parent / f"{stem}_manifest.json")
+        if stem.endswith("_bundle"):
+            candidates.append(bp.parent / f"{stem[:-7]}_manifest.json")
+        candidates.append(bp.parent / "bundle_manifest.json")
+        candidates.append(bp.parent / "manifest.json")
+    seen: set[Path] = set()
+    for cp in candidates:
+        if cp in seen or not cp.is_file():
+            continue
+        seen.add(cp)
+        try:
+            doc = json.loads(cp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("fin_sub_supplemental"), dict) and doc["fin_sub_supplemental"]:
+            return doc["fin_sub_supplemental"]
+    return None
+
+
+def _fin_sub_period_adj(
+    fin_sub: Mapping[str, Any],
+    period_key: str,
+) -> Optional[tuple[float, float, Optional[float]]]:
+    """Return (net_lending_yi, lending_funds_yi, absorbed_deposits_yi) for period_key if lending_funds exists."""
+    rec = fin_sub.get(period_key)
+    if not isinstance(rec, Mapping):
+        cp = vc.canonical_period(period_key) or period_key
+        rec = fin_sub.get(cp)
+    if not isinstance(rec, Mapping):
+        return None
+    lending_yi = _supp_to_yi(rec.get("lending_funds"), rec.get("unit"))
+    if lending_yi is None:
+        return None
+    absorbed_yi = _supp_to_yi(rec.get("absorbed_deposits"), rec.get("unit"))
+    net_yi = max(0.0, lending_yi - (absorbed_yi if absorbed_yi is not None else 0.0))
+    return (
+        round(net_yi, 4),
+        round(lending_yi, 4),
+        round(absorbed_yi, 4) if absorbed_yi is not None else None,
+    )
+
+
 def bundle_to_v2_checkpoint(
     bundle: Mapping[str, Any],
     *,
     rf_10y: float = 0.03,
     shares_override_yi: Optional[float] = None,
+    fin_sub_supplemental: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Convert a standard bundle dict (units normalized to 亿 report currency / 亿股) into a checkpoint."""
     meta = bundle.get("meta") or {}
@@ -245,6 +314,7 @@ def bundle_to_v2_checkpoint(
     sorted_fys = sorted(fy_years)
     last_fy = sorted_fys[-1] if sorted_fys else None
 
+    fin_sub = fin_sub_supplemental if isinstance(fin_sub_supplemental, Mapping) else {}
     fy_history: list[dict[str, Any]] = []
     for y in sorted_fys:
         pk = f"FY{y}"
@@ -256,6 +326,9 @@ def bundle_to_v2_checkpoint(
         cap = abs(cap_mp.get(pk, 0.0))
         fcf = ocf - cap
         cash_y = cash_mp.get(pk, 0.0) + td_mp.get(pk, 0.0)
+        fs_y = _fin_sub_period_adj(fin_sub, pk) if fin_sub else None
+        if fs_y is not None:
+            cash_y += fs_y[0]
         sh_y = sh_mp.get(pk) if pk in sh_mp else sh_wa_mp.get(pk, 0.0)
         fy_history.append({
             "fy": y,
@@ -300,6 +373,18 @@ def bundle_to_v2_checkpoint(
 
     bal_key = target_p if target_p in cash_mp else (f"FY{last_fy}" if last_fy and f"FY{last_fy}" in cash_mp else target_p)
     st_inv = _latest_bal(td_mp, target_p, last_fy) or 0.0
+    fin_sub_cash_adj: Optional[dict[str, Any]] = None
+    if fin_sub:
+        fs_cur = _fin_sub_period_adj(fin_sub, bal_key) or _fin_sub_period_adj(fin_sub, target_p)
+        if fs_cur is None and last_fy is not None:
+            fs_cur = _fin_sub_period_adj(fin_sub, f"FY{last_fy}")
+        if fs_cur is not None:
+            st_inv += fs_cur[0]
+            fin_sub_cash_adj = {
+                "net_lending_yi": fs_cur[0],
+                "lending_funds_yi": fs_cur[1],
+                "absorbed_deposits_yi": fs_cur[2],
+            }
     if target_p in ibd_mp or (last_fy and f"FY{last_fy}" in ibd_mp):
         tot_debt: Optional[float] = _latest_bal(ibd_mp, target_p, last_fy)
     else:
@@ -309,6 +394,7 @@ def bundle_to_v2_checkpoint(
         "filed_date": str(meta.get("as_of") or ""),
         "period_end": str(meta.get("period_end") or ""),
         "rf_10y": float(rf_10y),
+        "fin_sub_cash_adj": fin_sub_cash_adj,
         "fy_history": fy_history,
         "financials": {
             "total_shares": total_shares,
@@ -481,10 +567,12 @@ def evaluate_combs_15x_checkpoint(
         if (broad_cash / total_assets >= 0.15) and (total_debt >= 0.70 * broad_cash) and (ttm_int / base_cov > 0.20):
             red_flags.append("RED_CASH_DEBT_MISMATCH")
 
+    or_trap_triggered = False
     if total_assets > 0.0 and ttm_rev > 0.0:
         or_val = fin.get("other_receivables")
         if isinstance(or_val, (int, float)) and (float(or_val) / total_assets > 0.08):
             red_flags.append("RED_WORKING_CAPITAL_TRAP")
+            or_trap_triggered = True
         else:
             ar_now = fin.get("accounts_receivable")
             inv_now = fin.get("inventories")
@@ -785,9 +873,28 @@ def evaluate_combs_15x_checkpoint(
         cap_15x_ps = (15.0 * e_op_c + nfa_conserv) / shares
         sell_line = ((30.0 * e_op_c + nfa_conserv) / shares) if quality_tier == "FORTRESS" else ((25.0 * e_op_c + nfa_conserv) / shares)
 
+    red_flag_hints: dict[str, str] = {}
+    if or_trap_triggered and fcf_to_ni >= 0.80:
+        red_flag_hints["RED_WORKING_CAPITAL_TRAP"] = (
+            "其他应收款占总资产超 8% 但十年 FCF/净利 >= 0.80，"
+            "请核查附注是否属品牌代工转售非贸易应收（Vendor non-trade receivables）或金融往来而非客户赊销压货"
+        )
+    if (
+        "RED_CYCLICAL_OR_BLIND_BOX" in red_flags
+        and len(win) >= 5
+        and all(r["revenue"] > 0 and r["net_income"] > 0 for r in win)
+        and (rev_cagr is not None and rev_cagr >= 0.05)
+        and fcf_to_ni >= 0.70
+    ):
+        red_flag_hints["RED_CYCLICAL_OR_BLIND_BOX"] = (
+            "利润率或利润波动触及周期红灯，但长期营收保持正增长且现金转化扎实，"
+            "请核查附注是否源于 IFRS/GAAP 投资公允价值变动、联营减值或非经常性处置收益基数扰动"
+        )
+
     return {
         "qualified": qualified,
         "red_flags": red_flags,
+        "red_flag_hints": red_flag_hints,
         "moat_status": moat_status,
         "quality_tier": quality_tier,
         "fy_count": len(hist_all),
@@ -865,6 +972,8 @@ def screen_bundle(
     fx_override: Optional[float] = None,
     shares_override_yi: Optional[float] = None,
     source_path: str = "",
+    manifest_path: Optional[Path] = None,
+    fin_sub_supplemental: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     meta = bundle.get("meta") or {}
     mkt = vc.normalize_market(meta.get("market"))
@@ -873,7 +982,18 @@ def screen_bundle(
     industry = str(meta.get("industry") or "").strip()
     fx_rate, ccy, qccy = _extract_bundle_fx_to_rep(bundle, fx_override=fx_override)
     px, px_date, _ = vc.latest_close(bundle)
-    cp = bundle_to_v2_checkpoint(bundle, rf_10y=rf_10y, shares_override_yi=shares_override_yi)
+    eff_fin_sub = fin_sub_supplemental
+    if eff_fin_sub is None and (manifest_path is not None or source_path):
+        eff_fin_sub = _load_sibling_fin_sub_supplemental(
+            Path(source_path) if source_path else None,
+            manifest_path=manifest_path,
+        )
+    cp = bundle_to_v2_checkpoint(
+        bundle,
+        rf_10y=rf_10y,
+        shares_override_yi=shares_override_yi,
+        fin_sub_supplemental=eff_fin_sub,
+    )
     ev = evaluate_combs_15x_checkpoint(
         cp,
         rf_10y=rf_10y,
@@ -883,6 +1003,7 @@ def screen_bundle(
         sub_industry=str(meta.get("sub_industry") or ""),
     )
     bucket_info = _classify_bucket(ev, latest_close_quote=px, fx_rate=fx_rate, near_band=near_band)
+    fs_adj = cp.get("fin_sub_cash_adj") or {}
     return {
         "code": code,
         "company": company,
@@ -896,6 +1017,9 @@ def screen_bundle(
         "e_op_fcf_yi": ev["e_op_fcf"],
         "e_op_c_yi": ev["e_op_c"],
         "nfa_conserv_yi": ev["nfa_conserv"],
+        "fin_sub_net_lending_yi": fs_adj.get("net_lending_yi"),
+        "fin_sub_lending_funds_yi": fs_adj.get("lending_funds_yi"),
+        "fin_sub_absorbed_deposits_yi": fs_adj.get("absorbed_deposits_yi"),
         **ev,
         **bucket_info,
     }
@@ -1332,6 +1456,7 @@ def render_markdown_report(payload: Mapping[str, Any]) -> str:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Dual-bucket Buffett/Combs 15x normalized operating FCF screener.")
     ap.add_argument("bundles", nargs="*", help="Explicit bundle.json paths")
+    ap.add_argument("--manifest", default="", help="Optional manifest.json path for single bundle (reads fin_sub_supplemental)")
     ap.add_argument("--invest-db", default="", help="Root directory containing <symbol>/bundles/*.json")
     ap.add_argument("--bundles-dir", default="", help="Flat directory containing *.json bundles")
     ap.add_argument("--panel", default="", help="Compiled splitfixed panel .npz path")
@@ -1361,12 +1486,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     seen_p: set[Path] = set()
     eff_rf = float(args.rf) if args.rf is not None else 0.03
+    explicit_manifest = Path(args.manifest).expanduser().resolve() if args.manifest else None
     for bp in bundle_paths:
         if bp in seen_p or not bp.is_file():
             continue
         seen_p.add(bp)
         doc = vc.load_bundle(bp)
-        results.append(screen_bundle(doc, rf_10y=eff_rf, near_band=float(args.near_band), source_path=str(bp)))
+        results.append(
+            screen_bundle(
+                doc,
+                rf_10y=eff_rf,
+                near_band=float(args.near_band),
+                source_path=str(bp),
+                manifest_path=explicit_manifest if len(bundle_paths) == 1 else None,
+            )
+        )
 
     if args.panel:
         reg_p = Path(args.registry).expanduser().resolve() if args.registry else None
