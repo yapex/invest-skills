@@ -28,6 +28,7 @@ from core.engine import FallbackEngine
 from core.io_utils import atomic_write_json
 from core.protocol import CallerError, Envelope
 from core.symbols import bare_code, canonical_symbol, market_code
+from core.trace_log import classify_error_reason, get_logger
 from providers.registry import build_engine
 from providers.transcript import (
     inspect_transcript_quality,
@@ -1054,6 +1055,16 @@ def _prepare_bundle(
                 if written
                 else (saved_paths.get("manifest") if saved_paths else (str(src_mpath) if src_mpath else None))
             )
+            get_logger("data-pipeline.prepare", symbol=canon, period=str(meta.get("data_through") or "")).emit(
+                "bundle.reuse",
+                status="ok",
+                reason_code="CACHE_REUSE",
+                detail={
+                    "reused_from": str(src_bpath) if src_bpath else None,
+                    "target": target,
+                    "data_through": meta.get("data_through"),
+                },
+            )
             return {
                 "status": "reused",
                 "passed": True,
@@ -1110,6 +1121,17 @@ def _prepare_bundle(
     passed = bool(validation.get("passed"))
     saved_paths = manifest.get("saved_paths")
     meta = bundle.get("meta") if isinstance(bundle.get("meta"), dict) else {}
+    get_logger("data-pipeline.prepare", symbol=canon, period=str(meta.get("data_through") or "")).emit(
+        "bundle.rebuild",
+        level="INFO" if passed else "ERROR",
+        status="ok" if passed else "fail",
+        reason_code="" if passed else "VALIDATION_FAILED",
+        detail={
+            "rebuild_reason": rebuild_reason,
+            "target": target,
+            "data_through": meta.get("data_through"),
+        },
+    )
     return {
         "status": "ok" if passed else "validation_failed",
         "passed": passed,
@@ -1183,6 +1205,78 @@ def prepare_materials(
     if mkt not in ("cn", "hk", "us"):
         raise CallerError(f"prepare_materials supports stock symbols only, got {symbol!r} ({mkt})")
 
+    logger = get_logger("data-pipeline.prepare", symbol=canon, period=str(period or ""))
+    with logger.span(
+        "prepare",
+        detail={"scope": eff_scope, "target": eff_target, "with_bundle": with_bundle},
+    ) as span_ctx:
+        return _prepare_materials_impl(
+            canon=canon,
+            mkt=mkt,
+            eff_scope=eff_scope,
+            eff_target=eff_target,
+            eff_phase1_years=eff_phase1_years,
+            bundle_years=bundle_years,
+            company_name=company_name,
+            years=years,
+            include_transcript=include_transcript,
+            include_notices=include_notices,
+            notice_limit=notice_limit,
+            refresh=refresh,
+            max_workers=max_workers,
+            with_bundle=with_bundle,
+            period=period,
+            save_db=save_db,
+            reuse=reuse,
+            out_path=out_path,
+            manifest_path=manifest_path,
+            currency=currency,
+            quote_currency=quote_currency,
+            fiscal_year_end=fiscal_year_end,
+            fiscal_calendar=fiscal_calendar,
+            engine=engine,
+            ir_store=ir_store,
+            db_store=db_store,
+            config=config,
+            as_of=as_of,
+            logger=logger,
+            span_ctx=span_ctx,
+        )
+
+
+def _prepare_materials_impl(
+    *,
+    canon: str,
+    mkt: str,
+    eff_scope: str,
+    eff_target: str,
+    eff_phase1_years: int,
+    bundle_years: int,
+    company_name: Optional[str],
+    years: Optional[int],
+    include_transcript: bool,
+    include_notices: bool,
+    notice_limit: int,
+    refresh: bool,
+    max_workers: int,
+    with_bundle: bool,
+    period: Optional[str],
+    save_db: bool,
+    reuse: bool,
+    out_path: Optional[Path],
+    manifest_path: Optional[Path],
+    currency: Optional[str],
+    quote_currency: Optional[str],
+    fiscal_year_end: Optional[str],
+    fiscal_calendar: Optional[str],
+    engine: Optional[FallbackEngine],
+    ir_store: Optional[IrMaterialsStore],
+    db_store: Optional[InvestDbStore],
+    config: Optional[PipelineConfig],
+    as_of: Optional[str],
+    logger: Any,
+    span_ctx: dict[str, Any],
+) -> dict[str, Any]:
     cfg = config or load_config()
     ir = ir_store or IrMaterialsStore(cfg.ir_root)
     if with_bundle:
@@ -1237,6 +1331,15 @@ def prepare_materials(
             refresh=refresh,
             max_workers=max_workers,
         )
+        if logger.enabled:
+            n_failed = notices_out.get("status") == "failed"
+            logger.emit(
+                "prepare.notices",
+                level="WARN" if n_failed else "INFO",
+                status="fail" if n_failed else "ok",
+                reason_code="PROVIDER_ERROR" if n_failed else "",
+                metrics={"count": int(notices_out.get("count") or 0)},
+            )
 
     filing_pdf_pairs: list[tuple[dict[str, Any], Path]] = []
     for entry in filing_entries:
@@ -1259,6 +1362,35 @@ def prepare_materials(
             ref_date=ref_date,
             refresh=refresh,
         )
+        if logger.enabled:
+            t_status = str(transcript_out.get("status") or "")
+            t_hot = bool(transcript_out.get("hot_cache_hit"))
+            t_ok = t_status in ("ok", "cached", "downloaded")
+            t_reason = ""
+            if t_hot:
+                t_reason = "CACHE_HIT"
+            elif not t_ok:
+                t_reason = classify_error_reason(transcript_out.get("error") or t_status)
+            invalid_tx = [
+                {"file": it.get("file") or it.get("path"), "reason": it.get("invalid_reason") or it.get("quality_reason")}
+                for it in (transcript_out.get("index") or [])
+                if isinstance(it, dict) and not it.get("valid", True)
+            ]
+            t_detail: dict[str, Any] = {
+                "status": t_status,
+                "target_period": transcript_out.get("target_period"),
+                "provider": transcript_out.get("provider"),
+            }
+            if invalid_tx:
+                t_detail["invalid_transcripts"] = invalid_tx[:5]
+                t_detail["invalid_count"] = len(invalid_tx)
+            logger.emit(
+                "prepare.transcript",
+                level="INFO" if (t_ok and not invalid_tx) else "WARN",
+                status="ok" if t_ok else "degraded",
+                reason_code=t_reason,
+                detail=t_detail,
+            )
     else:
         tr_idx = index_transcripts(ir, canon)
         transcript_out = {
@@ -1275,6 +1407,20 @@ def prepare_materials(
         "not_available": sum(1 for f in deduped_filings if f.get("status") == "not_available"),
         "failed": sum(1 for f in deduped_filings if f.get("status") == "failed"),
     }
+    if logger.enabled:
+        pdf_errs = [f.get("pdf_convert_error") for f in deduped_filings if f.get("pdf_convert_error")]
+        f_degraded = counts["failed"] > 0 or bool(pdf_errs)
+        logger.emit(
+            "prepare.filings",
+            level="WARN" if f_degraded else "INFO",
+            status="degraded" if f_degraded else "ok",
+            reason_code="PROVIDER_ERROR" if f_degraded else "",
+            metrics=counts,
+            detail={
+                "latest_period": (latest_filing or {}).get("period"),
+                "pdf_errors": pdf_errs[:5],
+            },
+        )
 
     if with_bundle:
         assert db is not None
@@ -1326,6 +1472,15 @@ def prepare_materials(
 
     company_dir = ir.company_dir(canon)
     index_path = company_dir / "materials_index.json"
+    span_ctx["status"] = "ok" if overall_status == "ok" else ("degraded" if overall_status == "partial" else "fail")
+    span_ctx["level"] = "INFO" if overall_status == "ok" else ("WARN" if overall_status == "partial" else "ERROR")
+    span_ctx["metrics"] = {
+        "overall_status": overall_status,
+        "filings_cached": counts["cached"],
+        "filings_downloaded": counts["downloaded"],
+        "filings_failed": counts["failed"],
+        "bundle_status": bundle_out.get("status"),
+    }
     result: dict[str, Any] = {
         "status": overall_status,
         "ok": ok,

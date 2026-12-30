@@ -25,6 +25,7 @@ from core.config import PipelineConfig, load_config
 from core.engine import FallbackEngine
 from core.protocol import Envelope
 from core.symbols import bare_code, canonical_symbol, default_currency, market_code
+from core.trace_log import get_logger
 from providers.registry import build_engine, financials_chain
 from providers.transcript import promote_raw_transcripts
 from storage.invest_db import InvestDbStore
@@ -1276,6 +1277,58 @@ def build_bundle(
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Build a contract-compliant bundle.json, companion manifest.json, and validation summary."""
     canon = canonical_symbol(symbol)
+    logger = get_logger("data-pipeline.bundle_builder", symbol=canon, period=str(period or ""))
+    with logger.span(
+        "bundle.build",
+        detail={"target": target, "years": years, "fallback_filings": fallback_filings},
+    ) as span_ctx:
+        return _build_bundle_impl(
+            canon=canon,
+            symbol=symbol,
+            target=target,
+            period=period,
+            years=years,
+            currency=currency,
+            quote_currency=quote_currency,
+            company_name=company_name,
+            fiscal_year_end=fiscal_year_end,
+            fiscal_calendar=fiscal_calendar,
+            engine=engine,
+            config=config,
+            ir_store=ir_store,
+            db_store=db_store,
+            fallback_filings=fallback_filings,
+            auto_fetch_filings=auto_fetch_filings,
+            auto_fetch_transcript=auto_fetch_transcript,
+            save_db=save_db,
+            logger=logger,
+            span_ctx=span_ctx,
+        )
+
+
+def _build_bundle_impl(
+    *,
+    canon: str,
+    symbol: str,
+    target: str,
+    period: Optional[str],
+    years: int,
+    currency: Optional[str],
+    quote_currency: Optional[str],
+    company_name: Optional[str],
+    fiscal_year_end: Optional[str],
+    fiscal_calendar: Optional[str],
+    engine: Optional[FallbackEngine],
+    config: Optional[PipelineConfig],
+    ir_store: Optional[IrMaterialsStore],
+    db_store: Optional[InvestDbStore],
+    fallback_filings: bool,
+    auto_fetch_filings: bool,
+    auto_fetch_transcript: bool,
+    save_db: bool,
+    logger: Any,
+    span_ctx: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     mkt = market_code(canon)
     intended_skills = _resolve_target_skills(target)
     cfg = config or load_config()
@@ -1471,6 +1524,13 @@ def build_bundle(
                 fallback_notes.append(
                     f"港股币种保护: 已过滤跨币种 L2（{','.join(dropped_ccys)}），仅保留 {report_ccy} 同币种 L2 与 L1"
                 )
+            if logger.enabled:
+                logger.emit(
+                    "data.currency_guard",
+                    level="WARN",
+                    status="degraded",
+                    detail={"report_ccy": report_ccy, "l2_dropped": l2_dropped, "dropped_ccys": dropped_ccys},
+                )
 
     if patch.get("fields"):
         reconciliation_warnings = _apply_l1_filings_first(
@@ -1479,6 +1539,15 @@ def build_bundle(
             market=mkt,
             l2_dropped=l2_dropped,
         )
+        if reconciliation_warnings and logger.enabled:
+            logger.emit(
+                "data.reconciliation_mismatch",
+                level="WARN",
+                status="degraded",
+                reason_code="L1_L2_MISMATCH",
+                metrics={"count": len(reconciliation_warnings)},
+                detail={"samples": reconciliation_warnings[:5]},
+            )
 
     # Financial-subsidiary guard: strip hithink L2 interest_expense when L1 confirms a CN fin-sub
     _fin_sub_detect_keys = ("fin_sub_interest_expense", "absorbed_deposits", "customer_deposits_net")
@@ -1630,6 +1699,14 @@ def build_bundle(
         if isinstance(_env.data, dict) and isinstance(_env.data.get("split_events"), list):
             split_events = list(_env.data["split_events"])
             break
+    if split_events and logger.enabled:
+        logger.emit(
+            "data.split_alignment",
+            level="INFO",
+            status="ok",
+            metrics={"split_count": len(split_events)},
+            detail={"events": split_events[:5]},
+        )
 
     ms: dict[str, Any] = {}
     if kline_env is not None:
@@ -1666,6 +1743,36 @@ def build_bundle(
         target=target,
         req_by_skill=req_by_skill,
     )
+    passed = bool(validation_summary.get("passed"))
+    span_ctx["metrics"] = {
+        "data_through": data_through,
+        "passed": passed,
+        "error_count": int(validation_summary.get("error_count", 0)),
+        "warning_count": int(validation_summary.get("warning_count", 0)),
+        "gap_count": int(validation_summary.get("gap_count", 0)),
+    }
+    if not passed:
+        span_ctx["level"] = "ERROR"
+        span_ctx["status"] = "fail"
+        span_ctx["reason_code"] = "VALIDATION_FAILED"
+    if logger.enabled:
+        logger.emit(
+            "bundle.validated",
+            level="INFO" if passed else "ERROR",
+            status="ok" if passed else "fail",
+            reason_code="" if passed else "VALIDATION_FAILED",
+            period=data_through,
+            metrics={
+                "error_count": int(validation_summary.get("error_count", 0)),
+                "warning_count": int(validation_summary.get("warning_count", 0)),
+                "gap_count": int(validation_summary.get("gap_count", 0)),
+                "issue_count": len(bundle["issues"]),
+            },
+            detail={
+                "target": target,
+                "errors": list(validation_summary.get("errors") or [])[:5],
+            },
+        )
 
     # 10. L1.5 earnings call transcript auto-fetch & section indexing
     transcript_idx: list[dict[str, Any]] = []
@@ -1713,6 +1820,14 @@ def build_bundle(
             fallback_notes.append(
                 f"disclosures 行号漂移（只读审计，未修改原文件）: {', '.join(drifted_files)}"
             )
+            if logger.enabled:
+                logger.emit(
+                    "data.disclosure_line_drift",
+                    level="WARN",
+                    status="degraded",
+                    metrics={"drifted_count": len(drifted_files)},
+                    detail={"drifted_files": drifted_files[:10]},
+                )
     manifest = build_manifest(
         canon,
         data_through,

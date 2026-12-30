@@ -41,6 +41,7 @@ from core.config import PipelineConfig, load_config  # noqa: E402
 from core.io_utils import atomic_write_json  # noqa: E402
 from core.protocol import CallerError  # noqa: E402
 from core.symbols import canonical_symbol  # noqa: E402
+from core.trace_log import configure_cli_log_file, get_logger  # noqa: E402
 from providers.registry import DOMAIN_CHAINS, build_engine  # noqa: E402
 from providers.westock import westock_runtime_status  # noqa: E402
 from storage.invest_db import InvestDbStore  # noqa: E402
@@ -420,6 +421,19 @@ def _cmd_build(args: argparse.Namespace, cfg: PipelineConfig) -> int:
                             "bundle": str(saved_b),
                             "manifest": str(saved_m),
                         }
+                    get_logger(
+                        "data-pipeline.cli",
+                        symbol=canon,
+                        period=str((reused_bundle.get("meta") or {}).get("data_through") or ""),
+                    ).emit(
+                        "bundle.reuse",
+                        status="ok",
+                        reason_code="CACHE_REUSE",
+                        detail={
+                            "reused_from": str(src_bpath) if src_bpath is not None else None,
+                            "target": args.target,
+                        },
+                    )
                     _print_json(
                         {
                             "symbol": canon,
@@ -501,6 +515,19 @@ def _cmd_build(args: argparse.Namespace, cfg: PipelineConfig) -> int:
                         "bundle": str(saved_b),
                         "manifest": str(saved_m),
                     }
+                get_logger(
+                    "data-pipeline.cli",
+                    symbol=canon,
+                    period=str((reused_bundle.get("meta") or {}).get("data_through") or ""),
+                ).emit(
+                    "bundle.reuse",
+                    status="ok",
+                    reason_code="CACHE_REUSE",
+                    detail={
+                        "reused_from": str(src_bpath) if src_bpath is not None else None,
+                        "target": args.target,
+                    },
+                )
                 reused_entries[canon] = {
                     "ok": True,
                     "data_through": reused_bundle["meta"].get("data_through"),
@@ -639,6 +666,12 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--ir-root", dest="ir_root", help="Override IR materials root directory")
     common.add_argument("--db-root", dest="db_root", help="Override invest-db root directory")
     common.add_argument("--cache-dir", dest="cache_dir", help="Override disk cache directory")
+    common.add_argument(
+        "--log-file",
+        dest="log_file",
+        default=None,
+        help="Optional JSONL event log file path (overrides INVEST_LOG_FILE)",
+    )
 
     parser = argparse.ArgumentParser(
         prog="data_pipeline.py",
@@ -811,6 +844,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    configure_cli_log_file(getattr(args, "log_file", None))
     cfg = _make_config(args)
 
     dispatch = {

@@ -82,6 +82,15 @@ def load_textnorm():
         )
 
 
+def load_run_logger():
+    with _LOAD_LOCK:
+        locator = _load_shared_locator()
+        return locator.load_local_module(
+            get_shared_scripts_dir() / "run_logger.py",
+            "invest_shared_run_logger",
+        )
+
+
 @lru_cache(maxsize=1)
 def load_standard_fields() -> dict[str, dict[str, Any]]:
     path = get_shared_root_dir() / "standard-fields.json"

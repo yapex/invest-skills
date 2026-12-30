@@ -1,6 +1,6 @@
 ---
 name: data-pipeline
-version: 0.5.0
+version: 0.6.0
 license: MIT
 description: >
   invest-shared/data-bundle.md 契约的默认本机联网数据包生产者与一手材料管线（V2 Filings-First）：坚持 L1 财报核心（CNINFO/HKEX/SEC EDGAR + XBRL）→ L1.5 电话会 → L2 行情与兜底，
@@ -62,6 +62,9 @@ data_pipeline.py build --symbols sh600519,hk00700,usAAPL --target all --workers 
 data_pipeline.py verify-quote work/report.md --symbol 600519.SH
 data_pipeline.py research-diff 600519.SH --threshold 1.0
 bench_pipeline.py sh600519 hk00700 usAAPL --no-cache
+# 9) 统一 JSONL 事件日志（所有子命令支持 --log-file 或环境变量 INVEST_LOG_FILE；未设则零落盘）
+data_pipeline.py prepare 600519.SH --log-file work/events.jsonl
+python3 ../invest-shared/scripts/inspect_logs.py tail work/events.jsonl
 ```
 
 ## 三、分市场 L1 原件覆盖要点

@@ -9,6 +9,7 @@ import httpx
 
 from core.cache import DiskCache
 from core.protocol import BatchProvider, CallerError, Envelope, SidecarProvider
+from core.trace_log import classify_error_reason, get_logger
 from core.validator import check_envelope
 
 RETRY_BACKOFF: tuple[float, ...] = (0.5, 1.5)
@@ -179,10 +180,19 @@ class FallbackEngine:
         cache_params = dict(params)
         cache_params.setdefault("provider", ",".join(chain))
 
+        logger = get_logger("data-pipeline.engine", symbol=symbol)
         if self.cache is not None and not refresh:
             cached = self.cache.load(domain, symbol, **cache_params)
             if cached is not None:
-                return Envelope.from_dict(cached)
+                env_c = Envelope.from_dict(cached)
+                if logger.enabled:
+                    logger.emit(
+                        "provider.cache_hit",
+                        status="ok",
+                        reason_code="CACHE_HIT",
+                        detail={"domain": domain, "provider": env_c.provider},
+                    )
+                return env_c
 
         degraded: list[str] = []
         for pname in chain:
@@ -194,20 +204,53 @@ class FallbackEngine:
                 # Capability mismatch, not a degradation: this provider never served this target.
                 continue
 
+            t_p = time.monotonic()
             try:
                 env, sidecars = self._call_single_with_retry(provider, domain, symbol, **params)
             except CallerError:
                 raise
             except Exception as exc:
                 degraded.append(f"{pname}: {type(exc).__name__}: {exc}")
+                if logger.enabled:
+                    logger.emit(
+                        "provider.error",
+                        level="WARN",
+                        status="degraded",
+                        reason_code=classify_error_reason(exc),
+                        duration_ms=(time.monotonic() - t_p) * 1000.0,
+                        detail={
+                            "domain": domain,
+                            "provider": pname,
+                            "exc_type": type(exc).__name__,
+                            "exc": str(exc)[:240],
+                        },
+                    )
                 continue
 
             ok, errs = self._validate(domain, env)
             if not ok:
                 degraded.append(f"{pname}: validation_failed: {'; '.join(errs)}")
+                if logger.enabled:
+                    logger.emit(
+                        "provider.validation_failed",
+                        level="WARN",
+                        status="degraded",
+                        reason_code="VALIDATION_FAILED",
+                        duration_ms=(time.monotonic() - t_p) * 1000.0,
+                        detail={"domain": domain, "provider": pname, "errors": errs[:5]},
+                    )
                 continue
 
             env.degraded_from = _merge_degraded(env.degraded_from, degraded)
+            if logger.enabled:
+                logger.emit(
+                    "provider.fetch",
+                    level="WARN" if degraded else "INFO",
+                    status="degraded" if degraded else "ok",
+                    reason_code="PROVIDER_ERROR" if degraded else "",
+                    duration_ms=(time.monotonic() - t_p) * 1000.0,
+                    detail={"domain": domain, "provider": pname, "degraded_from": degraded[:5]},
+                )
             if self.cache is not None:
                 self.cache.save(domain, symbol, env.to_dict(), **cache_params)
             self._archive_env(env)
@@ -215,6 +258,14 @@ class FallbackEngine:
                 self._handle_sidecars(sidecars)
             return env
 
+        if logger.enabled:
+            logger.emit(
+                "provider.all_failed",
+                level="ERROR",
+                status="fail",
+                reason_code="PROVIDER_ERROR",
+                detail={"domain": domain, "degraded_from": degraded[:8]},
+            )
         failed_env = Envelope(
             domain=domain,
             symbol=symbol,
@@ -246,11 +297,21 @@ class FallbackEngine:
         cache_params = dict(params)
         cache_params.setdefault("provider", ",".join(chain))
 
+        logger = get_logger("data-pipeline.engine")
         results: dict[str, Envelope] = {}
         if self.cache is not None and not refresh:
             cached_map = self.cache.load_many(domain, ordered_symbols, **cache_params)
             for sym, raw in cached_map.items():
-                results[sym] = Envelope.from_dict(raw)
+                env_c = Envelope.from_dict(raw)
+                results[sym] = env_c
+                if logger.enabled:
+                    logger.emit(
+                        "provider.cache_hit",
+                        status="ok",
+                        reason_code="CACHE_HIT",
+                        symbol=sym,
+                        detail={"domain": domain, "provider": env_c.provider},
+                    )
 
         remaining = [sym for sym in ordered_symbols if sym not in results]
         degraded_map: dict[str, list[str]] = {sym: [] for sym in remaining}
@@ -274,16 +335,35 @@ class FallbackEngine:
                 continue
 
             if isinstance(provider, BatchProvider):
+                t_b = time.monotonic()
                 try:
                     batch_out = self._call_batch_with_retry(provider, domain, supported, **params)
                 except CallerError:
                     raise
                 except Exception as exc:
                     reason = f"{pname}: {type(exc).__name__}: {exc}"
+                    dur_b = (time.monotonic() - t_b) * 1000.0
+                    rc_b = classify_error_reason(exc)
                     for sym in supported:
                         degraded_map[sym].append(reason)
+                        if logger.enabled:
+                            logger.emit(
+                                "provider.error",
+                                level="WARN",
+                                status="degraded",
+                                reason_code=rc_b,
+                                symbol=sym,
+                                duration_ms=dur_b,
+                                detail={
+                                    "domain": domain,
+                                    "provider": pname,
+                                    "exc_type": type(exc).__name__,
+                                    "exc": str(exc)[:240],
+                                },
+                            )
                     continue
 
+                dur_b = (time.monotonic() - t_b) * 1000.0
                 next_remaining: list[str] = []
                 to_cache: dict[str, dict[str, Any]] = {}
                 for sym in supported:
@@ -295,9 +375,30 @@ class FallbackEngine:
                     ok, errs = self._validate(domain, env)
                     if not ok:
                         degraded_map[sym].append(f"{pname}: validation_failed: {'; '.join(errs)}")
+                        if logger.enabled:
+                            logger.emit(
+                                "provider.validation_failed",
+                                level="WARN",
+                                status="degraded",
+                                reason_code="VALIDATION_FAILED",
+                                symbol=sym,
+                                duration_ms=dur_b,
+                                detail={"domain": domain, "provider": pname, "errors": errs[:5]},
+                            )
                         next_remaining.append(sym)
                         continue
                     env.degraded_from = _merge_degraded(env.degraded_from, degraded_map[sym])
+                    if logger.enabled:
+                        sym_deg = degraded_map[sym]
+                        logger.emit(
+                            "provider.fetch",
+                            level="WARN" if sym_deg else "INFO",
+                            status="degraded" if sym_deg else "ok",
+                            reason_code="PROVIDER_ERROR" if sym_deg else "",
+                            symbol=sym,
+                            duration_ms=dur_b,
+                            detail={"domain": domain, "provider": pname, "degraded_from": sym_deg[:5]},
+                        )
                     results[sym] = env
                     to_cache[sym] = env.to_dict()
                     self._archive_env(env)
@@ -307,22 +408,60 @@ class FallbackEngine:
             else:
                 next_remaining = []
                 for sym in supported:
+                    t_s = time.monotonic()
                     try:
                         env, sidecars = self._call_single_with_retry(provider, domain, sym, **params)
                     except CallerError:
                         raise
                     except Exception as exc:
                         degraded_map[sym].append(f"{pname}: {type(exc).__name__}: {exc}")
+                        if logger.enabled:
+                            logger.emit(
+                                "provider.error",
+                                level="WARN",
+                                status="degraded",
+                                reason_code=classify_error_reason(exc),
+                                symbol=sym,
+                                duration_ms=(time.monotonic() - t_s) * 1000.0,
+                                detail={
+                                    "domain": domain,
+                                    "provider": pname,
+                                    "exc_type": type(exc).__name__,
+                                    "exc": str(exc)[:240],
+                                },
+                            )
                         next_remaining.append(sym)
                         continue
 
+                    dur_s = (time.monotonic() - t_s) * 1000.0
                     ok, errs = self._validate(domain, env)
                     if not ok:
                         degraded_map[sym].append(f"{pname}: validation_failed: {'; '.join(errs)}")
+                        if logger.enabled:
+                            logger.emit(
+                                "provider.validation_failed",
+                                level="WARN",
+                                status="degraded",
+                                reason_code="VALIDATION_FAILED",
+                                symbol=sym,
+                                duration_ms=dur_s,
+                                detail={"domain": domain, "provider": pname, "errors": errs[:5]},
+                            )
                         next_remaining.append(sym)
                         continue
 
                     env.degraded_from = _merge_degraded(env.degraded_from, degraded_map[sym])
+                    if logger.enabled:
+                        sym_deg = degraded_map[sym]
+                        logger.emit(
+                            "provider.fetch",
+                            level="WARN" if sym_deg else "INFO",
+                            status="degraded" if sym_deg else "ok",
+                            reason_code="PROVIDER_ERROR" if sym_deg else "",
+                            symbol=sym,
+                            duration_ms=dur_s,
+                            detail={"domain": domain, "provider": pname, "degraded_from": sym_deg[:5]},
+                        )
                     results[sym] = env
                     if self.cache is not None:
                         self.cache.save(domain, sym, env.to_dict(), **cache_params)
@@ -332,6 +471,15 @@ class FallbackEngine:
                 remaining = next_remaining + unsupported
 
         for sym in remaining:
+            if logger.enabled:
+                logger.emit(
+                    "provider.all_failed",
+                    level="ERROR",
+                    status="fail",
+                    reason_code="PROVIDER_ERROR",
+                    symbol=sym,
+                    detail={"domain": domain, "degraded_from": degraded_map[sym][:8]},
+                )
             failed_env = Envelope(
                 domain=domain,
                 symbol=sym,
