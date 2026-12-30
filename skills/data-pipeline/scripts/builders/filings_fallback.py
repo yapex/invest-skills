@@ -19,7 +19,7 @@ from builders.l1_cache import L1ParseCache
 from core.symbols import canonical_symbol, market_code
 from storage.ir_materials import IrMaterialsStore
 
-PARSER_VERSION = "2.16"
+PARSER_VERSION = "2.17"
 
 _LEADING_EN_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9\s,&/\-()'’]*?\s+(?=[\u4e00-\u9fff])")
 _CN_DIGIT_TRANS = str.maketrans("零〇○一二三四五六七八九", "000123456789")
@@ -2447,7 +2447,10 @@ _HK_PAGE_BREAK_NEIGHBOR_RE = re.compile(
 _HK_BS_HEADER_META_RE = re.compile(
     r"年報|中期報告|季報|業績公告|有限公司|綜合財務狀況表|簡明綜合財務狀況表|綜合資產負債表|簡明綜合資產負債表|財務狀況表|於二零|於20\d{2}|於(?:十?[一二]|三|六|九)月|未經審核|經審核|附註|人民幣|港幣|港元|美元|百萬元|千元|（百萬元）|\(百萬元\)|^(?:二零[零〇一二三四五六七八九]{2}|20\d{2})年?$|^(?:十?[一二]|三|六|九)月(?:三十一?|二十[一-九])日$"
 )
-_HK_NOTE_REF_ONLY_RE = re.compile(r"^\d{1,2}(?:\([a-z0-9]+\))?$", re.I)
+_HK_NOTE_REF_ONLY_RE = re.compile(
+    r"^\d{1,2}(?:\.\d+)?(?:\([a-z0-9]+\))*(?:\s*[,、]\s*\d{1,2}(?:\.\d+)?(?:\([a-z0-9]+\))*)*$",
+    re.I,
+)
 _HK_BARE_PAGE_NUM_RE = re.compile(r"^\d{1,4}$")
 _HK_PCT_TABLE_HDR_RE = re.compile(
     r"(?:人民幣|人民币|港幣|港元|美元|RMB|HK\$|US\$|USD)\s*[%％]",
@@ -2566,6 +2569,9 @@ def _extract_hk_section_total_from_doc(
                 if not _HK_NOTE_REF_ONLY_RE.match(stripped) and not _HK_BS_HEADER_META_RE.search(stripped):
                     seen_item_label = True
                 continue
+            if _HK_NOTE_REF_ONLY_RE.match(stripped) and not stripped.isdigit():
+                _flush_block()
+                continue
             if len(tokens) >= 2:
                 _flush_block()
                 blocks.append([(idx, t) for t in tokens])
@@ -2585,6 +2591,19 @@ def _extract_hk_section_total_from_doc(
             valid_blocks.append(blk)
         if not valid_blocks:
             continue
+
+        norm_blocks: list[list[tuple[int, str]]] = []
+        for blk in valid_blocks:
+            cand_blk = blk
+            if (
+                len(cand_blk) >= 3
+                and re.fullmatch(r"\d{1,2}", cand_blk[0][1].strip())
+                and not _prev_has_num_or_dash(doc.lines, cand_blk[0][0])
+                and any("," in t or abs(_parse_amount_token(t) or 0.0) >= 100 for _ln, t in cand_blk[1:])
+            ):
+                cand_blk = cand_blk[1:]
+            norm_blocks.append(cand_blk)
+        valid_blocks = norm_blocks
 
         col_counts: dict[int, int] = {}
         for blk in valid_blocks:

@@ -1460,6 +1460,10 @@ def test_cn_fin_sub_guards_hithink_interest_expense_and_audits_disclosures_drift
     assert ie_vals["FY2025"]["value"] == pytest.approx(28.7349, rel=1e-3)
     assert ie_vals["FY2025"]["source"]["tier"] == "L1"
     assert "FY2025" in (manifest_fin.get("fin_sub_supplemental") or {})
+    assert not any(
+        w.get("field") == "interest_expense" and str(w.get("l2_provider") or "").lower() == "hithink"
+        for w in (manifest_fin.get("reconciliation_warnings") or [])
+    )
     assert any(d.get("status") == "drifted" for d in (manifest_fin.get("disclosure_line_audit") or []))
     assert disc_file.read_text(encoding="utf-8") == disc_orig
 
@@ -1505,3 +1509,155 @@ def test_cn_fin_sub_guards_hithink_interest_expense_and_audits_disclosures_drift
     assert bundle_non["fields"]["interest_expense"]["values"]["FY2025"]["value"] == pytest.approx(50.0)
     assert bundle_non["fields"]["interest_expense"]["values"]["FY2025"]["source"]["provider"] == "hithink"
     assert not manifest_non.get("fin_sub_supplemental")
+
+
+def test_hk_section_total_handles_dense_layout_and_multi_level_note_refs() -> None:
+    """P1-1 回归：港股 2019/2020 无空行版面下，剥离前导纯整数附注号并识别 5(c)(i) / 2.2, 18 复合附注，
+    防止 current_assets 缺失与 current_liabilities 错取遞延收入。"""
+    from builders.filings_fallback import (
+        PARSER_VERSION,
+        _Text,
+        _extract_hk_section_total_from_doc,
+    )
+
+    assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 17)
+
+    # 2019 dense layout (mirrors Tencent 2019 annual report balance sheet)
+    lines_2019 = [
+        "綜合財務狀況表",
+        "於二零一九年十二月三十一日",
+        "附註",
+        "二零一九年",
+        "二零一八年",
+        "人民幣百萬元",
+        "人民幣百萬元",
+        "流動資產",
+        "存貨",
+        "718",
+        "324",
+        "應收賬款",
+        "30",
+        "35,839",
+        "28,427",
+        "其他金融資產",
+        "2.2(a), 26",
+        "375",
+        "339",
+        "定期存款",
+        "29",
+        "46,911",
+        "62,918",
+        "現金及現金等價物",
+        "31",
+        "132,991",
+        "97,814",
+        "253,968",
+        "217,080",
+        "資產總額",
+        "953,986",
+        "723,521",
+        "流動負債",
+        "應付票據",
+        "36",
+        "10,534",
+        "13,720",
+        "其他金融負債",
+        "38",
+        "5,857",
+        "1,200",
+        "租賃負債",
+        "2.2, 18",
+        "3,279",
+        "–",
+        "遞延收入",
+        "5(c)(i)",
+        "60,949",
+        "42,375",
+        "240,156",
+        "202,435",
+        "負債總額",
+        "465,162",
+        "367,314",
+    ]
+    doc19 = _Text(lines_2019)
+    ca19, err_ca19 = _extract_hk_section_total_from_doc(doc19, "current_assets", "2019_an.txt")
+    cl19, err_cl19 = _extract_hk_section_total_from_doc(doc19, "current_liabilities", "2019_an.txt")
+    assert err_ca19 is None and ca19 is not None and ca19.value_mn == pytest.approx(253968.0)
+    assert err_cl19 is None and cl19 is not None and cl19.value_mn == pytest.approx(240156.0)
+
+    # 2020 dense layout (mirrors Tencent 2020 annual report balance sheet)
+    lines_2020 = [
+        "綜合財務狀況表",
+        "於二零二零年十二月三十一日",
+        "附註",
+        "二零二零年",
+        "二零一九年",
+        "人民幣百萬元",
+        "人民幣百萬元",
+        "流動資產",
+        "應收賬款",
+        "30",
+        "44,981",
+        "35,839",
+        "定期存款",
+        "29",
+        "68,487",
+        "46,911",
+        "現金及現金等價物",
+        "31",
+        "152,798",
+        "132,991",
+        "317,647",
+        "253,968",
+        "資產總額",
+        "1,333,425",
+        "953,986",
+        "流動負債",
+        "其他金融負債",
+        "38",
+        "5,567",
+        "5,857",
+        "租賃負債",
+        "18",
+        "3,822",
+        "3,279",
+        "遞延收入",
+        "5(c)(i)",
+        "82,827",
+        "60,949",
+        "269,079",
+        "240,156",
+        "負債總額",
+        "555,382",
+        "465,162",
+    ]
+    doc20 = _Text(lines_2020)
+    ca20, err_ca20 = _extract_hk_section_total_from_doc(doc20, "current_assets", "2020_an.txt")
+    cl20, err_cl20 = _extract_hk_section_total_from_doc(doc20, "current_liabilities", "2020_an.txt")
+    assert err_ca20 is None and ca20 is not None and ca20.value_mn == pytest.approx(317647.0)
+    assert err_cl20 is None and cl20 is not None and cl20.value_mn == pytest.approx(269079.0)
+
+    # Blank-line separated layout (2018/2021 style) stays intact
+    lines_2018 = [
+        "綜合財務狀況表",
+        "於二零一八年十二月三十一日",
+        "附註",
+        "二零一八年",
+        "二零一七年",
+        "人民幣百萬元",
+        "人民幣百萬元",
+        "流動資產",
+        "現金及現金等價物",
+        "30",
+        "97,814",
+        "105,697",
+        "",
+        "217,080",
+        "178,446",
+        "",
+        "資產總額",
+        "723,521",
+        "554,672",
+    ]
+    ca18, err_ca18 = _extract_hk_section_total_from_doc(_Text(lines_2018), "current_assets", "2018_an.txt")
+    assert err_ca18 is None and ca18 is not None and ca18.value_mn == pytest.approx(217080.0)

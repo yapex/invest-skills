@@ -1466,3 +1466,142 @@ def test_market_series_ttm_blocks_future_fy_disclosure_and_shares_fallback_uses_
     picked = _pick_shares_for_date({"2023FY": 10e8, "2025FY": 20e8}, ["2024Q1"])
     assert picked == pytest.approx(10e8)
 
+
+def test_build_bundle_aligns_fields_close_and_market_cap_with_fresh_market_series(
+    tmp_path: Path,
+) -> None:
+    """P1-6 回归：当 market_series.close 最新日距 as_of <= 7 天时，对齐 fields.close 与 market_cap；
+    超过 7 天（陈旧 K 线）或缺 K 线时保留 quote_env 现价。"""
+    eng, ir, db = _make_cn_mock_engine(tmp_path)
+    cfg = load_config(ir_root=ir.root, db_root=db.root, cache_dir=tmp_path / "cache")
+
+    # 1) Fresh kline (last bar == as_of, 1557.39 vs quote 1556.0) -> aligned + audit note
+    mock_prov = eng.providers["mock_cn"]
+    as_of_str = mock_prov._responses[("kline", "sh600519")].as_of
+    mock_prov._responses[("quote", "sh600519")].data["price"] = 1556.0
+    mock_prov._responses[("kline", "sh600519")].data["bars"][0]["last"] = 1557.39
+    bundle, manifest, _ = build_bundle(
+        "sh600519",
+        target="3r",
+        engine=eng,
+        config=cfg,
+        ir_store=ir,
+        db_store=db,
+        save_db=False,
+    )
+    dt_key = bundle["meta"]["data_through"]
+    assert bundle["fields"]["close"]["values"][dt_key]["value"] == pytest.approx(1557.39)
+    assert bundle["fields"]["close"]["values"][dt_key]["source"]["provider"] == "tencent_kline"
+    expected_mcap = round(1557.39 * 1_256_197_800 / 1e6, 4)
+    assert bundle["fields"]["market_cap"]["values"][dt_key]["value"] == pytest.approx(expected_mcap, abs=0.01)
+    assert any("收盘价对齐" in note for note in (manifest.get("fallback_notes") or []))
+
+    # 2) Stale kline (> 7 days before as_of) -> keep quote_env price 1556.0
+    stale_as_of = (date.fromisoformat(as_of_str) + timedelta(days=15)).isoformat()
+    mock_prov._responses[("quote", "sh600519")].as_of = stale_as_of
+    mock_prov._responses[("quote", "sh600519")].data["price"] = 1556.0
+    bundle_stale, manifest_stale, _ = build_bundle(
+        "sh600519",
+        target="3r",
+        engine=eng,
+        config=cfg,
+        ir_store=ir,
+        db_store=db,
+        save_db=False,
+    )
+    dt_stale = bundle_stale["meta"]["data_through"]
+    assert bundle_stale["fields"]["close"]["values"][dt_stale]["value"] == pytest.approx(1556.0)
+    assert not any("收盘价对齐" in note for note in (manifest_stale.get("fallback_notes") or []))
+
+    # 3) Missing kline -> keep quote_env price 1556.0
+    eng_no_kline = FallbackEngine(
+        providers={"mock_cn": mock_prov},
+        domain_chains={"financials": ["mock_cn"], "quote": ["mock_cn"], "events": ["mock_cn"]},
+        cache=None,
+        archive=db,
+    )
+    bundle_nk, _manifest_nk, _ = build_bundle(
+        "sh600519",
+        target="3r",
+        engine=eng_no_kline,
+        config=cfg,
+        ir_store=ir,
+        db_store=db,
+        save_db=False,
+    )
+    dt_nk = bundle_nk["meta"]["data_through"]
+    assert bundle_nk["fields"]["close"]["values"][dt_nk]["value"] == pytest.approx(1556.0)
+
+
+def test_cli_common_flags_work_before_after_and_override_subcommand() -> None:
+    """公共参数放在子命令前、后或前后混传时，子命令默认值不得静默覆盖顶层已传值。"""
+    from data_pipeline import build_parser
+
+    parser = build_parser()
+
+    # 1) 都不传 -> 四项均为 None
+    a_none = parser.parse_args(["doctor"])
+    assert (a_none.ir_root, a_none.db_root, a_none.cache_dir, a_none.log_file) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+    # 2) 仅放子命令之前 -> 全部保留
+    for tail in (
+        ["build", "sh600519"],
+        ["prepare", "sh600519"],
+        ["doctor"],
+        ["fetch", "--domain", "quote", "sh600519"],
+    ):
+        a_before = parser.parse_args(
+            [
+                "--ir-root", "/A",
+                "--db-root", "/B",
+                "--cache-dir", "/C",
+                "--log-file", "/L1",
+                *tail,
+            ]
+        )
+        assert (a_before.ir_root, a_before.db_root, a_before.cache_dir, a_before.log_file) == (
+            "/A",
+            "/B",
+            "/C",
+            "/L1",
+        ), f"before-subcommand failed for {tail}"
+
+    # 3) 仅放子命令之后 -> 全部保留
+    a_after = parser.parse_args(
+        [
+            "build", "sh600519",
+            "--ir-root", "/A",
+            "--db-root", "/B",
+            "--cache-dir", "/C",
+            "--log-file", "/L1",
+        ]
+    )
+    assert (a_after.ir_root, a_after.db_root, a_after.cache_dir, a_after.log_file) == (
+        "/A",
+        "/B",
+        "/C",
+        "/L1",
+    )
+
+    # 4) 前后同时传 -> 子命令覆盖重复项，未重复项保留顶层值
+    a_mix = parser.parse_args(
+        [
+            "--ir-root", "/A",
+            "--db-root", "/B",
+            "--log-file", "/L1",
+            "build", "sh600519",
+            "--ir-root", "/A2",
+        ]
+    )
+    assert (a_mix.ir_root, a_mix.db_root, a_mix.cache_dir, a_mix.log_file) == (
+        "/A2",
+        "/B",
+        None,
+        "/L1",
+    )
+

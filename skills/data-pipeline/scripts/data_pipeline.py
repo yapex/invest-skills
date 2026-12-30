@@ -662,26 +662,31 @@ def _cmd_doctor(args: argparse.Namespace, cfg: PipelineConfig) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--ir-root", dest="ir_root", help="Override IR materials root directory")
-    common.add_argument("--db-root", dest="db_root", help="Override invest-db root directory")
-    common.add_argument("--cache-dir", dest="cache_dir", help="Override disk cache directory")
-    common.add_argument(
-        "--log-file",
-        dest="log_file",
-        default=None,
-        help="Optional JSONL event log file path (overrides INVEST_LOG_FILE)",
-    )
+    def _make_common_parser(default: Any) -> argparse.ArgumentParser:
+        p = argparse.ArgumentParser(add_help=False)
+        p.add_argument("--ir-root", dest="ir_root", default=default, help="Override IR materials root directory")
+        p.add_argument("--db-root", dest="db_root", default=default, help="Override invest-db root directory")
+        p.add_argument("--cache-dir", dest="cache_dir", default=default, help="Override disk cache directory")
+        p.add_argument(
+            "--log-file",
+            dest="log_file",
+            default=default,
+            help="Optional JSONL event log file path (overrides INVEST_LOG_FILE)",
+        )
+        return p
+
+    common_root = _make_common_parser(default=None)
+    common_sub = _make_common_parser(default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="data_pipeline.py",
         description="Unified invest-skills data-pipeline CLI",
-        parents=[common],
+        parents=[common_root],
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # fetch
-    p_fetch = sub.add_parser("fetch", parents=[common], help="Fetch envelope(s) for a domain")
+    p_fetch = sub.add_parser("fetch", parents=[common_sub], help="Fetch envelope(s) for a domain")
     p_fetch.add_argument("--domain", "-d", required=True, choices=sorted(DOMAIN_CHAINS.keys()))
     p_fetch.add_argument("symbols", nargs="+", help="Stock or FX symbol(s)")
     p_fetch.add_argument("--refresh", action="store_true", help="Bypass cache")
@@ -696,13 +701,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--period", default=None)
 
     # snapshot
-    p_snap = sub.add_parser("snapshot", parents=[common], help="Quick quote + derived snapshot")
+    p_snap = sub.add_parser("snapshot", parents=[common_sub], help="Quick quote + derived snapshot")
     p_snap.add_argument("symbols", nargs="+", help="Stock symbol(s)")
     p_snap.add_argument("--refresh", action="store_true")
     p_snap.add_argument("--no-cache", action="store_true")
 
     # filings
-    p_fil = sub.add_parser("filings", parents=[common], help="Download & convert original filings")
+    p_fil = sub.add_parser("filings", parents=[common_sub], help="Download & convert original filings")
     p_fil.add_argument("symbol", help="Stock symbol")
     p_fil.add_argument("--year", type=int, default=None)
     p_fil.add_argument(
@@ -716,7 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fil.add_argument("--refresh", action="store_true", help="Bypass cache and force re-download")
 
     # transcript
-    p_tr = sub.add_parser("transcript", parents=[common], help="Fetch earnings call transcript")
+    p_tr = sub.add_parser("transcript", parents=[common_sub], help="Fetch earnings call transcript")
     p_tr.add_argument("symbol", help="Stock symbol")
     p_tr.add_argument("--period", default=None)
     p_tr.add_argument("--year", type=int, default=None)
@@ -728,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
     # prepare
     p_prep = sub.add_parser(
         "prepare",
-        parents=[common],
+        parents=[common_sub],
         help="One-stop prep: filings, transcripts, notices -> ir-materials + bundle.json -> invest-db",
     )
     p_prep.add_argument("symbol", nargs="?", default=None, help="Stock symbol (omit when using --symbols)")
@@ -781,7 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--fiscal-calendar", default=None, choices=("calendar", "52_53_week"))
 
     # build
-    p_build = sub.add_parser("build", parents=[common], help="Build contract bundle.json + manifest.json")
+    p_build = sub.add_parser("build", parents=[common_sub], help="Build contract bundle.json + manifest.json")
     p_build.add_argument("symbol", nargs="?", default=None, help="Stock symbol (omit when using --symbols)")
     p_build.add_argument(
         "--symbols",
@@ -824,19 +829,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--out", default=None, help="Write bundle.json (or directory for --symbols)")
 
     # verify-quote
-    p_vq = sub.add_parser("verify-quote", parents=[common], help="Verify verbatim quotes in a report")
+    p_vq = sub.add_parser("verify-quote", parents=[common_sub], help="Verify verbatim quotes in a report")
     p_vq.add_argument("report", help="Path to Markdown report")
     p_vq.add_argument("--symbol", default=None, help="Scope default IR/DB sources to symbol")
     p_vq.add_argument("--sources", nargs="*", help="Explicit source file(s) or directory(ies)")
     p_vq.add_argument("--min-len", type=int, default=6)
 
     # research-diff
-    p_rd = sub.add_parser("research-diff", parents=[common], help="Compute consensus & target price revisions")
+    p_rd = sub.add_parser("research-diff", parents=[common_sub], help="Compute consensus & target price revisions")
     p_rd.add_argument("symbol", help="Stock symbol")
     p_rd.add_argument("--threshold", type=float, default=1.0, help="Flat threshold in percent")
 
     # doctor
-    sub.add_parser("doctor", parents=[common], help="Check environment, providers, and invest-shared")
+    sub.add_parser("doctor", parents=[common_sub], help="Check environment, providers, and invest-shared")
 
     return parser
 

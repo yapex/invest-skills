@@ -1532,24 +1532,8 @@ def _build_bundle_impl(
                     detail={"report_ccy": report_ccy, "l2_dropped": l2_dropped, "dropped_ccys": dropped_ccys},
                 )
 
-    if patch.get("fields"):
-        reconciliation_warnings = _apply_l1_filings_first(
-            fields,
-            patch,
-            market=mkt,
-            l2_dropped=l2_dropped,
-        )
-        if reconciliation_warnings and logger.enabled:
-            logger.emit(
-                "data.reconciliation_mismatch",
-                level="WARN",
-                status="degraded",
-                reason_code="L1_L2_MISMATCH",
-                metrics={"count": len(reconciliation_warnings)},
-                detail={"samples": reconciliation_warnings[:5]},
-            )
-
-    # Financial-subsidiary guard: strip hithink L2 interest_expense when L1 confirms a CN fin-sub
+    # Financial-subsidiary guard: strip hithink L2 interest_expense BEFORE L1 reconciliation
+    # so financial-subsidiary top-level interest never pollutes core-profit expense or reconciliation_warnings
     _fin_sub_detect_keys = ("fin_sub_interest_expense", "absorbed_deposits", "customer_deposits_net")
     has_fin_sub = mkt == "cn" and any(
         isinstance(rec, dict) and any(rec.get(k) is not None for k in _fin_sub_detect_keys)
@@ -1577,6 +1561,23 @@ def _build_bundle_impl(
             )
             if not ie_vals and not (ie_entry.get("single_quarter") or {}):
                 fields.pop("interest_expense", None)
+
+    if patch.get("fields"):
+        reconciliation_warnings = _apply_l1_filings_first(
+            fields,
+            patch,
+            market=mkt,
+            l2_dropped=l2_dropped,
+        )
+        if reconciliation_warnings and logger.enabled:
+            logger.emit(
+                "data.reconciliation_mismatch",
+                level="WARN",
+                status="degraded",
+                reason_code="L1_L2_MISMATCH",
+                metrics={"count": len(reconciliation_warnings)},
+                detail={"samples": reconciliation_warnings[:5]},
+            )
 
     if l2_dropped:
         present_periods = {
@@ -1713,6 +1714,59 @@ def _build_bundle_impl(
         close_s = build_close_series(kline_env, qccy, as_of=as_of)
         if close_s.get("values"):
             ms["close"] = close_s
+            latest_kdate = max(close_s["values"].keys())
+            latest_kval = close_s["values"][latest_kdate]
+            close_entry = bundle["fields"].get("close")
+            has_scalar_close = (
+                isinstance(close_entry, dict)
+                and isinstance((close_entry.get("values") or {}).get(data_through), dict)
+                and close_entry["values"][data_through].get("value") is not None
+            )
+            delta_days: Optional[int] = None
+            try:
+                delta_days = (date.fromisoformat(str(as_of)[:10]) - date.fromisoformat(str(latest_kdate)[:10])).days
+            except ValueError:
+                delta_days = None
+            if (
+                isinstance(latest_kval, (int, float))
+                and float(latest_kval) > 0
+                and (not has_scalar_close or (delta_days is not None and delta_days <= 7))
+            ):
+                aligned_px = round(float(latest_kval), 4)
+                old_px = (
+                    close_entry["values"][data_through].get("value")
+                    if has_scalar_close
+                    else None
+                )
+                c_src = dict(close_s.get("source") or {"tier": "L2", "provider": "market_series.close"})
+                c_src.setdefault("tier", "L2")
+                target_close = bundle["fields"].setdefault(
+                    "close",
+                    {"unit": f"{qccy}_ps", "cumulative": False, "values": {}},
+                )
+                target_close["values"][data_through] = {
+                    "value": aligned_px,
+                    "period_end": meta_period_end,
+                    "source": c_src,
+                }
+                if old_px is not None and abs(float(old_px) - aligned_px) > 1e-6:
+                    fallback_notes.append(
+                        f"收盘价对齐: fields.close ({old_px}) 已对齐至 market_series.close 最新日 {latest_kdate} ({aligned_px})"
+                    )
+                sh_cell = (
+                    (bundle["fields"].get("total_shares") or {}).get("values", {}).get(data_through)
+                )
+                sh_raw = sh_cell.get("value") if isinstance(sh_cell, dict) else None
+                if isinstance(sh_raw, (int, float)) and float(sh_raw) > 0:
+                    mcap_entry = bundle["fields"].setdefault(
+                        "market_cap",
+                        {"unit": f"{qccy}_mn", "cumulative": False, "values": {}},
+                    )
+                    mcap_entry["values"][data_through] = {
+                        "value": round(aligned_px * float(sh_raw) / 1e6, 4),
+                        "period_end": meta_period_end,
+                        "source": c_src,
+                    }
             if disclosures:
                 pe_s = build_pe_ttm_series(
                     close_s,
