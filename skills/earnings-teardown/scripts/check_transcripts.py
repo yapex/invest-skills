@@ -37,9 +37,11 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 # 兼容旧调用方：这些名字原先定义在本模块，现统一由 _transcript_util 提供并在此 re-export
 from _transcript_util import (  # noqa: E402,F401
+    BODY_TRANSCRIPT_START_RE,
     HEADER_FIELDS,
     HEADER_MAX_LINES,
     LEVEL_RE,
+    detect_error_page,
     header_block,
     norm_period,
     parse_header,
@@ -49,10 +51,6 @@ DEFAULT_DIR_ENV = "TRANSCRIPTS_DIR"   # 转写根目录的配置开关（本地 
 IR_MATERIALS_ENV = "IR_MATERIALS"     # 备用开关：原料归档根（支持 <root>/<company>/transcripts/ 嵌套布局）
 TRANSCRIPTS_SUBDIR = "transcripts"  # ir-materials 嵌套布局：<root>/<company>/transcripts/*.md
 QA_RE = re.compile(r"Q&A|Question|问答", re.I)
-_BODY_TRANSCRIPT_START_RE = re.compile(
-    r"^\s*(?:[#*>\-\s]*)(?:prepared\s+remarks|(?:call|corporate|company)\s+participants|presentation\b|operator\s*[:：]|questions?\s*(?:&|and)\s*answers?|Q\s*&\s*A\b|管理[层層](?:发言|發言))",
-    re.I,
-)
 _BODY_NAV_LINE_RE = re.compile(
     r"(?:oops,\s*something\s+went\s+wrong|trending\s+tickers|finance\.yahoo\.com|^\s*\*\s*\[[^\]]+\]\(https?://)",
     re.I,
@@ -102,7 +100,7 @@ def _count_leading_nav_noise(text):
     body = lines[body_start:]
     start_idx = None
     for idx, ln in enumerate(body):
-        if _BODY_TRANSCRIPT_START_RE.search(ln):
+        if BODY_TRANSCRIPT_START_RE.search(ln):
             start_idx = idx
             break
     if start_idx is None or start_idx == 0:
@@ -124,8 +122,12 @@ def default_transcripts_dir():
 
 
 def _company_name(d):
-    """公司名：目录叫 transcripts 时取上层（--transcripts-dir 指到 <company>/transcripts 也认）。"""
-    return d.parent.name if d.name == TRANSCRIPTS_SUBDIR else d.name
+    """公司名：目录叫 transcripts 时取上层（.../materials/transcripts 再取上层）。"""
+    if d.name == TRANSCRIPTS_SUBDIR:
+        if d.parent.name == "materials" and d.parent.parent.name:
+            return d.parent.parent.name
+        return d.parent.name
+    return d.name
 
 
 def _has_transcripts(d):
@@ -186,6 +188,10 @@ def scan(root, company=None):
             if period is None:
                 noncompliant.append({"company": name, "file": f.name,
                                      "reason": "文件名解析不出 YYYYQn 期间", "chars": chars, "level": level})
+            elif (err_reason := detect_error_page(text)):
+                noncompliant.append({"company": name, "file": f.name, "period": period,
+                                     "reason": f"反爬/错误拦截页（{err_reason}），非有效转写",
+                                     "chars": chars, "level": level})
             else:
                 rows.append({"company": name, "period": period, "file": f.name,
                              "path": str(f), "level": level, "chars": chars, "has_qa": qa,
@@ -272,7 +278,7 @@ def main():
               f"（字符数按 len(read()) 计，非字节数）")
 
         if noncompliant:
-            print("\n## 格式不合规（文件名解析不出期间，未计入上表）")
+            print("\n## 不合规 / 无效转写（解析失败或反爬拦截页，未计入上表）")
             for n in noncompliant:
                 print(f"- {n['company']}/{n['file']}：{n['reason']}")
         if incomplete:

@@ -424,3 +424,43 @@ def test_compounding_track_split_safe_share_shrink_moat_states_and_compile_ring(
     assert "复利轨与护城河状态" in brief_txt
 
 
+def test_calc_verify_seg_json_and_sq_scope_and_split_warning(tmp_path: Path):
+    """calc_verify --seg --json 输出 segment_check，--seg-scope sq 用单季营收校核，拆股时打印警告。"""
+    b = _make_bundle("us", "USD", {
+        "FY2021": {"total_revenue": 100, "operating_cost": 50, "parent_net_profit": 20, "operating_cash_flow": 24, "capital_expenditure": 4, "total_shares": 10.0},
+        "FY2022": {"total_revenue": 108, "operating_cost": 54, "parent_net_profit": 22, "operating_cash_flow": 26, "capital_expenditure": 4, "total_shares": 20.0},
+        "FY2023": {"total_revenue": 120, "operating_cost": 60, "parent_net_profit": 25, "operating_cash_flow": 30, "capital_expenditure": 5, "total_shares": 20.0},
+        "FY2022Q3": {"total_revenue": 80, "operating_cost": 40, "parent_net_profit": 16, "operating_cash_flow": 18, "capital_expenditure": 3},
+        "FY2023Q3": {"total_revenue": 90, "operating_cost": 45, "parent_net_profit": 19, "operating_cash_flow": 21, "capital_expenditure": 3.5},
+    }, data_through="FY2023")
+    # _make_bundle writes values in 亿 -> FY2023 Q4 = 120-90=30, FY2022 Q4 = 108-80=28
+    bp = tmp_path / "seg_sq.json"
+    bp.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+
+    # --seg --seg-scope sq --json
+    p_json = subprocess.run(
+        [
+            sys.executable, str(SCRIPTS / "calc_verify.py"), str(bp), "--period", "FY2023",
+            "--seg", "Products:20,21;Services:8,9", "--seg-scope", "sq", "--json", "--no-strict",
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_json.returncode == 0, p_json.stderr
+    pay = json.loads(p_json.stdout)
+    assert "segment_check" in pay
+    sc = pay["segment_check"]
+    assert sc["scope"] == "sq"
+    assert sc["rev_base_yi"] == pytest.approx(30.0, abs=1e-2)
+    assert sc["rev_prev_yi"] == pytest.approx(28.0, abs=1e-2)
+    assert sc["result"] is not None
+    assert pay["compounding_track"]["share_split_suspected"] is True
+
+    # text mode prints share split warning
+    p_txt = subprocess.run(
+        [sys.executable, str(SCRIPTS / "calc_verify.py"), str(bp), "--period", "FY2023", "--no-strict"],
+        capture_output=True, text=True,
+    )
+    assert p_txt.returncode == 0, p_txt.stderr
+    assert "疑似未复权拆股/合股" in p_txt.stdout
+
+

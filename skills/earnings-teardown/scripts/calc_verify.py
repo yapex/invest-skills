@@ -242,7 +242,9 @@ def main():
     ap.add_argument("--capex", type=float, default=None)
     ap.add_argument("--eps", type=float, default=None)
     ap.add_argument("--shares", type=float, default=None, help="期末总股本(亿股)")
-    ap.add_argument("--seg", default=None, help='分部 "名称:上期,本期;名称:上期,本期"（两期绝对值）')
+    ap.add_argument("--seg", default=None, help='分部 "名称:上期,本期;名称:上期,本期"（两期绝对值，单位：亿）')
+    ap.add_argument("--seg-scope", dest="seg_scope", choices=("period", "sq"), default="period",
+                    help="分部核验分母口径：period=本期累计/年报营收（默认）；sq=单季倒算营收（适合年报 Q4 单季分部核验）")
     ap.add_argument("--tax-surcharge", type=float, default=None)
     ap.add_argument("--sell-exp", type=float, default=None)
     ap.add_argument("--admin-exp", type=float, default=None)
@@ -346,8 +348,42 @@ def main():
             print(f"恒等式失败 {len(failed)} 条（期间 {identity_period}）→ 不出报告，exit 1", file=sys.stderr)
             sys.exit(1)
 
+    rolling = calc_rolling_summary(bundle, identity_period) if bundle else None
+    seg_rev = a.rev
+    seg_rev_prev = a.rev_prev
+    seg_scope_eff = a.seg_scope
+    seg_scope_note = None
+    if a.seg and a.seg_scope == "sq":
+        sq_obj = (rolling or {}).get("single_quarter") if rolling else None
+        sq_vals = (sq_obj or {}).get("values") or {}
+        sq_yoy_vals = (sq_obj or {}).get("yoy_values") or {}
+        if sq_vals.get("revenue") is not None and sq_yoy_vals.get("revenue") is not None:
+            seg_rev = round(sq_vals["revenue"] / 1e8, 4)
+            seg_rev_prev = round(sq_yoy_vals["revenue"] / 1e8, 4)
+            seg_scope_note = f"按单季倒算营收校核（{sq_obj.get('label') or 'SQ'}={seg_rev:.2f}亿，基期={seg_rev_prev:.2f}亿）"
+        else:
+            seg_scope_eff = "period"
+            seg_scope_note = "⚠️ 单季倒算营收缺失，--seg-scope sq 已回退至 period 口径"
+
     if a.as_json:
-        rolling = calc_rolling_summary(bundle, identity_period) if bundle else None
+        segment_check = None
+        if a.seg:
+            if seg_rev is not None and seg_rev_prev is not None:
+                segment_check = {
+                    "scope": seg_scope_eff,
+                    "rev_base_yi": seg_rev,
+                    "rev_prev_yi": seg_rev_prev,
+                    "note": seg_scope_note,
+                    "result": calc_segment_metrics(a.seg, seg_rev, seg_rev_prev),
+                }
+            else:
+                segment_check = {
+                    "scope": seg_scope_eff,
+                    "rev_base_yi": seg_rev,
+                    "rev_prev_yi": seg_rev_prev,
+                    "note": seg_scope_note or "缺少本期或基期营收，无法执行分部核验",
+                    "result": None,
+                }
         payload = {
             "period": canonical_period(identity_period or "") or identity_period,
             "strict_identities_checked": not a.no_strict,
@@ -363,6 +399,8 @@ def main():
             "compounding_track": calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period) if bundle else None,
             "identities": identities if not a.no_strict else [],
         }
+        if segment_check is not None:
+            payload["segment_check"] = segment_check
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
@@ -418,8 +456,10 @@ def main():
             print("  口径：weighted_avg_shares 缺 → 勾稽回退 total_shares（期末口径，与 EPS 分母口径不同）")
         if a.shares is not None and basis == "weighted_avg":
             print(f"  期末股本(total_shares)={a.shares}亿股：市值/每股净资产用它，EPS 分母用加权平均")
-    if a.seg and a.rev is not None and a.rev_prev is not None:
-        _print_segments(calc_segment_metrics(a.seg, a.rev, a.rev_prev), a.rev)
+    if a.seg and seg_rev is not None and seg_rev_prev is not None:
+        if seg_scope_note:
+            print(f"分部口径: {seg_scope_note}")
+        _print_segments(calc_segment_metrics(a.seg, seg_rev, seg_rev_prev), seg_rev)
 
     print("\n== 排雷/穿透核验 ==")
     if a.ocf is not None and a.np is not None:

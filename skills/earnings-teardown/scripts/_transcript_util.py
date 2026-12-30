@@ -33,6 +33,50 @@ HEADER_FIELDS = {
 }
 HEADER_MAX_LINES = 12
 FRONTMATTER_RE = re.compile(r"^---\s*$")  # YAML Frontmatter 围栏行
+BODY_TRANSCRIPT_START_RE = re.compile(
+    r"^\s*(?:[#*>\-\s]*)(?:"
+    r"prepared\s+remarks|(?:call|corporate|company)\s+participants|presentation\b|"
+    r"operator\s*[:：]|questions?\s*(?:&|and)\s*answers?|Q\s*&\s*A\b|管理[层層](?:发言|發言)|"
+    r"good\s+(?:morning|afternoon|evening)[,\s]+(?:everyone[,\s]+)?welcome\s+to\b|"
+    r"director\s+of\s+investor\s+relations\b"
+    r")",
+    re.I | re.M,
+)
+_ERROR_PAGE_PATTERNS = (
+    (re.compile(r"Target URL returned error (?:40[134]|429|50\d)|403:\s*Forbidden", re.I), "HTTP 403/错误响应"),
+    (
+        re.compile(
+            r"Title:\s*Just a moment|Performing security verification|"
+            r"protect against malicious bots|challenges\.cloudflare\.com|Verify you are human",
+            re.I,
+        ),
+        "Cloudflare/反爬安全校验拦截",
+    ),
+    (re.compile(r"Access Denied", re.I), "Access Denied 拒绝访问"),
+    (re.compile(r"Upgrade to unlock|Subscribe to read", re.I), "付费墙拦截"),
+)
+
+
+def _body_after_header(text):
+    """跳过顶部元数据头（YAML Frontmatter 或无围栏 Key: Value 头），返回正文文本。"""
+    lines = text.splitlines()
+    if lines and FRONTMATTER_RE.match(lines[0]):
+        limit = min(len(lines), HEADER_MAX_LINES)
+        end = next((i for i in range(1, limit) if FRONTMATTER_RE.match(lines[i])), limit)
+        return "\n".join(lines[end + 1:])
+    for idx, ln in enumerate(lines[:10]):
+        if idx > 0 and not ln.strip():
+            return "\n".join(lines[idx + 1:])
+    return text
+
+
+def detect_error_page(text):
+    """识别反爬/HTTP 错误/付费墙拦截页；若正文已含真实电话会开篇则返回 None。"""
+    body = _body_after_header(text or "")
+    if BODY_TRANSCRIPT_START_RE.search(body):
+        return None
+    hits = [label for rx, label in _ERROR_PAGE_PATTERNS if rx.search(body)]
+    return " / ".join(hits) if hits else None
 
 
 def main_transcript_rank(name):

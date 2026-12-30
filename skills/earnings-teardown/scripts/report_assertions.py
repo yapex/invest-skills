@@ -36,6 +36,7 @@ if str(_SELF_DIR) not in sys.path:
     sys.path.insert(0, str(_SELF_DIR))
 
 from _transcript_util import (  # noqa: E402
+    detect_error_page,
     find_periods,
     header_missing_fields,
     norm_period,
@@ -376,9 +377,17 @@ def _check_transcript_archive(md_text, md_path, transcripts_dir, skip_h8=False, 
             problems.append(f"{p} 缺主稿（仅有辅助源：{'、'.join(f.name for f in auxes)}）")
             continue
         main = mains[0]
-        missing = _transcript_header_missing(main)
+        try:
+            main_text = Path(main).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            problems.append(f"{p} 主稿 {main.name} 头字段不全（缺 (读取失败)）")
+            continue
+        missing = header_missing_fields(main_text)
+        err_reason = detect_error_page(main_text)
         if missing:
             problems.append(f"{p} 主稿 {main.name} 头字段不全（缺 {'、'.join(missing)}）")
+        elif err_reason:
+            problems.append(f"{p} 主稿 {main.name} 为反爬/错误拦截页（{err_reason}），不可作为 L1.5 凭证")
         else:
             ok.append(main.name)
 

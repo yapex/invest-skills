@@ -599,6 +599,7 @@ def calc_compounding_track(bundle, period=None, anchor_period=None):
         "fcf_cagr": round(fcf_cagr, 4) if fcf_cagr is not None else None,
         "share_shrink_cagr": round(share_shrink_cagr, 4),
         "share_shrink_clean": share_shrink_clean,
+        "share_split_suspected": bool(len(sh_pts) >= 2 and not share_shrink_clean),
         "fcf_per_share_cagr": round(fcf_ps_cagr, 4) if fcf_ps_cagr is not None else None,
         "effective_ps_cagr": round(effective_ps_cagr, 4) if effective_ps_cagr is not None else None,
         "on_5y_higher_track": on_5y_higher,
@@ -629,4 +630,6 @@ def _print_compounding_track(track):
         f"  五年更高轨道={track.get('on_5y_higher_track')} | 7%复合增速轨道={track.get('on_7pct_cagr_track')} | "
         f"护城河状态={track.get('moat_status')} | 跟踪状态建议={track.get('tracker_assumption_hint')}"
     )
+    if track.get("share_split_suspected"):
+        print("  ⚠️ 股本存在单年 >40% 跳变（疑似未复权拆股/合股），缩股率已安全置 0.0%，请核查复权口径")
 
