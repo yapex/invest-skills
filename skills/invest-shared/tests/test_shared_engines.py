@@ -647,4 +647,19 @@ def test_check_w2_ste_html_and_cli_integration(tmp_path, capsys):
     assert ("W2-HTML", "WARN") in rows
 
 
+def test_w1_natural_chinese_glosses_pass_and_bare_tokens_still_warn():
+    ok_md = (
+        "# 报告\n\n"
+        "十年 CAGR（复合年均增长率）19.4%；另见年复合增长率（CAGR）说明。\n"
+        "合并 MAU（月度活跃用户数）14 亿，峰值 DAU（日度活跃用户数）5,800 万。\n"
+        "经调整 EBITDA（税息折旧摊销前利润）稳健。\n"
+    )
+    assert report_lint.scan_unexplained_abbreviations(ok_md) == []
+
+    bad_md = "# 报告\n\n十年 CAGR 19.4%，MAU 14 亿，EBITDA 稳健。\n"
+    hits = {h["token"] for h in report_lint.scan_unexplained_abbreviations(bad_md)}
+    assert {"CAGR", "MAU", "EBITDA"}.issubset(hits)
+
+
+
 
