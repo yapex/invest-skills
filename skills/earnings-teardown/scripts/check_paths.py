@@ -20,7 +20,6 @@ ALL_DOCS = (
     "templates/report-template.md",
     "references/rules-numeric.md",
     "references/rules-methodology.md",
-    "references/report-narrative.md",
     "references/raw_inputs.md",
     "references/local-orchestration.md",
     "adapters/us-megacap.md",

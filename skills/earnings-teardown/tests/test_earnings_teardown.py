@@ -1021,8 +1021,9 @@ def test_local_orchestration_no_md2html_or_build_report_html():
 
 
 def test_report_narrative_keeps_md_truth_without_fixed_html_converter():
-    """report-narrative 保留 Markdown 为分析/验收/归档真源，不再硬绑固定 HTML 转换器或禁止自主生成 HTML。"""
-    text = (SKILL_DIR / "references" / "report-narrative.md").read_text(encoding="utf-8")
+    """report-narrative 并入 SKILL.md 后仍保留 Markdown 真源，不再硬绑固定 HTML 转换器或禁止自主生成 HTML。"""
+    assert not (SKILL_DIR / "references" / "report-narrative.md").exists()
+    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert "禁子代理直产 HTML" not in text
     assert "子代理禁直产 HTML" not in text
     assert "md2html" not in text
@@ -2360,7 +2361,6 @@ MANIFEST_REQUIRED = {
     "references/raw_inputs.md",
     "references/rules-numeric.md",
     "references/rules-methodology.md",
-    "references/report-narrative.md",
     "adapters/us-megacap.md",
     "adapters/financial-subsidiary.md",
     "adapters/cyclical-and-liquor.md",
