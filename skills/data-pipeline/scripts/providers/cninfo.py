@@ -141,7 +141,7 @@ class CninfoProvider:
         self.store = store or IrMaterialsStore(self.config.ir_root)
 
     def supports(self, domain: str, symbol: str) -> bool:
-        if domain != "filings":
+        if domain not in ("filings", "events"):
             return False
         try:
             return market_code(symbol) == "cn"
@@ -205,9 +205,114 @@ class CninfoProvider:
         valid.sort(key=lambda p: (1 if p.suffix.lower() == ".md" else 0, p.stat().st_mtime, p.name))
         return valid[-1]
 
+    def _fetch_events(self, canon: str, params: dict[str, Any]) -> Envelope:
+        code6 = bare_code(canon)
+        days = max(1, int(params.get("days") or 540))
+        limit = max(1, int(params.get("limit") or 150))
+        today = datetime.date.today()
+        end_iso = str(params.get("end") or today.isoformat())[:10]
+        start_iso = str(params.get("start") or (today - datetime.timedelta(days=days)).isoformat())[:10]
+
+        org_id = self._get_org_id(code6)
+        column = "sse" if canon.startswith("sh") else ("szse" if canon.startswith("sz") else "bj")
+        stock_param = f"{code6},{org_id}" if org_id else code6
+
+        notices: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        page_size = 30
+        max_pages = 6
+        for page_num in range(1, max_pages + 1):
+            if len(notices) >= limit:
+                break
+            payload = {
+                "pageNum": page_num,
+                "pageSize": page_size,
+                "column": column,
+                "tabName": "fulltext",
+                "plate": "",
+                "stock": stock_param,
+                "searchkey": "",
+                "secid": "",
+                "category": "",
+                "trade": "",
+                "seDate": f"{start_iso}~{end_iso}",
+                "sortName": "",
+                "sortType": "",
+                "isHLtitle": "false",
+            }
+            raw = http_post_form(
+                "https://www.cninfo.com.cn/new/hisAnnouncement/query",
+                payload,
+                headers=_CNINFO_HEADERS,
+                timeout=30.0,
+                use_proxy=False,
+            )
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                if notices:
+                    break
+                raise RuntimeError(f"CNINFO events returned invalid JSON for {canon}") from exc
+            items = parsed.get("announcements") if isinstance(parsed, dict) else None
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                title = _clean_title(item.get("announcementTitle"))
+                if not title:
+                    continue
+                if any(ex in title for ex in ("英文", "English", "取消")):
+                    continue
+                ts_ms = item.get("announcementTime")
+                if isinstance(ts_ms, (int, float)):
+                    dt_str = datetime.datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d %H:%M:%S")
+                else:
+                    dt_str = f"{end_iso} 00:00:00"
+                adjunct = str(item.get("adjunctUrl") or "").lstrip("/")
+                pdf_url = f"https://static.cninfo.com.cn/{adjunct}" if adjunct else ""
+                ann_id = str(item.get("announcementId") or "")
+                dedupe_key = (ann_id or pdf_url or title, dt_str[:10])
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                notices.append(
+                    {
+                        "id": ann_id,
+                        "symbol": canon,
+                        "title": title,
+                        "time": dt_str,
+                        "url": pdf_url,
+                        "category": str(item.get("announcementTypeName") or ""),
+                        "source": "cninfo",
+                    }
+                )
+            if len(items) < page_size:
+                break
+
+        if not notices:
+            raise RuntimeError(f"No CNINFO announcements returned for {canon} ({start_iso}..{end_iso})")
+
+        notices.sort(key=lambda x: x["time"], reverse=True)
+        notices = notices[:limit]
+        return Envelope(
+            domain="events",
+            symbol=canon,
+            provider=self.name,
+            data={"notices": notices},
+            as_of=notices[0]["time"][:10],
+            ccy="CNY",
+            notes=[f"巨潮资讯网 L1 全量公告窗口 {start_iso}..{end_iso}（共 {len(notices)} 条）"],
+        )
+
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+        if domain == "events":
+            canon = canonical_symbol(symbol)
+            if market_code(canon) != "cn":
+                raise CallerError(f"CninfoProvider only supports A-share symbols, got {canon!r}")
+            return self._fetch_events(canon, params)
         if domain != "filings":
-            raise CallerError(f"CninfoProvider only supports domain='filings', got {domain!r}")
+            raise CallerError(f"CninfoProvider only supports domain='filings'/'events', got {domain!r}")
 
         canon = canonical_symbol(symbol)
         if market_code(canon) != "cn":

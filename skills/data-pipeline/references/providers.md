@@ -15,16 +15,16 @@
 | 7 | `ifind_mcp` | `ifind_mcp.py` | `quote`/`kline` | HK/US | MCP 兜底，仅 `fq=none`，港转 4 位/美加 `.O` |
 | 8 | `tencent_kline` | `tencent_kline.py` | `kline` | CN/HK | 无代理，`none`/`qfq`/`hfq`，2000 根翻页（≤8 页） |
 | 9 | `sina_us_kline` | `sina_us_kline.py` | `kline` | US | 无代理，仅服务 `fq=none` |
-| 10 | `cninfo` | `cninfo.py` | `filings` | CN | 巨潮 PDF→TXT（排除摘要/英文/更正前） |
-| 11 | `hkex` | `hkex.py` | `filings` | HK | 披露易 PDF→TXT |
-| 12 | `sec_edgar` | `sec_edgar.py` | `filings` | US | SEC 10-K/20-F/10-Q HTML→TXT（防空壳阈值） |
+| 10 | `cninfo` | `cninfo.py` | `filings`/`events` | CN | 巨潮 PDF→TXT 与 L1 全量公告分页（默认 `days=540`、`limit=150`；排除摘要/英文/更正前） |
+| 11 | `hkex` | `hkex.py` | `filings`/`events` | HK | 披露易 PDF→TXT 与 L1 公告列表 |
+| 12 | `sec_edgar` | `sec_edgar.py` | `filings`/`events` | US | SEC 10-K/20-F/10-Q HTML→TXT（防空壳阈值）及 `8-K`/`DEF 14A`/`10-K`/`10-Q`/`6-K` 等重大申报（Form 4/144 封顶 ≤5 条） |
 | 13 | `transcript` | `transcript.py` | `transcript` | CN/HK/US | 电话会逐字稿/纪要与本地检索 |
 | 14 | `fx_direct` | `fx_direct.py` | `fx` | 跨境/利率 | 货币网中间价+新浪兜底（100JPY→1JPY）；`fxCN10Y`/`fxUS10Y` |
 
 ## 二、路由链（`FINANCIALS_CHAINS` 与 `DOMAIN_CHAINS`）
 
 - **`financials`（并发逐字段补缺合并）**：CN `westock → hithink`；HK `westock`（原币归位丢跨币种 L2，主体靠 L1 年报）；US `sec_xbrl → westock`。
-- **其余域（成功即止降级）**：`derived`: `calc_from_raw`｜`quote`: `westock → tencent_qt → sina → hithink → ifind_mcp`｜`kline`: `westock → tencent_kline → sina_us_kline → hithink → ifind_mcp`（`fq=none` 跳过 `westock`）｜`filings`: `cninfo → hkex → sec_edgar → westock(notice)`｜`events`/`research`/`profile`: `westock`｜`transcript`: `transcript`｜`fx`: `fx_direct`。
+- **其余域（成功即止降级）**：`derived`: `calc_from_raw`｜`quote`: `westock → tencent_qt → sina → hithink → ifind_mcp`｜`kline`: `westock → tencent_kline → sina_us_kline → hithink → ifind_mcp`（`fq=none` 跳过 `westock`）｜`filings`: `cninfo → hkex → sec_edgar → westock(notice)`｜`events`: `cninfo → hkex → sec_edgar → westock`（CN 主源 `cninfo` 时 best-effort 并入 `westock` `risk_events`）｜`research`/`profile`: `westock`｜`transcript`: `transcript`｜`fx`: `fx_direct`。
 
 ## 三、配置优先级（CLI > 环境变量 > 本地文件 > 默认）
 

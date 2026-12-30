@@ -29,7 +29,11 @@ from core.io_utils import atomic_write_json
 from core.protocol import CallerError, Envelope
 from core.symbols import bare_code, canonical_symbol, market_code
 from providers.registry import build_engine
-from providers.transcript import normalize_company_transcripts
+from providers.transcript import (
+    inspect_transcript_quality,
+    normalize_company_transcripts,
+    promote_raw_transcripts,
+)
 from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
@@ -683,6 +687,7 @@ def _prepare_notices(
             canon,
             refresh=refresh,
             limit=max(1, int(notice_limit)),
+            days=540,
         )
         items = _extract_notice_items(ev_env.data)
         payload = {
@@ -845,9 +850,18 @@ def _prepare_transcript(
                 and tr_cached.get("latest_path")
                 and Path(str(tr_cached["latest_path"])).is_file()
             ):
-                cached_out = dict(tr_cached)
-                cached_out["hot_cache_hit"] = True
-                return cached_out
+                cached_p = Path(str(tr_cached["latest_path"]))
+                try:
+                    c_txt = cached_p.read_text(encoding="utf-8", errors="replace")
+                    c_ok, c_reason = inspect_transcript_quality(c_txt)
+                    if not c_ok and c_reason == "empty_or_too_short" and len(c_txt.strip()) > 0:
+                        c_ok = True
+                except OSError:
+                    c_ok = False
+                if c_ok:
+                    cached_out = dict(tr_cached)
+                    cached_out["hot_cache_hit"] = True
+                    return cached_out
         except (OSError, json.JSONDecodeError):
             pass
 
@@ -902,12 +916,18 @@ def _prepare_transcript(
         except Exception:
             pass
 
-    normed = normalize_company_transcripts(ir.company_dir(canon) / "transcripts")
+    tr_dir_cur = ir.company_dir(canon) / "transcripts"
+    promoted = promote_raw_transcripts(tr_dir_cur, symbol=canon, target_period=req_period)
+    if promoted:
+        out["promoted_from_raw"] = promoted
+    normed = normalize_company_transcripts(tr_dir_cur)
     if normed:
         out["normalized_headers"] = normed
     out["index"] = index_transcripts(ir, canon)
     if not out["latest_path"] and out["index"]:
-        out["latest_path"] = out["index"][0].get("path")
+        valid_idx = [it for it in out["index"] if it.get("valid", True)]
+        if valid_idx:
+            out["latest_path"] = valid_idx[0].get("path") or valid_idx[0].get("file")
     return out
 
 
@@ -1118,7 +1138,7 @@ def prepare_materials(
     scope: str = "recent",
     include_transcript: bool = True,
     include_notices: bool = True,
-    notice_limit: int = 30,
+    notice_limit: int = 150,
     refresh: bool = False,
     max_workers: int = 4,
     with_bundle: bool = True,

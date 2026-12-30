@@ -19,7 +19,7 @@ from builders.l1_cache import L1ParseCache
 from core.symbols import canonical_symbol, market_code
 from storage.ir_materials import IrMaterialsStore
 
-PARSER_VERSION = "2.15"
+PARSER_VERSION = "2.16"
 
 _LEADING_EN_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9\s,&/\-()'’]*?\s+(?=[\u4e00-\u9fff])")
 _CN_DIGIT_TRANS = str.maketrans("零〇○一二三四五六七八九", "000123456789")
@@ -223,12 +223,23 @@ CN_EXTRACTION_RULES: dict[str, tuple[tuple[re.Pattern[str], ...], tuple[str, ...
         (re.compile(r"财务费用"),),
         _CN_INCOME_HINTS,
     ),
+    "other_income": (
+        (
+            re.compile(r"加[：:]\s*其他收益(?!率)"),
+            re.compile(r"(?<!综合)其他收益(?!率)"),
+        ),
+        _CN_INCOME_HINTS,
+    ),
     "tax_surcharge": (
         (re.compile(r"税金及附加"),),
         _CN_INCOME_HINTS,
     ),
     "interest_expense": (
         (re.compile(r"其中[：:]\s*利息费用"),),
+        _CN_INCOME_HINTS,
+    ),
+    "interest_income": (
+        (re.compile(r"(?<!其中[：:])利息收入"),),
         _CN_INCOME_HINTS,
     ),
     "operating_profit": (
@@ -421,7 +432,8 @@ _CN_STRICT_SECTION_FIELDS: frozenset[str] = frozenset(
     {
         "goodwill", "buyback_paid", "contract_liab", "contract_assets",
         "adv_receipts", "accounts_receivable", "rd_expense",
-        "interest_expense", "short_term_debt", "long_term_debt",
+        "interest_expense", "interest_income", "other_income",
+        "short_term_debt", "long_term_debt",
         "non_current_liabilities_due_1y", "bond_payable",
     }
 )
@@ -1683,11 +1695,477 @@ def extract_cn_field_from_text(
     rel_file: str,
 ) -> tuple[Optional[ExtractionHit], Optional[str]]:
     """Extract a single CN standard field from filing plain text."""
-    return _extract_cn_field_from_doc(
+    return _extract_one_field_from_doc(
         _compact(text.splitlines(), is_markdown=_is_markdown_rel_file(rel_file)),
+        "cn",
         field_name,
         rel_file,
     )
+
+
+_CN_FINANCE_SUB_STOP_RE = re.compile(
+    r"加[：:]\s*其他收益|其他收益|资产减值损失|信用减值损失|投资收益|公允价值变动收益|营业利润|三、营业利润"
+)
+_CN_FIN_SUB_NOTE_ONLY_RE = re.compile(
+    r"^(?:\d{1,2}(?:[、,，]\d{1,2})*(?:\([a-z0-9]+\))*|\([a-z0-9]+\)|[一二三四五六七八九十]+[（(]\d+[）)])$",
+    re.IGNORECASE,
+)
+_CN_BUYBACK_ROW_RE = re.compile(r"回购(?:股票|股份)(?:所?支付|支付)?的?(?:金额|现金)?")
+_CN_BUYBACK_NOTE_HEAD_RE = re.compile(r"支付的?其他与筹资活动有关的现金")
+_CN_BUYBACK_NOTE_STOP_RE = re.compile(
+    r"筹资活动产生的各项负债变动情况|收到的其他与筹资|支付的其他与投资|外币货币性项目|其他现金流量"
+)
+_CN_FIN_SUB_BS_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("absorbed_deposits", re.compile(r"吸收存款及同业存放")),
+    ("lending_funds", re.compile(r"拆出资金(?!净增加)")),
+    ("loans_and_advances", re.compile(r"发放贷款和垫款")),
+    ("reverse_repo_assets", re.compile(r"买入返售金融资产")),
+)
+_CN_FIN_SUB_CF_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("customer_deposits_net", re.compile(r"客户存款和同业存放款项净增加额")),
+    ("customer_loans_net", re.compile(r"客户贷款及垫款净增加额")),
+    ("central_bank_deposits_net", re.compile(r"存放中央银行和同业款项净增加额")),
+    ("interbank_lending_net", re.compile(r"拆出资金净增加额")),
+    ("interest_fee_cash_in", re.compile(r"收取利息[、,，]?手续费及佣金的现金")),
+    ("interest_fee_cash_out", re.compile(r"支付利息[、,，]?手续费及佣金的现金")),
+)
+_CN_FIN_SUB_IS_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("fin_sub_interest_income", re.compile(r"(?<!其中[：:])利息收入")),
+    ("fin_sub_interest_expense", re.compile(r"(?<!其中[：:])利息支出")),
+)
+_CN_FIN_SUB_OCF_KEYS: tuple[str, ...] = (
+    "customer_deposits_net",
+    "customer_loans_net",
+    "central_bank_deposits_net",
+    "interbank_lending_net",
+)
+
+
+def _cn_row_tokens_with_gaps(
+    doc: _Text,
+    label_flat_end: int,
+    *,
+    max_lookahead_lines: int = 10,
+) -> tuple[list[tuple[int, float]], int, Optional[int]]:
+    """Collect ``(line_idx, parsed_float)`` tokens for one CN table row using source line gaps.
+
+    Returns ``(tokens, label_end_line_idx, next_label_line_idx)``.
+    Skips a leading bare 1-2 digit footnote index when followed by a formatted amount or dash.
+    """
+    end_idx = max(0, label_flat_end - 1)
+    label_line = doc.line_of(end_idx)
+    stream_end = doc.stream_pos(end_idx)
+
+    # Check inline suffix on the same line after the label
+    raw_label_line = doc.lines[label_line] if label_line < len(doc.lines) else ""
+    line_char_offset = 0
+    if raw_label_line:
+        target_ch_pos = end_idx
+        non_ws_before = 0
+        k = target_ch_pos
+        while k > 0 and doc.line_of(k - 1) == label_line:
+            non_ws_before += 1
+            k -= 1
+        seen = 0
+        for ci, ch in enumerate(raw_label_line):
+            if not ch.isspace():
+                if seen == non_ws_before:
+                    line_char_offset = ci + 1
+                    break
+                seen += 1
+        else:
+            line_char_offset = len(raw_label_line)
+    _ = stream_end
+
+    raw_items: list[tuple[int, str]] = []
+    next_label_idx: Optional[int] = None
+
+    def _scan_text(txt: str, line_idx: int) -> bool:
+        """Scan one line segment; return False to stop scanning further lines."""
+        nonlocal next_label_idx
+        s = txt.strip()
+        if not s:
+            return True
+        if _CN_FIN_SUB_NOTE_ONLY_RE.match(s) and not raw_items:
+            return True
+        cleaned = _CN_SEC_NOTE_REF_RE.sub("", s)
+        cleaned = _NOTE_REF_RE.sub("", cleaned).strip()
+        if not cleaned and not raw_items:
+            return True
+        if _CJK_RE.search(cleaned) or re.search(r"[A-Za-z]", cleaned):
+            next_label_idx = line_idx
+            return False
+        matches = list(_NUM_OR_DASH_RE.finditer(cleaned))
+        if not matches:
+            next_label_idx = line_idx
+            return False
+        for m in matches:
+            tok = m.group(0).strip()
+            if _YEAR_LIKE_RE.match(tok) and not raw_items:
+                next_label_idx = line_idx
+                return False
+            raw_items.append((line_idx, tok))
+        return True
+
+    tail_inline = raw_label_line[line_char_offset:] if line_char_offset < len(raw_label_line) else ""
+    if tail_inline.strip():
+        if not _scan_text(tail_inline, label_line):
+            pass
+    if next_label_idx is None:
+        stop_line = min(len(doc.lines), label_line + max_lookahead_lines + 1)
+        for li in range(label_line + 1, stop_line):
+            if not _scan_text(doc.lines[li], li):
+                break
+            if len(raw_items) >= 4:
+                break
+
+    # Drop leading bare 1-2 digit note index when followed by a formatted amount or dash
+    if (
+        len(raw_items) >= 2
+        and raw_items[0][1].isdigit()
+        and len(raw_items[0][1]) <= 2
+        and (
+            "," in raw_items[1][1]
+            or "." in raw_items[1][1]
+            or raw_items[1][1].startswith(("(", "-"))
+            or raw_items[1][1] in ("–", "—", "-", "－")
+        )
+    ):
+        raw_items = raw_items[1:]
+
+    tokens: list[tuple[int, float]] = []
+    for li, tok in raw_items:
+        if tok in ("–", "—", "-", "－"):
+            tokens.append((li, 0.0))
+            continue
+        val = _parse_amount_token(tok)
+        if val is None:
+            break
+        tokens.append((li, val))
+    return tokens, label_line, next_label_idx
+
+
+def _cn_single_token_gaps(
+    doc: _Text,
+    label_line: int,
+    val_line: int,
+    next_label_idx: Optional[int],
+) -> tuple[int, int]:
+    """Return ``(gap_before, gap_after)`` in original source lines for a single-value cell."""
+    src = doc.src_lines
+    def _sl(idx: int) -> int:
+        return src[idx] if 0 <= idx < len(src) else idx
+    gap_before = max(0, _sl(val_line) - _sl(label_line) - 1)
+    gap_after = max(0, _sl(next_label_idx) - _sl(val_line) - 1) if next_label_idx is not None else 0
+    return gap_before, gap_after
+
+
+def _extract_cn_finance_subitem_from_doc(
+    doc: _Text,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract CN ``interest_expense`` / ``interest_income`` strictly inside 财务费用 sub-section."""
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+    sub_pat = (
+        re.compile(r"其中[：:]\s*利息费用")
+        if field_name == "interest_expense"
+        else re.compile(r"利息收入")
+    )
+    spans = _find_section_spans(
+        doc,
+        _CN_INCOME_HINTS,
+        window=16000,
+        stop_hints_map=_CN_STATEMENT_STOP_HINTS,
+        skip_summary=True,
+    )
+    for span_start, span_end in spans:
+        window = doc.flat[span_start:span_end]
+        for fm in re.finditer(r"财务费用", window):
+            sub_start = span_start + fm.end()
+            sub_tail = doc.flat[sub_start : min(span_end, sub_start + 800)]
+            stop_m = _CN_FINANCE_SUB_STOP_RE.search(sub_tail)
+            sub_end = sub_start + stop_m.start() if stop_m else min(span_end, sub_start + 800)
+            sub_text = doc.flat[sub_start:sub_end]
+            m = sub_pat.search(sub_text)
+            if not m:
+                continue
+            label_start = sub_start + m.start()
+            label_end = sub_start + m.end()
+            tokens, label_line, next_label_idx = _cn_row_tokens_with_gaps(doc, label_end)
+            if not tokens:
+                return (
+                    _hit_from_flat(
+                        doc,
+                        label_start,
+                        0.0,
+                        rel_file,
+                        field_name=field_name,
+                        note="财务费用附列项本期与上期均为空白，确认 0.0",
+                    ),
+                    None,
+                )
+            if len(tokens) == 1:
+                val_line, val = tokens[0]
+                gap_before, gap_after = _cn_single_token_gaps(doc, label_line, val_line, next_label_idx)
+                if gap_before >= 2 and gap_after == 0:
+                    return (
+                        _hit_from_flat(
+                            doc,
+                            label_start,
+                            0.0,
+                            rel_file,
+                            field_name=field_name,
+                            note="单值位于上期列（空行间隔推断），本期确认 0.0",
+                        ),
+                        None,
+                    )
+                return _hit_from_flat(doc, label_start, val, rel_file, field_name=field_name), None
+            return _hit_from_flat(doc, label_start, tokens[0][1], rel_file, field_name=field_name), None
+
+    return None, f"原文 {rel_file} 合并利润表财务费用附列项未匹配到 {field_name}"
+
+
+def _extract_cn_buyback_from_doc(
+    doc: _Text,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract CN ``buyback_paid`` from main CF statement first, else 支付的其他与筹资活动有关的现金 note."""
+    hit, _reason = _extract_cn_field_from_doc(doc, "buyback_paid", rel_file)
+    if hit is not None:
+        return hit, None
+    if not doc.lines:
+        return None, f"原文 {rel_file} 为空"
+
+    flat = doc.flat
+    for hm in _CN_BUYBACK_NOTE_HEAD_RE.finditer(flat):
+        head_after = flat[hm.end() : hm.end() + 40]
+        if "√适用" not in head_after or ("□适用" in head_after and head_after.find("□适用") < head_after.find("√适用")):
+            if "不适用" in head_after and "√适用" not in head_after:
+                continue
+            if "√适用" not in head_after:
+                continue
+        tbl_start = hm.end()
+        tbl_chunk = flat[tbl_start : tbl_start + 1600]
+        stop_m = _CN_BUYBACK_NOTE_STOP_RE.search(tbl_chunk)
+        total_m = re.search(r"合计", tbl_chunk[: stop_m.start()] if stop_m else tbl_chunk)
+        if total_m is None:
+            continue
+        tbl_end = tbl_start + total_m.start()
+        tbl_body = flat[tbl_start:tbl_end]
+
+        # Extract total current-column amount when available to verify single-token buyback alignment
+        total_curr: Optional[float] = None
+        tot_tokens, _, _ = _cn_row_tokens_with_gaps(doc, tbl_start + total_m.end())
+        if tot_tokens:
+            total_curr = tot_tokens[0][1]
+
+        bb_m = _CN_BUYBACK_ROW_RE.search(tbl_body)
+        if bb_m is None:
+            return (
+                _hit_from_flat(
+                    doc,
+                    hm.start(),
+                    0.0,
+                    rel_file,
+                    field_name="buyback_paid",
+                    note="支付的其他与筹资活动有关的现金附注无回购项，确认 0.0",
+                ),
+                None,
+            )
+
+        bb_start = tbl_start + bb_m.start()
+        bb_end = tbl_start + bb_m.end()
+        tokens, label_line, next_label_idx = _cn_row_tokens_with_gaps(doc, bb_end)
+        if not tokens:
+            return (
+                _hit_from_flat(
+                    doc,
+                    bb_start,
+                    0.0,
+                    rel_file,
+                    field_name="buyback_paid",
+                    note="附注回购行当期空白，确认 0.0",
+                ),
+                None,
+            )
+        if len(tokens) == 1:
+            val_line, val = tokens[0]
+            gap_before, gap_after = _cn_single_token_gaps(doc, label_line, val_line, next_label_idx)
+            if gap_before >= 2 and gap_after == 0:
+                return (
+                    _hit_from_flat(
+                        doc,
+                        bb_start,
+                        0.0,
+                        rel_file,
+                        field_name="buyback_paid",
+                        note="附注回购行单值位于上期列（空行间隔推断），本期确认 0.0",
+                    ),
+                    None,
+                )
+            if total_curr is not None and gap_before == 0 and gap_after == 0:
+                # Reconcile sibling rows against 本期合计 when blank cells were stripped
+                other_sum = 0.0
+                other_ok = True
+                cur_line = doc.line_of(tbl_start)
+                bb_line = doc.line_of(bb_start)
+                tot_line = doc.line_of(tbl_start + total_m.start())
+                li = cur_line
+                while li < tot_line:
+                    if li == bb_line:
+                        li = (next_label_idx if next_label_idx is not None else li + 1)
+                        continue
+                    s = doc.lines[li].strip()
+                    if s and _CJK_RE.search(s) and not any(
+                        kw in s for kw in ("单位", "币种", "项目", "本期发生额", "上期发生额", "适用")
+                    ):
+                        nums_here: list[float] = []
+                        j = li + 1
+                        while j < tot_line:
+                            sj = doc.lines[j].strip()
+                            if not sj:
+                                j += 1
+                                continue
+                            if _CJK_RE.search(sj):
+                                break
+                            for mm in _NUM_OR_DASH_RE.finditer(sj):
+                                tk = mm.group(0).strip()
+                                v = 0.0 if tk in ("–", "—", "-", "－") else _parse_amount_token(tk)
+                                if v is not None:
+                                    nums_here.append(v)
+                            j += 1
+                        if len(nums_here) >= 2:
+                            other_sum += nums_here[0]
+                        elif len(nums_here) == 1:
+                            other_ok = False
+                        li = j
+                        continue
+                    li += 1
+                if other_ok and abs(other_sum - total_curr) <= 1.0 and val > 1.0:
+                    return (
+                        _hit_from_flat(
+                            doc,
+                            bb_start,
+                            0.0,
+                            rel_file,
+                            field_name="buyback_paid",
+                            note="附注其余项之和已等于本期合计，回购单值归属上期列，本期确认 0.0",
+                        ),
+                        None,
+                    )
+            return (
+                _hit_from_flat(
+                    doc,
+                    bb_start,
+                    val,
+                    rel_file,
+                    field_name="buyback_paid",
+                    note="A股现金流量表附注「支付的其他与筹资活动有关的现金」",
+                ),
+                None,
+            )
+        return (
+            _hit_from_flat(
+                doc,
+                bb_start,
+                tokens[0][1],
+                rel_file,
+                field_name="buyback_paid",
+                note="A股现金流量表附注「支付的其他与筹资活动有关的现金」",
+            ),
+            None,
+        )
+
+    return None, f"原文 {rel_file} 未披露回购现金流或对应附注表"
+
+
+def _extract_cn_fin_sub_from_doc(
+    doc: _Text,
+    rel_file: str,
+    currency: str = "CNY",
+) -> Optional[dict[str, Any]]:
+    """Extract signed CN financial-subsidiary supplemental items from consolidated statements."""
+    if not doc.lines:
+        return None
+    values: dict[str, float] = {}
+    sources: dict[str, dict[str, Any]] = {}
+
+    def _record_signed(key: str, label_start: int, raw_val: float) -> None:
+        line_no = doc.line_of(label_start)
+        unit_scale = _detect_unit_scale(
+            doc.lines,
+            line_no,
+            dominant_scale=doc.dominant_unit_scale,
+        )
+        values[key] = round((raw_val * unit_scale) / 1e6, 4)
+        sources[key] = {
+            "tier": "L1",
+            "file": rel_file,
+            "line": doc.src_line_1based(line_no),
+            "quote": doc.quote(label_start),
+        }
+
+    def _scan_section(
+        hints: tuple[str, ...],
+        specs: tuple[tuple[str, re.Pattern[str]], ...],
+        *,
+        stop_before_finance_expense: bool = False,
+    ) -> bool:
+        spans = _find_section_spans(
+            doc,
+            hints,
+            window=16000,
+            stop_hints_map=_CN_STATEMENT_STOP_HINTS,
+            skip_summary=True,
+        )
+        has_anchor = not (len(spans) == 1 and spans[0][0] == 0 and spans[0][1] >= len(doc.flat) - 1)
+        if not has_anchor:
+            return False
+        for span_start, span_end in spans:
+            eff_end = span_end
+            if stop_before_finance_expense:
+                fm = re.search(r"财务费用", doc.flat[span_start:span_end])
+                if fm:
+                    eff_end = span_start + fm.start()
+            window = doc.flat[span_start:eff_end]
+            for key, pat in specs:
+                if key in values:
+                    continue
+                m = pat.search(window)
+                if not m:
+                    continue
+                label_start = span_start + m.start()
+                label_end = span_start + m.end()
+                tokens, label_line, next_label_idx = _cn_row_tokens_with_gaps(doc, label_end)
+                if not tokens:
+                    continue
+                if len(tokens) == 1:
+                    val_line, val = tokens[0]
+                    gap_before, gap_after = _cn_single_token_gaps(doc, label_line, val_line, next_label_idx)
+                    # Reject ambiguous single-value cells on 2-column statements
+                    # (e.g. Moutai 2026Q3 买入返售金融资产 where blank cells were stripped or val is prior-col)
+                    if (gap_before >= 2 and gap_after == 0) or (gap_before == 0 and gap_after == 0):
+                        continue
+                    _record_signed(key, label_start, val)
+                else:
+                    _record_signed(key, label_start, tokens[0][1])
+        return True
+
+    _scan_section(_CN_BALANCE_HINTS, _CN_FIN_SUB_BS_SPECS)
+    has_cf = _scan_section(_CN_CASHFLOW_HINTS, _CN_FIN_SUB_CF_SPECS)
+    _scan_section(_CN_INCOME_HINTS, _CN_FIN_SUB_IS_SPECS, stop_before_finance_expense=True)
+
+    if not values:
+        return None
+    if has_cf:
+        for k in _CN_FIN_SUB_OCF_KEYS:
+            values.setdefault(k, 0.0)
+    out: dict[str, Any] = {"unit": f"{currency.upper()}_mn"}
+    out.update(values)
+    out["sources"] = sources
+    return out
 
 
 def _is_multi_year_row(doc: _Text, flat_pos: int) -> bool:
@@ -3428,6 +3906,10 @@ def _extract_one_field_from_doc(
     rel_file: str,
 ) -> tuple[Optional[ExtractionHit], Optional[str]]:
     if mkt == "cn":
+        if fname in ("interest_expense", "interest_income"):
+            return _extract_cn_finance_subitem_from_doc(doc, fname, rel_file)
+        if fname == "buyback_paid":
+            return _extract_cn_buyback_from_doc(doc, rel_file)
         return _extract_cn_field_from_doc(doc, fname, rel_file)
     if mkt == "hk":
         if fname == "capital_expenditure":
@@ -3508,10 +3990,10 @@ def _parse_filing_cached(
     mkt: str,
     fields_to_try: Sequence[str],
     cache: Optional[L1ParseCache],
-) -> tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str]]:
+) -> tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str], Optional[dict[str, Any]]]:
     """Parse one filing with optional persistent L1ParseCache lookup & write-back.
 
-    Returns ``(detected_currency, hits_map, misses_map)``.
+    Returns ``(detected_currency, hits_map, misses_map, fin_sub)``.
     """
     cache_ver = f"{PARSER_VERSION}:{mkt}"
     cached_payload = cache.load(filing_path, cache_ver) if cache is not None else None
@@ -3520,6 +4002,8 @@ def _parse_filing_cached(
     misses_map: dict[str, str] = {}
     detected_ccy: Optional[str] = None
     cached_fields: set[str] = set()
+    fin_sub: Optional[dict[str, Any]] = None
+    has_cached_fin_sub = False
 
     if isinstance(cached_payload, dict):
         raw_ccy = cached_payload.get("detected_currency")
@@ -3533,15 +4017,20 @@ def _parse_filing_cached(
         raw_done = cached_payload.get("extracted_fields")
         if isinstance(raw_done, list):
             cached_fields = {str(x) for x in raw_done}
+        if "fin_sub" in cached_payload:
+            raw_fs = cached_payload.get("fin_sub")
+            fin_sub = dict(raw_fs) if isinstance(raw_fs, dict) else None
+            has_cached_fin_sub = True
 
     remaining = [f for f in fields_to_try if f not in cached_fields]
-    if not remaining and cached_payload is not None:
-        return detected_ccy, hits_map, misses_map
+    need_fin_sub = mkt == "cn" and not has_cached_fin_sub
+    if not remaining and not need_fin_sub and cached_payload is not None:
+        return detected_ccy, hits_map, misses_map, fin_sub
 
     try:
         text = filing_path.read_text(encoding="utf-8")
     except OSError:
-        return detected_ccy, hits_map, misses_map
+        return detected_ccy, hits_map, misses_map, fin_sub
 
     if detected_ccy is None:
         detected_ccy = detect_filing_currency(text)
@@ -3564,6 +4053,9 @@ def _parse_filing_cached(
             misses_map[fname] = reason
         cached_fields.add(fname)
 
+    if need_fin_sub:
+        fin_sub = _extract_cn_fin_sub_from_doc(doc, rel_file, detected_ccy or "CNY")
+
     if cache is not None:
         cache.save(
             filing_path,
@@ -3573,10 +4065,11 @@ def _parse_filing_cached(
                 "hits": hits_map,
                 "misses": misses_map,
                 "extracted_fields": sorted(cached_fields),
+                "fin_sub": fin_sub,
             },
         )
 
-    return detected_ccy, hits_map, misses_map
+    return detected_ccy, hits_map, misses_map, fin_sub
 
 
 def derive_ytd_from_single_quarter(fields: dict[str, dict[str, Any]]) -> list[str]:
@@ -3695,7 +4188,10 @@ def build_fallback_patch(
             rel_file = filing_path.name
         tasks.append((period, filing_path, rel_file))
 
-    parsed_by_period: dict[str, tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str]]] = {}
+    parsed_by_period: dict[
+        str,
+        tuple[Optional[str], dict[str, dict[str, Any]], dict[str, str], Optional[dict[str, Any]]],
+    ] = {}
     if len(tasks) <= 1:
         for period, filing_path, rel_file in tasks:
             parsed_by_period[period] = _parse_filing_cached(
@@ -3714,7 +4210,7 @@ def build_fallback_patch(
                 parsed_by_period[period] = fut.result()
 
     ccy_counts: dict[str, int] = {}
-    for _period, (det_ccy, _hits, _misses) in parsed_by_period.items():
+    for _period, (det_ccy, _hits, _misses, _fs) in parsed_by_period.items():
         if det_ccy:
             ccy_counts[det_ccy] = ccy_counts.get(det_ccy, 0) + 1
     detected_currency: Optional[str] = (
@@ -3722,10 +4218,15 @@ def build_fallback_patch(
     )
 
     patch_fields: dict[str, dict[str, Any]] = {}
+    fin_sub_supplemental: dict[str, dict[str, Any]] = {}
     notes: list[str] = []
 
     for period, _filing_path, _rel_file in tasks:
-        _det_ccy, hits_map, misses_map = parsed_by_period[period]
+        _det_ccy, hits_map, misses_map, fs_data = parsed_by_period[period]
+        if isinstance(fs_data, dict) and fs_data:
+            fs_copy = dict(fs_data)
+            fs_copy["unit"] = f"{ccy}_mn"
+            fin_sub_supplemental[period] = fs_copy
         pe = (period_ends or {}).get(period) or _default_period_end(period)
 
         for fname in fields_to_try:
@@ -3780,7 +4281,7 @@ def build_fallback_patch(
     if ytd_notes:
         notes.extend(f"单季推导累计: {n}" for n in ytd_notes)
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": "1.0",
         "meta": {},
         "fields": patch_fields,
@@ -3788,3 +4289,6 @@ def build_fallback_patch(
         "_fallback_notes": notes,
         "_detected_currency": detected_currency,
     }
+    if fin_sub_supplemental:
+        result["_fin_sub_supplemental"] = fin_sub_supplemental
+    return result

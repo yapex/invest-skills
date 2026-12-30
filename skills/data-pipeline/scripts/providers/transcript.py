@@ -72,9 +72,109 @@ _NAV_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 _FOOTER_NOISE_RE = re.compile(
-    r"^\s*(?:[#*>\-\s]*)(?:related\s+quotes|recommended\s+stories|terms\s+and\s+privacy\s+policy|copyright\s*©|advertisement|Q[1-4]\s+FY20\d{2}\s+documents\b|Unlock\s+non-US\s+companies\b|ROIC\s+AI\s*$)",
+    r"^\s*(?:[#*>\-\s]*)(?:related\s+quotes|recommended\s+stories|terms\s+and\s+privacy\s+policy|copyright\s*©|advertisement|Q[1-4]\s+FY20\d{2}\s+documents\b|Unlock\s+non-US\s+companies\b|ROIC\s+AI\s*$|data\s+disclaimer\b)",
     re.IGNORECASE,
 )
+_PAYWALL_LINE_RE = re.compile(
+    r"^\s*(?:[#*>\-\s]*)(?:premium\s*$|upgrade\s+to\s+unlock\b|already\s+have\s+a\s+subscription\?\s*sign\s+in|subscribe\s+to\s+continue\b|unlock\s+full\s+transcript\b|sign\s+up\s+to\s+read\s+the\s+full\s+transcript\b|already\s+premium\?\s*sign\s+in)",
+    re.IGNORECASE,
+)
+_HTTP_ERROR_RE = re.compile(
+    r"(?:Warning:\s*Target\s+URL\s+returned\s+error\s*(?:401|403|404|429|500|502|503)|403\s+Forbidden|\bAccess\s+Denied\b|Page\s+not\s+found)",
+    re.IGNORECASE,
+)
+_ANTI_BOT_RE = re.compile(
+    r"(?:Title:\s*Just\s+a\s+moment|Performing\s+security\s+verification|challenges\.cloudflare\.com|Verify\s+you\s+are\s+human|Attention\s+Required!\s*\|\s*Cloudflare|Enable\s+JavaScript\s+and\s+cookies|Checking\s+your\s+browser|protect\s+against\s+malicious\s+bots|Incompatible\s+browser\s+extension\s+or\s+network\s+configuration)",
+    re.IGNORECASE,
+)
+_PAYWALL_BODY_RE = re.compile(
+    r"(?:Upgrade\s+to\s+unlock\s+our\s+full\s+archive|finance\.yahoo\.com/plus/select-plan|Already\s+have\s+a\s+subscription\?\s*Sign\s+in|Subscribe\s+to\s+continue|Unlock\s+full\s+transcript|Sign\s+up\s+to\s+read\s+the\s+full\s+transcript|Already\s+premium\?\s*Sign\s+in)",
+    re.IGNORECASE,
+)
+_STRUCTURED_SPEECH_RE = re.compile(
+    r"(?:prepared\s+remarks|questions?\s*(?:&|and)\s*answers?|\boperator\s*[:：\n]|good\s+(?:morning|afternoon|evening)|管理[层層](?:发言|發言)|(?:业绩|業績)(?:说明|說明|介绍|介紹))",
+    re.IGNORECASE,
+)
+_MD_NAV_LINK_LINE_RE = re.compile(r"^\s*(?:[*+-]|\d+\.)\s+\[[^\]]+\]\(https?://", re.IGNORECASE)
+_META_HEADER_LINE_RE = re.compile(
+    r"^\s*(?:#\s+.*|(?:来源|來源|URL|URL\s+Source|Title|Published\s+Time|拉取日?|抓取(?:时间|日期)?|层级|層級|source|tier)\s*[:：].*|[-=*_]{3,}|Markdown\s+Content\s*[:：]?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_error_or_challenge_page(text: str) -> bool:
+    head = (text or "")[:4000]
+    if _ANTI_BOT_RE.search(head) or _HTTP_ERROR_RE.search(head[:3000]):
+        return True
+    if "404" in head[:2000] and "not found" in head[:2000].lower():
+        return True
+    return False
+
+
+def _substantive_body_stats(text: str) -> tuple[int, int]:
+    """Return (substantive_non_ws_chars, nav_link_lines) excluding headers & nav links."""
+    lines = (text or "").splitlines()
+    nav_count = 0
+    kept_chars = 0
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        if _META_HEADER_LINE_RE.match(ln):
+            continue
+        if _MD_NAV_LINK_LINE_RE.match(ln):
+            nav_count += 1
+            continue
+        if _NAV_NOISE_RE.search(ln):
+            nav_count += 1
+            continue
+        kept_chars += len("".join(s.split()))
+    return kept_chars, nav_count
+
+
+def inspect_transcript_quality(text: str, *, source: str = "") -> tuple[bool, Optional[str]]:
+    """Validate transcript content against empty/403/404/anti-bot/paywall/nav-shell failures."""
+    if not text or not text.strip():
+        return False, "empty_or_too_short"
+
+    low_src = (source or "").lower()
+    is_cninfo = "cninfo.com.cn" in low_src or "巨潮公告" in (source or "")
+
+    # Strip leading H8 metadata header lines when inspecting body
+    lines = text.splitlines()
+    h_start, h_end, _is_fm = _h8_header_slice(lines)
+    body = "\n".join(lines[h_end:]) if h_end > 0 and (lines[0].startswith("# ") or _is_fm) else text
+    if not is_cninfo:
+        head_meta = "\n".join(lines[: min(12, len(lines))]).lower()
+        if any(tok in head_meta for tok in ("cninfo.com.cn", "巨潮公告", "巨潮投关")):
+            is_cninfo = True
+
+    head4k = body[:4000]
+    if _ANTI_BOT_RE.search(head4k):
+        return False, "anti_bot_challenge"
+    if _HTTP_ERROR_RE.search(head4k[:3000]) or ("404" in head4k[:2000] and "not found" in head4k[:2000].lower()):
+        return False, "http_error_page"
+
+    m_pw = _PAYWALL_BODY_RE.search(body)
+    if m_pw and not is_cninfo:
+        before_pw = body[: m_pw.start()]
+        pw_chars, _pw_nav = _substantive_body_stats(before_pw)
+        if pw_chars < 1500:
+            return False, "paywall_truncated"
+
+    body_chars, nav_count = _substantive_body_stats(body)
+    if body_chars < (15 if is_cninfo else 40):
+        return False, "empty_or_too_short"
+
+    if is_cninfo:
+        return True, None
+
+    if nav_count > 20 and body_chars < 2000:
+        return False, "nav_shell_boilerplate"
+    if body_chars < 200 and nav_count >= 3:
+        return False, "nav_shell_boilerplate"
+
+    return True, None
 
 
 def clean_web_transcript(content: str, source: str = "") -> str:
@@ -106,6 +206,12 @@ def clean_web_transcript(content: str, source: str = "") -> str:
         lead_text = "\n".join(lines[:start_idx])
         if start_idx >= 5 or _NAV_NOISE_RE.search(lead_text):
             lines = lines[start_idx:]
+
+    # Truncate paywall blocks immediately even when they appear before 40% of remaining body.
+    for idx, ln in enumerate(lines):
+        if _PAYWALL_LINE_RE.search(ln):
+            lines = lines[:idx]
+            break
 
     # Trim web footer noise near the tail (only if past 40% of remaining body)
     min_footer_idx = max(2, int(len(lines) * 0.4))
@@ -186,8 +292,7 @@ def _extract_period(text: str, source: str = "") -> Optional[str]:
 
 
 def _bad_page(text: str) -> bool:
-    head = (text or "")[:2000]
-    return ("404" in head and "not found" in head.lower()) or "Page not found" in head
+    return _is_error_or_challenge_page(text)
 
 
 def _infer_transcript_tier(source: str) -> str:
@@ -322,6 +427,147 @@ def ensure_transcript_header(path: Path, *, default_fetch_date: Optional[str] = 
     return True
 
 
+def _period_matches_tag(detected_tag: str, requested_period: Optional[str]) -> bool:
+    """Match exact period tags and treat US YYYYFY <-> YYYYQ4 as aliases."""
+    if not requested_period:
+        return True
+    det = detected_tag.strip().upper()
+    req = requested_period.strip().upper()
+    if det == req:
+        return True
+    m_det_q = re.fullmatch(r"(20\d{2})Q4", det)
+    m_req_fy = re.fullmatch(r"(20\d{2})FY", req)
+    if m_det_q and m_req_fy and m_det_q.group(1) == m_req_fy.group(1):
+        return True
+    m_det_fy = re.fullmatch(r"(20\d{2})FY", det)
+    m_req_q = re.fullmatch(r"(20\d{2})Q4", req)
+    if m_det_fy and m_req_q and m_det_fy.group(1) == m_req_q.group(1):
+        return True
+    return False
+
+
+def _period_sort_key(tag: str) -> tuple[int, int]:
+    t = (tag or "").strip().upper()
+    m_q = re.fullmatch(r"(20\d{2})Q([1-4])", t)
+    if m_q:
+        return int(m_q.group(1)), int(m_q.group(2))
+    m_h = re.fullmatch(r"(20\d{2})H([12])", t)
+    if m_h:
+        return int(m_h.group(1)), 2 if m_h.group(2) == "1" else 4
+    m_fy = re.fullmatch(r"(20\d{2})FY", t)
+    if m_fy:
+        return int(m_fy.group(1)), 4
+    return (0, 0)
+
+
+def promote_raw_transcripts(
+    tdir: Path,
+    *,
+    symbol: str = "",
+    target_period: Optional[str] = None,
+) -> list[dict[str, str]]:
+    """Promote valid raw/*.{txt,md} transcripts to top-level {tag}_transcript.md with H8 headers.
+
+    Never overwrites a valid top-level transcript; replaces missing or corrupted shells (403/paywall).
+    When target_period is omitted, promotes only the latest valid period to avoid dumping ancient archives.
+    """
+    raw_dir = tdir / "raw"
+    if not raw_dir.is_dir():
+        return []
+
+    manifest_map: dict[tuple[str, str], dict[str, str]] = {}
+    manifest_path = raw_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for row in (mdata.get("rows") or []) if isinstance(mdata, dict) else []:
+                if not isinstance(row, dict):
+                    continue
+                rid = str(row.get("id") or "").strip()
+                slug = str(row.get("slug") or "").strip().lower()
+                if rid and slug:
+                    manifest_map[(rid, slug)] = {
+                        "url": str(row.get("url") or "").strip(),
+                        "source": str(row.get("source") or "本地存档(raw)").strip(),
+                        "checked": str(row.get("checked") or "").strip(),
+                    }
+        except (OSError, ValueError):
+            manifest_map = {}
+
+    norm_req: Optional[str] = None
+    if target_period and str(target_period).strip():
+        tp = str(target_period).strip().upper()
+        m_fy = re.fullmatch(r"FY(20\d{2})(Q[1-4]|H[12])?", tp)
+        if m_fy:
+            norm_req = f"{m_fy.group(1)}{m_fy.group(2) or 'FY'}"
+        else:
+            norm_req = tp
+
+    candidates: list[tuple[tuple[int, int], str, Path, str, dict[str, str]]] = []
+    for p in sorted(raw_dir.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in (".txt", ".md"):
+            continue
+        try:
+            raw_text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        tag = _extract_period(raw_text[:2000], p.name)
+        if not tag:
+            continue
+        if norm_req and not _period_matches_tag(tag, norm_req):
+            continue
+        ok, _reason = inspect_transcript_quality(raw_text)
+        if not ok:
+            continue
+        meta: dict[str, str] = {}
+        m_stem = re.match(r"^(\d+)-([a-z0-9-]+)$", p.stem, re.I)
+        if m_stem:
+            meta = manifest_map.get((m_stem.group(1), m_stem.group(2).lower()), {})
+        candidates.append((_period_sort_key(tag), tag, p, raw_text, meta))
+
+    if not candidates:
+        return []
+
+    if norm_req is None:
+        max_key = max(c[0] for c in candidates)
+        candidates = [c for c in candidates if c[0] == max_key]
+
+    promoted: list[dict[str, str]] = []
+    seen_tags: set[str] = set()
+    label_sym = symbol or tdir.parent.name
+    for _sk, tag, src_path, raw_text, meta in candidates:
+        if tag in seen_tags:
+            continue
+        dst = tdir / f"{tag}_transcript.md"
+        if dst.is_file():
+            try:
+                cur_text = dst.read_text(encoding="utf-8", errors="replace")
+                cur_ok, _ = inspect_transcript_quality(cur_text)
+                if cur_ok:
+                    continue
+            except OSError:
+                pass
+
+        source_label = meta.get("source") or f"本地存档(raw/{src_path.name})"
+        url_val = meta.get("url") or f"local://raw/{src_path.name}"
+        if meta.get("url") and meta.get("source"):
+            source_label = f"{meta['source']} ({meta['url']})"
+        fetch_date = meta.get("checked") or datetime.date.fromtimestamp(src_path.stat().st_mtime).isoformat()
+        tier_val = _infer_transcript_tier(source_label)
+        header = (
+            f"# {label_sym} {tag} transcript\n"
+            f"来源: {source_label}\n"
+            f"URL: {url_val}\n"
+            f"拉取日: {fetch_date}\n"
+            f"层级: {tier_val}\n\n"
+        )
+        tdir.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(dst, header + raw_text.lstrip("\ufeff"))
+        promoted.append({"from": str(src_path), "to": str(dst), "period": tag})
+        seen_tags.add(tag)
+    return promoted
+
+
 def normalize_company_transcripts(tdir: Path) -> list[str]:
     """Ensure all `*_transcript*.md` files under a company's transcripts/ dir meet H8 headers."""
     if not tdir.is_dir():
@@ -405,18 +651,20 @@ class TranscriptProvider:
             body = self._jina(url, timeout=60.0)
             if not body or _bad_page(body):
                 continue
-            cleaned = clean_web_transcript(body, f"roic.ai ({url})")
+            src_label = f"roic.ai ({url})"
+            cleaned = clean_web_transcript(body, src_label)
             if len(cleaned) < 1500:
                 continue
-            if "Already premium? Sign in" in cleaned[:800] and not speech_marker_re.search(cleaned):
+            ok_q, _q_reason = inspect_transcript_quality(cleaned, source=src_label)
+            if not ok_q:
                 continue
             if not speech_marker_re.search(cleaned) and len(cleaned) < 5000:
                 continue
             if req_period and url.rstrip("/").endswith("/transcripts"):
                 detected = _extract_period(cleaned, url)
-                if detected and detected != req_period:
+                if detected and not _period_matches_tag(detected, req_period):
                     continue
-            return {"content": body, "source": f"roic.ai ({url})"}
+            return {"content": body, "source": src_label}
         return None
 
     def _fetch_stockanalysis(
@@ -482,9 +730,13 @@ class TranscriptProvider:
                     break
 
         body = self._jina(chosen, timeout=60.0)
+        src_label = f"stockanalysis.com ({chosen})"
         if not body or _bad_page(body):
             return None
-        return {"content": body, "source": f"stockanalysis.com ({chosen})"}
+        ok_q, _q_reason = inspect_transcript_quality(clean_web_transcript(body, src_label), source=src_label)
+        if not ok_q:
+            return None
+        return {"content": body, "source": src_label}
 
     def _fetch_yahoo(
         self,
@@ -516,6 +768,9 @@ class TranscriptProvider:
             min_len = 500 if url else 5000
             if body and len(body) > min_len and "Sign in" not in body[:500] and not _bad_page(body):
                 src_label = f"direct ({target_url})" if url and "yahoo.com" not in target_url else f"Yahoo Finance ({target_url})"
+                ok_q, _q_reason = inspect_transcript_quality(clean_web_transcript(body, src_label), source=src_label)
+                if not ok_q:
+                    continue
                 return {"content": body, "source": src_label}
         return None
 
@@ -583,7 +838,11 @@ class TranscriptProvider:
                     continue
                 if "Sign in" in body[:400] or "Subscribe to continue" in body[:4000]:
                     continue
-                return {"content": body, "source": f"搜索命中 ({url})"}
+                src_label = f"搜索命中 ({url})"
+                ok_q, _q_reason = inspect_transcript_quality(clean_web_transcript(body, src_label), source=src_label)
+                if not ok_q:
+                    continue
+                return {"content": body, "source": src_label}
         return None
 
     def _fetch_cninfo_ir(
@@ -703,31 +962,49 @@ class TranscriptProvider:
 
         tdir = self.store.transcript_dir(canon)
         tdir.mkdir(parents=True, exist_ok=True)
+        if not transcript_url and not force:
+            promote_raw_transcripts(tdir, symbol=canon, target_period=req_period)
         existing = sorted(tdir.glob("*_transcript.md"))
 
+        def _is_valid_local(p: Path) -> bool:
+            try:
+                txt = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+            ok_local, _ = inspect_transcript_quality(txt)
+            return ok_local
+
         # 0) Local archive check: never short-circuit when transcript_url or force/no-cache;
-        # when period is explicitly requested, only return an exact period match.
+        # when period is explicitly requested, only return a quality-verified period match
+        # (including US YYYYFY <-> YYYYQ4 alias).
         if existing and not transcript_url and not force:
+            valid_existing = [p for p in existing if _is_valid_local(p)]
             if req_period:
-                matched = [p for p in existing if p.name.upper().startswith(f"{req_period}_")]
+                matched = [
+                    p
+                    for p in valid_existing
+                    if _period_matches_tag(p.name[: -len("_transcript.md")], req_period)
+                ]
                 if matched:
-                    ensure_transcript_header(matched[-1])
+                    chosen_local = matched[-1]
+                    chosen_tag = chosen_local.name[: -len("_transcript.md")]
+                    ensure_transcript_header(chosen_local)
                     return Envelope(
                         domain="transcript",
                         symbol=canon,
                         provider=self.name,
                         data={
                             "kind": "file",
-                            "path": str(matched[-1]),
-                            "files": [str(p) for p in existing],
-                            "period": req_period,
+                            "path": str(chosen_local),
+                            "files": [str(p) for p in valid_existing],
+                            "period": chosen_tag,
                             "source": "本地存档",
                         },
                         ccy=default_currency(canon),
-                        notes=[f"命中本地存档 {req_period}，重取可传 use_cache=False"],
+                        notes=[f"命中本地存档 {chosen_tag}，重取可传 use_cache=False"],
                     )
-            else:
-                latest = existing[-1]
+            elif valid_existing:
+                latest = valid_existing[-1]
                 ensure_transcript_header(latest)
                 latest_tag = latest.name[: -len("_transcript.md")]
                 return Envelope(
@@ -737,7 +1014,7 @@ class TranscriptProvider:
                     data={
                         "kind": "file",
                         "path": str(latest),
-                        "files": [str(p) for p in existing],
+                        "files": [str(p) for p in valid_existing],
                         "period": latest_tag,
                         "source": "本地存档",
                     },
@@ -771,7 +1048,14 @@ class TranscriptProvider:
             tried.append("巨潮投关公告")
             result = self._fetch_cninfo_ir(canon, tdir, name=name, req_period=req_period)
 
-        # 2) Persist & return
+        # 2) Persist & return (only if content passes transcript quality gate)
+        if result is not None:
+            cleaned_content = clean_web_transcript(result["content"], result.get("source", ""))
+            ok_final, final_reason = inspect_transcript_quality(cleaned_content, source=result.get("source", ""))
+            if not ok_final:
+                tried.append(f"quality_rejected:{final_reason}")
+                result = None
+
         if result is not None:
             cleaned_content = clean_web_transcript(result["content"], result.get("source", ""))
             detected = _extract_period(cleaned_content, result.get("source", ""))

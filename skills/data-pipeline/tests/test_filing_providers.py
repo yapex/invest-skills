@@ -617,6 +617,158 @@ def test_transcript_cninfo_ir_pdf_to_txt_and_empty_fallback(
     assert any("人工检索指引" in n for n in env_empty.notes)
 
 
+def test_cninfo_events_paginates_and_captures_detention_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    provider = CninfoProvider(config=cfg, store=IrMaterialsStore(cfg.ir_root))
+    calls: list[dict[str, Any]] = []
+
+    def fake_post(url: str, data: dict[str, Any], **kwargs: Any) -> str:
+        assert kwargs.get("use_proxy") is False
+        if "topSearch/query" in url:
+            return json.dumps([{"code": "600519", "orgId": "gssh0600519"}])
+        calls.append(dict(data))
+        pg = int(data.get("pageNum", 1))
+        if pg == 1:
+            items = [
+                {
+                    "announcementId": f"id-{i}",
+                    "announcementTitle": f"贵州茅台2026年公告{i}",
+                    "announcementTime": 1790000000000 - i * 86400000,
+                    "adjunctUrl": f"finalpage/2026-09/doc_{i}.PDF",
+                    "announcementTypeName": "日常经营",
+                }
+                for i in range(30)
+            ]
+        elif pg == 2:
+            items = [
+                {
+                    "announcementId": "detention-004",
+                    "announcementTitle": "贵州茅台关于收到《留置通知书》的公告（临2026-004）",
+                    "announcementTime": 1775000000000,
+                    "adjunctUrl": "finalpage/2026-04/detention_004.PDF",
+                    "announcementTypeName": "临时公告",
+                },
+                {
+                    "announcementId": "en-skip",
+                    "announcementTitle": "Kweichow Moutai English Announcement Summary",
+                    "announcementTime": 1774900000000,
+                    "adjunctUrl": "finalpage/2026-04/en.PDF",
+                    "announcementTypeName": "英文",
+                },
+            ]
+        else:
+            items = []
+        return json.dumps({"announcements": items})
+
+    monkeypatch.setattr(cninfo_mod, "http_post_form", fake_post)
+    assert provider.supports("events", "sh600519")
+    env = provider.fetch("events", "sh600519", days=540, limit=100)
+    ok, errs = check_envelope("events", env.to_dict())
+    assert ok, errs
+    assert len(calls) == 2
+    notices = env.data["notices"]
+    assert any("临2026-004" in n["title"] and n["url"].startswith("https://static.cninfo.com.cn/") for n in notices)
+    assert not any("English Announcement" in n["title"] for n in notices)
+
+
+def test_sec_edgar_events_prioritizes_8k_and_def14a_over_form4(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datetime
+    from providers import sec_edgar as sec_edgar_mod
+
+    cfg = _make_config(tmp_path)
+    provider = SecEdgarProvider(config=cfg, store=IrMaterialsStore(cfg.ir_root))
+    today = datetime.date.today()
+    recent_date = (today - datetime.timedelta(days=10)).isoformat()
+    earlier_date = (today - datetime.timedelta(days=90)).isoformat()
+
+    forms = ["4"] * 50 + ["8-K", "DEF 14A", "10-K"]
+    dates = [(today - datetime.timedelta(days=i)).isoformat() for i in range(50)] + [
+        recent_date,
+        earlier_date,
+        earlier_date,
+    ]
+    accs = [f"0000320193-26-{i:06d}" for i in range(len(forms))]
+    docs = [f"doc_{i}.htm" for i in range(len(forms))]
+    descs = ["FORM 4"] * 50 + ["Current Report", "Proxy Statement", "Annual Report"]
+    items_col: list[list[str]] = [[] for _ in range(50)] + [["5.02", "8.01"], [], []]
+
+    def fake_get(url: str, **kwargs: Any) -> str:
+        if "company_tickers.json" in url:
+            return json.dumps({"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}})
+        if "CIK0000320193.json" in url:
+            return json.dumps(
+                {
+                    "filings": {
+                        "recent": {
+                            "form": forms,
+                            "filingDate": dates,
+                            "reportDate": dates,
+                            "accessionNumber": accs,
+                            "primaryDocument": docs,
+                            "primaryDocDescription": descs,
+                            "items": items_col,
+                        }
+                    }
+                }
+            )
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(sec_edgar_mod, "http_get", fake_get)
+    assert provider.supports("events", "usAAPL")
+    env = provider.fetch("events", "usAAPL", days=540, limit=100)
+    ok, errs = check_envelope("events", env.to_dict())
+    assert ok, errs
+    notices = env.data["notices"]
+    titles = [n["title"] for n in notices]
+    assert any("8-K" in t and "5.02" in t for t in titles)
+    assert any("DEF 14A" in t for t in titles)
+    assert any("10-K" in t for t in titles)
+    # Form 4 entries are capped at <= 5 so insider trades never drown material events
+    form4_count = sum(1 for n in notices if n.get("form") == "4")
+    assert form4_count <= 5
+
+
+def test_hkex_events_and_manifest_risk_events_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from builders.companion import build_manifest
+    from core.protocol import Envelope
+
+    cfg = _make_config(tmp_path)
+    provider = HkexProvider(config=cfg, store=IrMaterialsStore(cfg.ir_root))
+    assert provider.supports("events", "hk00700")
+    monkeypatch.setattr(provider, "_get_stock_id", lambda bare: "1000")
+    monkeypatch.setattr(
+        provider,
+        "_search",
+        lambda stock_id, d_from, d_to: [
+            {"title": "2026年第三季度業績公佈", "date": "18/11/2026 17:00", "link": "/listedco/listconews/sehk/2026/1118/a.pdf"}
+        ],
+    )
+    env = provider.fetch("events", "hk00700", days=540, limit=50)
+    ok, errs = check_envelope("events", env.to_dict())
+    assert ok, errs
+    assert env.data["notices"][0]["time"].startswith("2026-11-18")
+    assert env.data["notices"][0]["url"].startswith("https://www1.hkexnews.hk/")
+
+    # build_manifest must read risk_events (not only risks/risk)
+    cn_ev = Envelope(
+        domain="events",
+        symbol="sh600519",
+        provider="cninfo",
+        data={
+            "notices": [{"title": "公告A", "time": "2026-10-30 18:00:00"}],
+            "risk_events": [{"type": "监管问询", "date": "2026-05-01"}],
+        },
+    )
+    manifest = build_manifest("sh600519", "FY2026Q3", events_env=cn_ev)
+    assert manifest["events"]["risks"] == [{"type": "监管问询", "date": "2026-05-01"}]
+
+
 def test_providers_caller_error_and_hygiene() -> None:
     p = CninfoProvider()
     with pytest.raises(CallerError):

@@ -21,8 +21,8 @@
 ```text
 <db_root>/
 ├── envelope_log/YYYY-MM.jsonl     # append-only 月度审计日志（跳过 filings/transcript，I/O 错仅 warn）
-└── <code>/                        # 裸代码目录（600519 / 00700 / AAPL）
-    ├── disclosures/               # 【只读铁律】本管线只扫描清单，严禁修改/覆写/删除
+└── <code>/                        # 裸代码目录（600519 / 00700 / AAPL）；盘点与 disclosures 发现同步兼容 <canonical>/（如 sh600519/）
+    ├── disclosures/               # 【只读铁律】本管线只扫描清单并输出 manifest.disclosure_line_audit 漂移审计，严禁修改/覆写/删除
     ├── quotes/ & snapshots/       # 只读盘点
     └── bundles/<period>.json & <period>_manifest.json  # prepare 默认写（--materials-only/--no-save-db 跳过）；build 传 --save-db 写
 ```

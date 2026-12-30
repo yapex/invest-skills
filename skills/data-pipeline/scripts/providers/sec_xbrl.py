@@ -659,8 +659,284 @@ _ROW_META_KEYS = frozenset({
     "_date", "date", "code", "filed", "form", "fy", "fp", "frame",
     "ReportType", "fp_trusted", "disclosed_at",
     "_fixed_assets_derived", "_sga_components", "_sga_derived",
+    "_split_adjusted",
 })
 _NON_STATEMENT_FIELDS = frozenset({"CommonSharesOutstanding"})
+
+_SPLIT_TAG_CONCEPTS: tuple[tuple[str, str], ...] = (
+    ("us-gaap", "StockholdersEquityNoteStockSplitConversionRatio1"),
+    ("us-gaap", "StockholdersEquityNoteStockSplitConversionRatio"),
+)
+_SPLIT_SHARE_CONCEPTS: tuple[tuple[str, str, bool], ...] = (
+    ("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic", False),
+    ("us-gaap", "WeightedAverageNumberOfSharesOutstandingDiluted", False),
+    ("us-gaap", "CommonStockSharesOutstanding", True),
+    ("ifrs-full", "WeightedAverageShares", False),
+    ("ifrs-full", "AdjustedWeightedAverageShares", False),
+    ("ifrs-full", "NumberOfSharesIssued", True),
+)
+_SPLIT_EPS_CONCEPTS: tuple[tuple[str, str], ...] = (
+    ("us-gaap", "EarningsPerShareBasic"),
+    ("us-gaap", "EarningsPerShareDiluted"),
+    ("ifrs-full", "BasicEarningsLossPerShare"),
+    ("ifrs-full", "DilutedEarningsLossPerShare"),
+)
+_CANONICAL_SPLIT_RATIOS: tuple[float, ...] = (
+    tuple(float(n) for n in range(2, 101))
+    + (1.5, 1.25, 4.0 / 3.0)
+    + tuple(1.0 / float(n) for n in range(2, 101))
+)
+
+
+def _snap_split_ratio(ratio: float, *, tol: float = 0.015) -> float:
+    for cand in _CANONICAL_SPLIT_RATIOS:
+        if abs(ratio - cand) / cand <= tol:
+            return cand
+    return ratio
+
+
+def _is_standard_split_ratio(ratio: float, *, tol: float = 0.015) -> bool:
+    return any(abs(ratio - cand) / cand <= tol for cand in _CANONICAL_SPLIT_RATIOS)
+
+
+def _ratio_close(a: float, b: float, *, tol: float = 0.05) -> bool:
+    if a <= 0 or b <= 0:
+        return False
+    return abs(a - b) / max(a, b) <= tol
+
+
+def _detect_split_events(facts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Detect confirmed stock-split/reverse-split events from XBRL split tags and comparative restatements."""
+    if not isinstance(facts, dict):
+        return []
+
+    # Signal A: explicit XBRL stock-split conversion ratio tags
+    tag_events: list[dict[str, Any]] = []
+    for taxonomy, tag in _SPLIT_TAG_CONCEPTS:
+        concept = (facts.get(taxonomy) or {}).get(tag)
+        if not isinstance(concept, dict):
+            continue
+        for items in (concept.get("units") or {}).values():
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                val = it.get("val")
+                if not isinstance(val, (int, float)) or isinstance(val, bool):
+                    continue
+                r = float(val)
+                if r <= 0 or abs(r - 1.0) <= 0.05:
+                    continue
+                end_iso = str(it.get("end") or "")[:10]
+                filed_iso = str(it.get("filed") or "")[:10]
+                if not end_iso and not filed_iso:
+                    continue
+                tag_events.append(
+                    {
+                        "effective_date": end_iso or filed_iso,
+                        "ratio": r,
+                        "filed": filed_iso or end_iso,
+                        "tag": f"{taxonomy}:{tag}",
+                    }
+                )
+
+    # Signal B: comparative restatement jumps across allowed periodic filings
+    jumps: list[dict[str, Any]] = []
+
+    def _collect_jumps(
+        taxonomy: str,
+        tag: str,
+        unit_kind: str,
+        *,
+        is_instant: bool,
+        kind_label: str,
+    ) -> None:
+        concept = (facts.get(taxonomy) or {}).get(tag)
+        if not isinstance(concept, dict):
+            return
+        items, _ccy = _select_unit_items(concept.get("units") or {}, unit_kind)
+        if not items:
+            return
+        by_span: dict[tuple[str, str], dict[str, float]] = {}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            form = str(it.get("form") or "").upper()
+            if form not in _ALLOWED_FORMS:
+                continue
+            val = it.get("val")
+            if not isinstance(val, (int, float)) or isinstance(val, bool):
+                continue
+            end_iso = str(it.get("end") or "")[:10]
+            filed_iso = str(it.get("filed") or "")[:10]
+            if not end_iso or not filed_iso:
+                continue
+            if is_instant:
+                span_key = ("", end_iso)
+            else:
+                start_iso = str(it.get("start") or "")[:10]
+                if not start_iso:
+                    continue
+                span_key = (start_iso, end_iso)
+            by_span.setdefault(span_key, {})[filed_iso] = float(val)
+
+        for span_key, obs_map in by_span.items():
+            obs = sorted(obs_map.items())
+            for i in range(len(obs) - 1):
+                f_prev, v_prev = obs[i]
+                f_next, v_next = obs[i + 1]
+                if f_prev >= f_next:
+                    continue
+                if kind_label == "share":
+                    if v_prev <= 0 or v_next <= 0:
+                        continue
+                    ratio = v_next / v_prev
+                else:
+                    # EPS moves inversely to share count on a split
+                    if v_prev == 0 or v_next == 0 or (v_prev > 0) != (v_next > 0):
+                        continue
+                    if abs(v_prev) < 0.05 or abs(v_next) < 0.05:
+                        continue
+                    ratio = v_prev / v_next
+                if ratio >= 1.2 or (0.005 <= ratio <= 0.85):
+                    jumps.append(
+                        {
+                            "kind": kind_label,
+                            "span": span_key,
+                            "filed_prev": f_prev,
+                            "filed_next": f_next,
+                            "ratio": ratio,
+                        }
+                    )
+
+    for tax, tag, is_inst in _SPLIT_SHARE_CONCEPTS:
+        _collect_jumps(tax, tag, "shares", is_instant=is_inst, kind_label="share")
+    for tax, tag in _SPLIT_EPS_CONCEPTS:
+        _collect_jumps(tax, tag, "per_share", is_instant=False, kind_label="eps")
+
+    if not jumps:
+        return []
+
+    # Also build EPS unchanged observations for contradiction checking
+    eps_unchanged: list[tuple[str, str]] = []
+    for tax, tag in _SPLIT_EPS_CONCEPTS:
+        concept = (facts.get(tax) or {}).get(tag)
+        if not isinstance(concept, dict):
+            continue
+        items, _ccy = _select_unit_items(concept.get("units") or {}, "per_share")
+        by_span: dict[tuple[str, str], dict[str, float]] = {}
+        for it in items:
+            if not isinstance(it, dict) or str(it.get("form") or "").upper() not in _ALLOWED_FORMS:
+                continue
+            val = it.get("val")
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or abs(float(val)) < 0.05:
+                continue
+            s_iso, e_iso, f_iso = str(it.get("start") or "")[:10], str(it.get("end") or "")[:10], str(it.get("filed") or "")[:10]
+            if s_iso and e_iso and f_iso:
+                by_span.setdefault((s_iso, e_iso), {})[f_iso] = float(val)
+        for obs_map in by_span.values():
+            obs = sorted(obs_map.items())
+            for i in range(len(obs) - 1):
+                f_prev, v_prev = obs[i]
+                f_next, v_next = obs[i + 1]
+                if v_prev != 0 and abs((v_prev / v_next) - 1.0) <= 0.05:
+                    eps_unchanged.append((f_prev, f_next))
+
+    # Cluster jumps with ratio within 5% and overlapping [filed_prev, filed_next] intervals
+    clusters: list[dict[str, Any]] = []
+    for jmp in sorted(jumps, key=lambda j: (j["filed_next"], j["filed_prev"])):
+        placed = False
+        for cl in clusters:
+            max_pre = max(cl["max_pre"], jmp["filed_prev"])
+            min_post = min(cl["min_post"], jmp["filed_next"])
+            if max_pre < min_post and _ratio_close(cl["ref_ratio"], jmp["ratio"], tol=0.05):
+                cl["items"].append(jmp)
+                cl["max_pre"] = max_pre
+                cl["min_post"] = min_post
+                ratios = sorted(x["ratio"] for x in cl["items"])
+                cl["ref_ratio"] = ratios[len(ratios) // 2]
+                placed = True
+                break
+        if not placed:
+            clusters.append(
+                {
+                    "items": [jmp],
+                    "max_pre": jmp["filed_prev"],
+                    "min_post": jmp["filed_next"],
+                    "ref_ratio": jmp["ratio"],
+                }
+            )
+
+    confirmed: list[dict[str, Any]] = []
+    for cl in clusters:
+        items = cl["items"]
+        max_pre = cl["max_pre"]
+        min_post = cl["min_post"]
+        ratios = sorted(x["ratio"] for x in items)
+        r_med = ratios[len(ratios) // 2]
+        share_items = [x for x in items if x["kind"] == "share"]
+        eps_items = [x for x in items if x["kind"] == "eps"]
+
+        d_max_pre = _parse_iso_date(max_pre)
+        d_min_post = _parse_iso_date(min_post)
+
+        # Match explicit XBRL split tags
+        matched_tags: list[dict[str, Any]] = []
+        for tev in tag_events:
+            if not _ratio_close(tev["ratio"], r_med, tol=0.05):
+                continue
+            d_end = _parse_iso_date(tev["effective_date"])
+            d_filed = _parse_iso_date(tev["filed"])
+            end_ok = (
+                d_end is not None
+                and d_max_pre is not None
+                and d_min_post is not None
+                and (d_max_pre.toordinal() - 120) < d_end.toordinal() <= d_min_post.toordinal()
+            )
+            filed_ok = (
+                d_filed is not None
+                and d_max_pre is not None
+                and d_min_post is not None
+                and d_max_pre.toordinal() < d_filed.toordinal() <= (d_min_post.toordinal() + 400)
+            )
+            if end_ok or filed_ok:
+                matched_tags.append(tev)
+
+        distinct_share_spans = {x["span"] for x in share_items}
+        eps_contradicts = any(f_prev <= max_pre and min_post <= f_next for f_prev, f_next in eps_unchanged)
+
+        cond_share_eps = bool(share_items and eps_items)
+        cond_tag = bool(matched_tags and share_items)
+        cond_multi_share = (
+            len(distinct_share_spans) >= 2
+            and _is_standard_split_ratio(r_med, tol=0.015)
+            and not eps_contradicts
+        )
+        if not (cond_share_eps or cond_tag or cond_multi_share):
+            continue
+
+        if matched_tags:
+            final_ratio = round(float(matched_tags[0]["ratio"]), 6)
+            pre_or_at = [t["effective_date"] for t in matched_tags if t["effective_date"] <= min_post]
+            eff_date = max(pre_or_at) if pre_or_at else min(t["effective_date"] for t in matched_tags)
+            src_label = "xbrl_tag+restatement"
+        else:
+            final_ratio = round(_snap_split_ratio(r_med, tol=0.015), 6)
+            eff_date = min_post
+            src_label = "restatement_share_eps" if cond_share_eps else "restatement_multi_share"
+
+        confirmed.append(
+            {
+                "ratio": final_ratio,
+                "first_post_split_filed": min_post,
+                "effective_date": eff_date,
+                "source": src_label,
+            }
+        )
+
+    confirmed.sort(key=lambda e: (e["first_post_split_filed"], e["effective_date"]))
+    return confirmed
 
 
 def _has_statement_fields(row: dict[str, Any]) -> bool:
@@ -712,6 +988,7 @@ def _extract_table(
     *,
     is_instant: bool,
     preferred_currency: Optional[str] = None,
+    split_events: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Extract period rows for one financial statement from SEC companyfacts."""
     # key = (end_iso, period_type) -> row dict
@@ -722,6 +999,7 @@ def _extract_table(
     # later 10-K/10-Q comparative rows repeat historical ends with newer filed dates).
     earliest_filed: dict[tuple[str, str], str] = {}
     detected_ccy: Optional[str] = None
+    unit_kind_map: dict[str, str] = {fn: uk for fn, uk, _tcs in specs}
 
     candidates: list[tuple[str, int, dict[str, Any], str, Optional[int], float]] = []
     for field_name, unit_kind, tag_candidates in specs:
@@ -829,6 +1107,34 @@ def _extract_table(
                 row["frame"] = str(item["frame"])
 
         row[field_name] = val
+
+    # Retroactively align pre-split share counts and per-share amounts to latest post-split basis.
+    if split_events:
+        for row_key, row in rows_by_key.items():
+            end_iso, pt = row_key
+            for fname, uk in unit_kind_map.items():
+                if uk not in ("shares", "per_share") or fname not in row or row[fname] is None:
+                    continue
+                meta_tuple = best_meta.get((end_iso, pt, fname))
+                if meta_tuple is None:
+                    continue
+                cell_filed = meta_tuple[1]
+                if not cell_filed:
+                    continue
+                cum_factor = 1.0
+                for ev in split_events:
+                    if cell_filed < str(ev.get("first_post_split_filed") or ""):
+                        cum_factor *= float(ev["ratio"])
+                if abs(cum_factor - 1.0) <= 1e-6:
+                    continue
+                if uk == "shares":
+                    row[fname] = round(float(row[fname]) * cum_factor, 2)
+                else:
+                    row[fname] = round(float(row[fname]) / cum_factor, 6)
+                row.setdefault("_split_adjusted", {})[fname] = {
+                    "factor": round(cum_factor, 6),
+                    "filed": cell_filed,
+                }
 
     # For instant balance sheets, if both FY and Q exist on the exact same end date, keep FY.
     if is_instant:
@@ -1075,18 +1381,26 @@ class SecXbrlProvider:
         stmt = tuple(params.get("statements") or ("income", "balance", "cashflow"))
         period_filter = str(params.get("period") or "all").lower()
 
+        split_events = _detect_split_events(facts)
+
         spec_map = {
             "income": (INCOME_SPECS, False),
             "balance": (BALANCE_SPECS, True),
             "cashflow": (CASHFLOW_SPECS, False),
         }
-        tables: dict[str, list[dict[str, Any]]] = {}
+        tables: dict[str, Any] = {}
         ccy: Optional[str] = None
         for section in stmt:
             if section not in spec_map:
                 continue
             specs, is_instant = spec_map[section]
-            rows, sec_ccy = _extract_table(facts, specs, canon, is_instant=is_instant)
+            rows, sec_ccy = _extract_table(
+                facts,
+                specs,
+                canon,
+                is_instant=is_instant,
+                split_events=split_events,
+            )
             if period_filter == "annual":
                 rows = [r for r in rows if r.get("fp") == "FY"]
             rows = _filter_by_years(rows, years)
@@ -1098,7 +1412,11 @@ class SecXbrlProvider:
         if not tables:
             raise RuntimeError(f"sec_xbrl: no financial rows extracted for {canon} (CIK {cik10})")
 
-        latest = max(r["_date"] for rows in tables.values() for r in rows)
+        latest = max(
+            r["_date"]
+            for sec_name in ("income", "balance", "cashflow")
+            for r in (tables.get(sec_name) or [])
+        )
         entity_name = str(payload.get("entityName") or "").strip()
         taxonomies = [t for t in ("us-gaap", "ifrs-full") if t in facts]
         tax_label = "/".join(taxonomies) if taxonomies else "unknown"
@@ -1108,6 +1426,12 @@ class SecXbrlProvider:
             + f", taxonomy={tax_label}）",
             "同期间同科目按最新 filed 披露日去重，每行附带 filed/form/fy/fp 元数据",
         ]
+        if split_events:
+            tables["split_events"] = split_events
+            summary_txt = ", ".join(
+                f"{ev['effective_date']} {ev['ratio']:g}:1" for ev in split_events
+            )
+            notes.append(f"已按拆股事件回溯对齐历史股本与每股收益: {summary_txt}")
         return Envelope(
             domain="financials",
             symbol=canon,

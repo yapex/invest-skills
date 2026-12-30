@@ -651,3 +651,335 @@ def test_sec_xbrl_fetch_accepts_preparsed_companyfacts_payload(tmp_path: Path, m
     assert inc[0]["_date"] == "2023-12-31"
     assert inc[0]["Revenue"] == pytest.approx(100e9)
 
+
+def test_sec_xbrl_retroactively_aligns_stock_split_and_prevents_future_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4:1 split filed in FY2020 10-K must restate FY2017-2019 DEI shares and FY2017 EPS/w_shares,
+    while respecting as_of before the split filing (zero future leak).
+    """
+    from builders.field_mapper import map_financials_envelope
+
+    cfg = _make_cfg(tmp_path)
+    provider = SecXbrlProvider(config=cfg)
+
+    facts_payload = {
+        "cik": 320193,
+        "entityName": "Apple Split Test Corp.",
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquityNoteStockSplitConversionRatio1": {
+                    "units": {
+                        "pure": [
+                            {"end": "2020-08-28", "val": 4, "form": "10-K", "fy": 2020, "fp": "FY", "filed": "2020-10-30"},
+                        ]
+                    }
+                },
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            _fact("2016-09-25", "2017-09-30", 229234e6, fy=2017, filed="2017-11-03"),
+                            _fact("2017-10-01", "2018-09-29", 265595e6, fy=2018, filed="2018-11-05"),
+                            _fact("2018-09-30", "2019-09-28", 260174e6, fy=2019, filed="2019-10-31"),
+                            _fact("2019-09-29", "2020-09-26", 274515e6, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+                "NetIncomeLoss": {
+                    "units": {
+                        "USD": [
+                            _fact("2016-09-25", "2017-09-30", 48351e6, fy=2017, filed="2017-11-03"),
+                            _fact("2017-10-01", "2018-09-29", 59531e6, fy=2018, filed="2018-11-05"),
+                            _fact("2018-09-30", "2019-09-28", 55256e6, fy=2019, filed="2019-10-31"),
+                            _fact("2019-09-29", "2020-09-26", 57411e6, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+                "WeightedAverageNumberOfSharesOutstandingBasic": {
+                    "units": {
+                        "shares": [
+                            _fact("2016-09-25", "2017-09-30", 5217242000, fy=2017, filed="2017-11-03"),
+                            _fact("2016-09-25", "2017-09-30", 5217242000, fy=2019, filed="2019-10-31"),
+                            _fact("2017-10-01", "2018-09-29", 4955377000, fy=2018, filed="2018-11-05"),
+                            _fact("2017-10-01", "2018-09-29", 4955377000, fy=2019, filed="2019-10-31"),
+                            _fact("2017-10-01", "2018-09-29", 19821510000, fy=2020, filed="2020-10-30"),
+                            _fact("2018-09-30", "2019-09-28", 4617834000, fy=2019, filed="2019-10-31"),
+                            _fact("2018-09-30", "2019-09-28", 18471336000, fy=2020, filed="2020-10-30"),
+                            _fact("2019-09-29", "2020-09-26", 17352119000, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+                "EarningsPerShareBasic": {
+                    "units": {
+                        "USD/shares": [
+                            _fact("2016-09-25", "2017-09-30", 9.27, fy=2017, filed="2017-11-03"),
+                            _fact("2017-10-01", "2018-09-29", 12.01, fy=2019, filed="2019-10-31"),
+                            _fact("2017-10-01", "2018-09-29", 3.00, fy=2020, filed="2020-10-30"),
+                            _fact("2018-09-30", "2019-09-28", 11.97, fy=2019, filed="2019-10-31"),
+                            _fact("2018-09-30", "2019-09-28", 2.99, fy=2020, filed="2020-10-30"),
+                            _fact("2019-09-29", "2020-09-26", 3.31, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+                "EarningsPerShareDiluted": {
+                    "units": {
+                        "USD/shares": [
+                            _fact("2016-09-25", "2017-09-30", 9.21, fy=2017, filed="2017-11-03"),
+                            _fact("2017-10-01", "2018-09-29", 11.91, fy=2019, filed="2019-10-31"),
+                            _fact("2017-10-01", "2018-09-29", 2.98, fy=2020, filed="2020-10-30"),
+                            _fact("2018-09-30", "2019-09-28", 11.89, fy=2019, filed="2019-10-31"),
+                            _fact("2018-09-30", "2019-09-28", 2.97, fy=2020, filed="2020-10-30"),
+                            _fact("2019-09-29", "2020-09-26", 3.28, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+                "Assets": {
+                    "units": {
+                        "USD": [
+                            _fact(None, "2017-09-30", 375e9, fy=2017, filed="2017-11-03"),
+                            _fact(None, "2018-09-29", 365e9, fy=2018, filed="2018-11-05"),
+                            _fact(None, "2019-09-28", 338e9, fy=2019, filed="2019-10-31"),
+                            _fact(None, "2020-09-26", 323e9, fy=2020, filed="2020-10-30"),
+                        ]
+                    }
+                },
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            _fact(None, "2017-10-20", 5134312000, form="10-K", fy=2017, fp="FY", filed="2017-11-03"),
+                            _fact(None, "2018-10-26", 4745398000, form="10-K", fy=2018, fp="FY", filed="2018-11-05"),
+                            _fact(None, "2019-10-18", 4443265000, form="10-K", fy=2019, fp="FY", filed="2019-10-31"),
+                            _fact(None, "2020-10-16", 17001802000, form="10-K", fy=2020, fp="FY", filed="2020-10-30"),
+                        ]
+                    }
+                }
+            },
+        },
+    }
+
+    env = provider.fetch("financials", "usAAPL", companyfacts_payload=facts_payload, years=10)
+    assert len(env.data.get("split_events") or []) == 1
+    ev = env.data["split_events"][0]
+    assert ev["ratio"] == pytest.approx(4.0)
+    assert ev["effective_date"] == "2020-08-28"
+    assert ev["first_post_split_filed"] == "2020-10-30"
+
+    fields, _, _ = map_financials_envelope(env, market="us", fiscal_year_end="09-26", fiscal_calendar="52_53_week")
+    assert fields["total_shares"]["values"]["FY2017"]["value"] == pytest.approx(5134312000 * 4)
+    assert fields["total_shares"]["values"]["FY2018"]["value"] == pytest.approx(4745398000 * 4)
+    assert fields["total_shares"]["values"]["FY2019"]["value"] == pytest.approx(4443265000 * 4)
+    assert fields["total_shares"]["values"]["FY2020"]["value"] == pytest.approx(17001802000)
+    assert "4x" in (fields["total_shares"]["values"]["FY2017"].get("note") or "")
+    assert fields["weighted_avg_shares"]["values"]["FY2017"]["value"] == pytest.approx(5217242000 * 4)
+    assert fields["diluted_eps"]["values"]["FY2017"]["value"] == pytest.approx(9.21 / 4, rel=1e-4)
+    assert fields["basic_eps"]["values"]["FY2017"]["value"] == pytest.approx(9.27 / 4, rel=1e-4)
+    assert fields["diluted_eps"]["values"]["FY2018"]["value"] == pytest.approx(2.98)
+
+    # Point-in-time as_of before split filing -> zero future leak!
+    env_pre = provider.fetch("financials", "usAAPL", companyfacts_payload=facts_payload, as_of="2020-06-01", years=10)
+    assert not env_pre.data.get("split_events")
+    fields_pre, _, _ = map_financials_envelope(env_pre, market="us", fiscal_year_end="09-26", fiscal_calendar="52_53_week")
+    assert fields_pre["total_shares"]["values"]["FY2017"]["value"] == pytest.approx(5134312000)
+    assert fields_pre["diluted_eps"]["values"]["FY2017"]["value"] == pytest.approx(9.21)
+
+
+def test_sec_xbrl_ignores_unit_typo_0001x_and_no_split_tag_one() -> None:
+    """YUMC-style 1000x unit typo where EPS stays unchanged and split tag == 1 must NOT trigger split adjustment."""
+    facts = {
+        "us-gaap": {
+            "StockholdersEquityNoteStockSplitConversionRatio1": {
+                "units": {"pure": [{"end": "2016-10-31", "val": 1, "form": "10-Q", "fy": 2019, "fp": "Q1", "filed": "2019-05-10"}]}
+            },
+            "WeightedAverageNumberOfSharesOutstandingBasic": {
+                "units": {
+                    "shares": [
+                        _fact("2015-01-01", "2015-12-31", 363758219000.0, fy=2015, filed="2017-03-08"),
+                        _fact("2015-01-01", "2015-12-31", 363758219.0, fy=2016, filed="2018-02-27"),
+                        _fact("2016-01-01", "2016-12-31", 367744992000.0, fy=2016, filed="2017-03-08"),
+                        _fact("2016-01-01", "2016-12-31", 367744992.0, fy=2017, filed="2018-02-27"),
+                    ]
+                }
+            },
+            "EarningsPerShareBasic": {
+                "units": {
+                    "USD/shares": [
+                        _fact("2015-01-01", "2015-12-31", 0.89, fy=2015, filed="2017-03-08"),
+                        _fact("2015-01-01", "2015-12-31", 0.89, fy=2016, filed="2018-02-27"),
+                        _fact("2016-01-01", "2016-12-31", 1.36, fy=2016, filed="2017-03-08"),
+                        _fact("2016-01-01", "2016-12-31", 1.36, fy=2017, filed="2018-02-27"),
+                    ]
+                }
+            },
+        }
+    }
+    assert sec_xbrl_mod._detect_split_events(facts) == []
+
+
+def test_build_pe_ttm_series_adjusts_unadjusted_close_across_20x_split() -> None:
+    """Unadjusted close dropping from 2400 -> 120 on a 20:1 split must keep PE(TTM) continuous."""
+    from builders.market_series import build_pe_ttm_series
+
+    close_series = {
+        "freq": "daily",
+        "adjust": "none",
+        "unit": "USD_ps",
+        "currency": "USD",
+        "values": {
+            "2022-06-03": 2400.0,
+            "2022-06-06": 120.0,
+        },
+    }
+    fields = {
+        "parent_net_profit": {
+            "unit": "USD_mn",
+            "cumulative": True,
+            "values": {"FY2021": {"value": 30000.0, "period_end": "2021-12-31"}},
+        },
+        "total_shares": {
+            "unit": "shares",
+            "cumulative": False,
+            "values": {"FY2021": {"value": 10000000000.0, "period_end": "2021-12-31"}},  # post-split 20x
+        },
+    }
+    disclosures = {"FY2021": "2022-02-04"}
+    splits = [{"ratio": 20.0, "effective_date": "2022-05-27", "first_post_split_filed": "2023-02-03"}]
+    pe = build_pe_ttm_series(
+        close_series,
+        fields,
+        disclosures,
+        currency="USD",
+        quote_currency="USD",
+        as_of="2022-06-10",
+        split_events=splits,
+    )
+    assert pe["values"]["2022-06-03"] == pytest.approx(40.0, rel=1e-4)
+    assert pe["values"]["2022-06-06"] == pytest.approx(40.0, rel=1e-4)
+
+
+def test_transcript_blocks_cloudflare_403_and_yahoo_paywall_shells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cloudflare 403 challenge and Yahoo paywall truncation shells must be rejected by
+    inspect_transcript_quality, skipped by TranscriptProvider cache & fetcher, and marked
+    valid=False by transcript_indexer (with prepared_remarks_line=None).
+    """
+    from builders.transcript_indexer import index_transcripts
+
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = TranscriptProvider(config=cfg, store=store)
+
+    cf_403 = (
+        "# usAAPL 2026Q4 transcript\n"
+        "来源: stockanalysis.com (https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/)\n"
+        "URL: https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/\n"
+        "拉取日: 2026-12-28\n"
+        "层级: L3（单源第三方转写，公告数字对账后升 L1.5）\n\n"
+        "Title: Just a moment...\n\n"
+        "Warning: Target URL returned error 403: Forbidden\n\n"
+        "## Performing security verification\n\n"
+        "This website uses a security service to protect against malicious bots.\n"
+        "Verify you are human or check challenges.cloudflare.com.\n"
+    )
+    ok_cf, reason_cf = transcript_mod.inspect_transcript_quality(cf_403)
+    assert not ok_cf
+    assert reason_cf in ("anti_bot_challenge", "http_error_page")
+
+    yahoo_paywall = (
+        "# usAAPL 2026Q3 transcript\n"
+        "来源: Yahoo Finance (https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q3-2026-earnings_call-658553.html)\n"
+        "URL: https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q3-2026-earnings_call-658553.html\n"
+        "拉取日: 2026-12-05\n"
+        "层级: L3（单源第三方转写，公告数字对账后升 L1.5）\n\n"
+        "Oops, something went wrong\n"
+        + "\n".join(f"* [Link {i}](https://finance.yahoo.com/news/{i})" for i in range(60))
+        + "\nGood afternoon, welcome to the Apple Q3 fiscal year 2026 earnings conference call.\n"
+        "Premium\n"
+        "## Upgrade to unlock our full archive of historical earnings transcripts and get so much more.\n"
+        "[Already have a subscription? Sign in](https://login.yahoo.com/config/login)\n"
+    )
+    ok_pw, reason_pw = transcript_mod.inspect_transcript_quality(yahoo_paywall)
+    assert not ok_pw
+    assert reason_pw == "paywall_truncated"
+
+    # Write both bad shells into local transcripts dir
+    tdir = store.transcript_dir("usAAPL")
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "2026Q4_transcript.md").write_text(cf_403, encoding="utf-8")
+    (tdir / "2026Q3_transcript.md").write_text(yahoo_paywall, encoding="utf-8")
+
+    # Indexer must flag both invalid and clear prepared_remarks_line
+    idx = index_transcripts(store, "usAAPL")
+    by_file = {Path(it["file"]).name: it for it in idx}
+    assert by_file["2026Q4_transcript.md"]["valid"] is False
+    assert by_file["2026Q4_transcript.md"]["prepared_remarks_line"] is None
+    assert by_file["2026Q3_transcript.md"]["valid"] is False
+    assert by_file["2026Q3_transcript.md"]["prepared_remarks_line"] is None
+
+    # TranscriptProvider must NOT return the bad cached shell and must NOT persist a bad fetched page
+    monkeypatch.setattr(provider, "_jina", lambda url, timeout=60.0: cf_403)
+    env = provider.fetch("transcript", "usAAPL", period="2026Q4")
+    assert env.data["kind"] == "none"
+
+
+def test_transcript_promotes_valid_raw_file_over_corrupted_shell_without_flooding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """raw/702819-q4-2026.txt must be promoted into top-level 2026Q4_transcript.md when the
+    top-level file is missing or corrupted (403 shell), matching FY2026 <-> 2026Q4 without
+    dumping 2011 ancient transcripts to top level.
+    """
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    tdir = store.transcript_dir("usAAPL")
+    raw_dir = tdir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    # Corrupted 403 shell at top level
+    (tdir / "2026Q4_transcript.md").write_text(
+        "# usAAPL 2026Q4 transcript\n来源: stockanalysis.com\nURL: https://example.com\n"
+        "拉取日: 2026-12-28\n层级: L3\n\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n",
+        encoding="utf-8",
+    )
+    # Valid raw transcript for Q4 2026 + ancient Q4 2011
+    valid_body = (
+        "Operator, may we have the first question, please?\n"
+        "Operator\nOur first question is from Michael Ng of Goldman Sachs.\n"
+        + ("John Ternus CEO, Apple: We delivered strong services and hardware growth this quarter. " * 30)
+    )
+    (raw_dir / "702819-q4-2026.txt").write_text(valid_body, encoding="utf-8")
+    (raw_dir / "63345-q4-2011.txt").write_text(valid_body, encoding="utf-8")
+    (raw_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {
+                        "id": "702819",
+                        "slug": "q4-2026",
+                        "url": "https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/",
+                        "source": "stockanalysis",
+                        "checked": "2026-11-11",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    provider = TranscriptProvider(config=cfg, store=store)
+    monkeypatch.setattr(provider, "_jina", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not hit network")))
+
+    env = provider.fetch("transcript", "usAAPL", period="2026FY")
+    assert env.data["kind"] == "file"
+    promoted_path = Path(env.data["path"])
+    assert promoted_path.name == "2026Q4_transcript.md"
+    promoted_text = promoted_path.read_text(encoding="utf-8")
+    assert "John Ternus" in promoted_text
+    assert "Just a moment" not in promoted_text
+    assert "https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/" in promoted_text
+    assert "层级: L3" in promoted_text
+    # Ancient 2011 raw transcript must NOT be dumped into top level
+    assert not (tdir / "2011Q4_transcript.md").exists()
+

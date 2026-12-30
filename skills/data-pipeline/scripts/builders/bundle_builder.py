@@ -15,7 +15,7 @@ from builders._shared import (
     load_standard_fields,
     load_validate_bundle,
 )
-from builders.companion import build_manifest
+from builders.companion import audit_disclosures_line_drift, build_manifest
 from builders.field_mapper import infer_fiscal_year_end, infer_period_key, map_financials_envelope
 from builders.filing_fetcher import ensure_filings
 from builders.filings_fallback import build_fallback_patch, derive_ytd_from_single_quarter
@@ -26,6 +26,7 @@ from core.engine import FallbackEngine
 from core.protocol import Envelope
 from core.symbols import bare_code, canonical_symbol, default_currency, market_code
 from providers.registry import build_engine, financials_chain
+from providers.transcript import promote_raw_transcripts
 from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
@@ -54,6 +55,40 @@ def _requirements_path(skill_name: str, market: str) -> Optional[Path]:
         return cand
     fallback = SKILLS_ROOT / skill_name / "data-requirements.md"
     return fallback if fallback.is_file() else None
+
+
+def _fetch_events_envelope(
+    engine: FallbackEngine,
+    canon: str,
+    mkt: str,
+) -> Optional[Envelope]:
+    """Fetch full L1 announcement events (CNINFO/HKEX/SEC EDGAR -> westock fallback)
+    and best-effort merge CN westock risk_events when primary source is cninfo.
+    """
+    ev_env = _safe_fetch(engine, "events", canon, limit=150, days=540)
+    if (
+        mkt == "cn"
+        and ev_env is not None
+        and ev_env.provider == "cninfo"
+        and isinstance(ev_env.data, dict)
+        and not ev_env.data.get("risk_events")
+        and "westock" in engine.providers
+    ):
+        ws_env = _safe_fetch(_engine_for(engine, "events", "westock"), "events", canon, limit=30)
+        if ws_env is not None and isinstance(ws_env.data, dict) and ws_env.data.get("risk_events"):
+            merged_data = dict(ev_env.data)
+            merged_data["risk_events"] = list(ws_env.data["risk_events"])
+            ev_env = Envelope(
+                domain=ev_env.domain,
+                symbol=ev_env.symbol,
+                provider=ev_env.provider,
+                data=merged_data,
+                as_of=ev_env.as_of,
+                ccy=ev_env.ccy,
+                degraded_from=list(ev_env.degraded_from),
+                notes=list(ev_env.notes) + ["已合并 westock 风险事件(risk_events)"],
+            )
+    return ev_env
 
 
 def _safe_fetch(engine: FallbackEngine, domain: str, symbol: str, **params: Any) -> Optional[Envelope]:
@@ -989,11 +1024,20 @@ def _has_transcript_for_period(
     bio: Any,
 ) -> bool:
     target_canon = bio.canonical_period(data_through) or data_through
+    m_fy = target_canon.startswith("FY") and len(target_canon) == 6 and target_canon[2:].isdigit()
+    aliases = {target_canon}
+    if m_fy:
+        aliases.add(f"{target_canon}Q4")
+    elif target_canon.endswith("Q4") and len(target_canon) == 8:
+        aliases.add(target_canon[:6])
     for item in transcript_index:
+        if item.get("valid") is False:
+            continue
         p = item.get("period")
         if not p:
             continue
-        if (bio.canonical_period(str(p)) or str(p)) == target_canon:
+        cp = bio.canonical_period(str(p)) or str(p)
+        if cp in aliases:
             return True
     return False
 
@@ -1255,7 +1299,7 @@ def build_bundle(
         fin_fut = pool.submit(_fetch_financials_envelopes, eng, canon, years=years)
         quote_fut = pool.submit(_safe_fetch, eng, "quote", canon)
         kline_fut = pool.submit(_fetch_kline_incremental, eng, canon, kline_limit)
-        events_fut = pool.submit(_safe_fetch, eng, "events", canon)
+        events_fut = pool.submit(_fetch_events_envelope, eng, canon, mkt)
         profile_fut = pool.submit(_safe_fetch, eng, "profile", canon)
         fx_fut = (
             pool.submit(_extract_fx_rate, eng, qccy, anticipated_report_ccy)
@@ -1351,6 +1395,7 @@ def build_bundle(
     # 4. Filings-First L1 extraction (L1 overrides L2, HK original currency detection & cross-ccy guard)
     reconciliation_warnings: list[dict[str, Any]] = []
     patch: dict[str, Any] = {}
+    fin_sub_supp: dict[str, dict[str, Any]] = {}
     if fallback_filings and ir is not None:
         candidate_periods = set(period_ends.keys())
         if period:
@@ -1372,6 +1417,9 @@ def build_bundle(
         )
         fallback_notes.extend(patch.pop("_fallback_notes", []))
         detected_l1_ccy = patch.pop("_detected_currency", None)
+        raw_fs = patch.pop("_fin_sub_supplemental", None)
+        if isinstance(raw_fs, dict):
+            fin_sub_supp = raw_fs
 
         if mkt == "hk" and currency is None and detected_l1_ccy:
             report_ccy = str(detected_l1_ccy).upper()
@@ -1431,6 +1479,35 @@ def build_bundle(
             market=mkt,
             l2_dropped=l2_dropped,
         )
+
+    # Financial-subsidiary guard: strip hithink L2 interest_expense when L1 confirms a CN fin-sub
+    _fin_sub_detect_keys = ("fin_sub_interest_expense", "absorbed_deposits", "customer_deposits_net")
+    has_fin_sub = mkt == "cn" and any(
+        isinstance(rec, dict) and any(rec.get(k) is not None for k in _fin_sub_detect_keys)
+        for rec in fin_sub_supp.values()
+    )
+    if has_fin_sub and isinstance(fields.get("interest_expense"), dict):
+        ie_entry = fields["interest_expense"]
+        ie_vals = ie_entry.get("values") or {}
+        stripped_periods: list[str] = []
+        for p_key in list(ie_vals.keys()):
+            cell = ie_vals[p_key]
+            src = cell.get("source") if isinstance(cell, dict) else None
+            if (
+                isinstance(src, dict)
+                and src.get("tier") != "L1"
+                and str(src.get("provider") or "").lower() == "hithink"
+            ):
+                ie_vals.pop(p_key, None)
+                stripped_periods.append(p_key)
+        if stripped_periods:
+            stripped_periods.sort(key=lambda p: bio.parse_period(p) or (0, 0))
+            fallback_notes.append(
+                "财务子公司隔离: L1 检出金融子公司特征，已剔除 hithink L2 interest_expense（疑含顶层金融利息支出）期次: "
+                + ", ".join(stripped_periods)
+            )
+            if not ie_vals and not (ie_entry.get("single_quarter") or {}):
+                fields.pop("interest_expense", None)
 
     if l2_dropped:
         present_periods = {
@@ -1548,6 +1625,12 @@ def build_bundle(
     }
 
     # 8. Build market_series (close & pe_ttm)
+    split_events: list[dict[str, Any]] = []
+    for _pname, _env in fin_pairs:
+        if isinstance(_env.data, dict) and isinstance(_env.data.get("split_events"), list):
+            split_events = list(_env.data["split_events"])
+            break
+
     ms: dict[str, Any] = {}
     if kline_env is not None:
         close_s = build_close_series(kline_env, qccy, as_of=as_of)
@@ -1563,6 +1646,7 @@ def build_bundle(
                     fx_rate=fx_rate,
                     fx_date=fx_date,
                     as_of=as_of,
+                    split_events=split_events or None,
                 )
                 if pe_s.get("values"):
                     ms["pe_ttm"] = pe_s
@@ -1586,6 +1670,13 @@ def build_bundle(
     # 10. L1.5 earnings call transcript auto-fetch & section indexing
     transcript_idx: list[dict[str, Any]] = []
     if ir is not None:
+        promoted = promote_raw_transcripts(
+            ir.transcript_dir(canon), symbol=canon, target_period=data_through
+        )
+        if promoted:
+            fallback_notes.append(
+                f"从 raw/ 晋升电话会逐字稿: {', '.join(Path(x['to']).name for x in promoted)}"
+            )
         transcript_idx = index_transcripts(ir, canon)
         if auto_fetch_transcript and not _has_transcript_for_period(transcript_idx, data_through, bio):
             tr_env = _safe_fetch(
@@ -1608,6 +1699,20 @@ def build_bundle(
         fiscal_calendar=eff_calendar,
         data_through=data_through,
     )
+    if cutoff_key is not None and fin_sub_supp:
+        fin_sub_supp = {
+            p: rec
+            for p, rec in fin_sub_supp.items()
+            if (bio.parse_period(p) or (0, 0)) <= cutoff_key
+        }
+    disc_audit: list[dict[str, Any]] = []
+    if db is not None and ir is not None:
+        disc_audit = audit_disclosures_line_drift(db, ir, canon)
+        drifted_files = [item["file"] for item in disc_audit if item.get("status") == "drifted"]
+        if drifted_files:
+            fallback_notes.append(
+                f"disclosures 行号漂移（只读审计，未修改原文件）: {', '.join(drifted_files)}"
+            )
     manifest = build_manifest(
         canon,
         data_through,
@@ -1621,6 +1726,9 @@ def build_bundle(
         transcript_index=transcript_idx,
         reconciliation_warnings=reconciliation_warnings,
         xbrl_supplemental=xbrl_supp or None,
+        split_events=split_events or None,
+        fin_sub_supplemental=fin_sub_supp or None,
+        disclosure_line_audit=disc_audit or None,
     )
 
     # 12. Optional save to invest-db

@@ -151,6 +151,32 @@ class InvestDbStore:
     def _company_code(self, symbol: str) -> str:
         return bare_code(canonical_symbol(symbol))
 
+    def _company_dirs(self, symbol: str) -> list[Path]:
+        canon = canonical_symbol(symbol)
+        code = bare_code(canon)
+        dirs = [self.root / code]
+        if canon != code:
+            dirs.append(self.root / canon)
+        return dirs
+
+    def find_disclosure_files(self, symbol: str) -> list[Path]:
+        """Read-only discovery of disclosure JSON files under bare-code and canonical company dirs."""
+        seen: set[Path] = set()
+        found: list[Path] = []
+        for base in self._company_dirs(symbol):
+            target = base / "disclosures"
+            if not target.is_dir():
+                continue
+            for p in sorted(target.rglob("*.json")):
+                if not p.is_file() or p.name.startswith("."):
+                    continue
+                resolved = p.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(p)
+        found.sort(key=lambda p: (p.name, str(p)))
+        return found
+
     def save_bundle(self, symbol: str, period: str, bundle: dict[str, Any]) -> Path:
         """Atomically write {root}/{code}/bundles/{period}.json."""
         code = self._company_code(symbol)
@@ -214,19 +240,17 @@ class InvestDbStore:
         return chosen, (cand_manifest if cand_manifest.is_file() else None)
 
     def read_inventory(self, symbol: str) -> dict[str, list[str]]:
-        """Read-only scan of disclosures/, quotes/, snapshots/, bundles/ under {root}/{code}."""
-        code = self._company_code(symbol)
-        base = self.root / code
+        """Read-only scan merging {root}/{code} and {root}/{canonical_symbol} subdirs."""
+        bases = self._company_dirs(symbol)
         inventory: dict[str, list[str]] = {}
         for subdir in INVENTORY_SUBDIRS:
-            target = base / subdir
-            if not target.is_dir():
-                inventory[subdir] = []
-                continue
-            files = sorted(
-                p.relative_to(target).as_posix()
-                for p in target.rglob("*")
-                if p.is_file()
-            )
-            inventory[subdir] = files
+            rel_set: set[str] = set()
+            for base in bases:
+                target = base / subdir
+                if not target.is_dir():
+                    continue
+                for p in target.rglob("*"):
+                    if p.is_file():
+                        rel_set.add(p.relative_to(target).as_posix())
+            inventory[subdir] = sorted(rel_set)
         return inventory

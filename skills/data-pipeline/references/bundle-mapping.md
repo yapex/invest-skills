@@ -27,7 +27,9 @@
 
 - **港股小节合计与纵排多列**（`_extract_hk_section_total_from_doc` / `_extract_hk_cumulative_row_from_doc` / `_extract_hk_bs_multi_sum_from_doc`）：连续纵排数字按 `col_index` 取值（禁末行/首行截断），过滤跨页页码/年份列头/无小计明细/10 年摘要/`%` 占比概要表，正则必带否定后顾 `(?<!非)`；**改解析规则必升 `PARSER_VERSION`**。
 - **A/H 全三大表与 `L1ParseCache`**：自动识别元/千元/万元/百万元/亿元归 `{CCY}_mn`，按 `(abs_path, mtime_ns, size, parser_version)` 缓存至 `l1_parsed/`；港股 `detect_filing_currency()` 识别原币（`CNY`/`USD`），丢弃跨币种 HKD L2 数值。
-- **覆盖与对账**：`_apply_l1_filings_first()` 以 L1 覆盖 L2（同币种相对偏差 >2%，港股 CapEx 除外，写 `manifest.json` `reconciliation_warnings`）；L1.5 电话会写入 `transcript_index`。
+- **覆盖与对账**：`_apply_l1_filings_first()` 以 L1 覆盖 L2（同币种相对偏差 >2%，港股 CapEx 除外，写 `manifest.json` `reconciliation_warnings`）；L1.5 电话会写入 `transcript_index`（含 `valid`/`invalid_reason`，反爬或付费墙空壳不视为已就绪并从 `raw/` 晋升合规稿）。
+- **A 股附列项、回购与财务子公司隔离**：`PARSER_VERSION = "2.16"`；`other_income`、`interest_income`/`interest_expense`（严限「财务费用」附列，按 `doc.src_lines` 空行间隔区分上期单值并标 `0.0` `asserted_zero`）、`buyback_paid`（主表优先，回退「支付的其他与筹资活动有关的现金」`√适用` 附注并以 `合计` 校验单列归属）；财务子公司带符号明细透出 `manifest.fin_sub_supplemental`，检出财司时自动剔除 `hithink` L2 `interest_expense`（防金融顶层利息污染核心利润）。
+- **美股拆股回溯对齐**：`sec_xbrl` 自动聚类比较期重述并交叉验证 EPS/显式标签探测拆股（输出 `manifest.split_events`），回溯调整历史股本与 EPS（`total_shares`/`weighted_avg_shares`/`eps_*`）；不复权收盘价序列 `pe_ttm` 同步按除权日调整历史 TTM 股本。
 
 ## 四、财年键（`infer_period_key`）
 

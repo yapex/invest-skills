@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import date
+import json
 from pathlib import Path
 from typing import Any
 
@@ -1180,3 +1181,327 @@ def test_parser_version_bumped_for_hk_column_alignment_fix() -> None:
     from builders.filings_fallback import PARSER_VERSION
 
     assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 15)
+
+
+def test_cn_finance_subitems_other_income_buyback_and_fin_sub_extraction(
+    tmp_path: Path,
+) -> None:
+    """Moutai-pattern CN filings:
+    - other_income extracted cleanly from 合并利润表
+    - interest_income & interest_expense extracted STRICTLY below 财务费用 (never top-level fin-sub lines)
+    - 2018 blank current-column 其中：利息费用 (val in prev col via line gaps) -> 0.0 (asserted_zero)
+    - 2019 blank both columns 其中：利息费用 -> 0.0 (asserted_zero)
+    - 2021 single val in current col (symmetric gaps) -> 13.5299M
+    - buyback_paid extracted from 现金流量表附注 支付的其他与筹资活动有关的现金 (and 0.0 when table lacks buyback)
+    - fin_sub_supplemental carries exact signed 4 OCF adjustment items matching calc_fin_sub_ocf
+    """
+    from builders.filings_fallback import PARSER_VERSION, build_fallback_patch
+    from storage.ir_materials import IrMaterialsStore
+
+    assert tuple(int(x) for x in PARSER_VERSION.split(".")) >= (2, 16)
+
+    ir = IrMaterialsStore(tmp_path / "ir")
+    cdir = ir.company_dir("sh600519")
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    # 2018 annual: 其中：利息费用 has prev-col value only (gap_before=2, gap_after=0) -> current=0.0
+    (cdir / "600519_贵州茅台_2018_an.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并利润表\n"
+        "利息收入\n28\n3,559,634,363.70\n2,844,310,646.33\n"
+        "利息支出\n28\n136,317,779.84\n135,187,797.06\n"
+        "财务费用\n33\n-3,521,209.23\n-55,722,346.19\n"
+        "其中：利息费用\n\n\n880,974.99\n"
+        "利息收入\n\n14,410,823.72\n60,687,396.93\n"
+        "加：其他收益\n35\n9,634,135.00\n\n"
+        "三、营业利润\n51,342,987,700.00\n38,940,007,500.00\n",
+        encoding="utf-8",
+    )
+    # 2021 annual: 其中：利息费用 has current-col value only (gap_before=1, gap_after=1) -> 13.5299M
+    (cdir / "600519_贵州茅台_2021_an.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并利润表\n"
+        "利息收入\n36\n3,274,123,720.13\n3,077,859,584.49\n"
+        "利息支出\n36\n173,897,197.98\n111,128,537.31\n"
+        "财务费用\n41\n-934,523,406.02\n-234,610,582.44\n"
+        "其中：利息费用\n\n13,529,867.76\n\n"
+        "利息收入\n\n944,578,412.02\n278,697,733.32\n"
+        "加：其他收益\n42\n20,515,911.19\n13,138,152.69\n"
+        "三、营业利润\n74,750,880,800.00\n66,635,079,900.00\n"
+        "支付的其他与筹资活动有关的现金\n√适用 □不适用\n"
+        "单位：元 币种：人民币\n项目\n本期发生额\n上期发生额\n"
+        "偿还租赁负债支付的金额\n110,478,781.87\n122,315,261.93\n"
+        "合计\n110,478,781.87\n122,315,261.93\n",
+        encoding="utf-8",
+    )
+    # 2025 annual: both columns blank avoided, note buyback 6,120.58M, fin-sub BS/CF items
+    (cdir / "600519_贵州茅台_2025_an.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并资产负债表\n"
+        "拆出资金\n2\n99,096,188,059.75\n127,187,293,298.17\n"
+        "买入返售金融资产\n9\n8,879,708,146.97\n7,220,310,691.10\n"
+        "发放贷款和垫款\n13\n1,553,536,744.78\n2,381,228,475.45\n"
+        "吸收存款及同业存放\n30\n18,038,383,776.30\n23,102,858,820.97\n"
+        "合并利润表\n"
+        "利息收入\n45\n3,216,069,376.12\n3,244,917,681.91\n"
+        "利息支出\n45\n175,775,959.12\n105,127,802.03\n"
+        "财务费用\n50\n-815,240,284.72\n-1,470,219,863.34\n"
+        "其中：利息费用\n28,734,948.29\n14,474,584.09\n"
+        "利息收入\n842,988,240.60\n1,476,991,223.18\n"
+        "加：其他收益\n51\n28,531,529.30\n21,229,466.81\n"
+        "三、营业利润\n110,000,000,000.00\n100,000,000,000.00\n"
+        "合并现金流量表\n"
+        "客户存款和同业存放款项净增加额\n-774,901,684.37\n-8,659,745,768.25\n"
+        "收取利息、手续费及佣金的现金\n2,273,962,213.44\n2,171,830,654.51\n"
+        "客户贷款及垫款净增加额\n-1,177,564,668.21\n358,885,355.55\n"
+        "存放中央银行和同业款项净增加额\n-22,715,439,598.84\n12,507,272,127.36\n"
+        "拆出资金净增加额\n200,000,000.00\n-2,100,000,000.00\n"
+        "支付利息、手续费及佣金的现金\n122,430,459.75\n90,000,000.00\n"
+        "经营活动产生的现金流量净额\n84,059,000,000.00\n70,000,000,000.00\n"
+        "支付的其他与筹资活动有关的现金\n√适用□不适用\n"
+        "单位：元\n币种：人民币\n项目\n本期发生额\n上期发生额\n"
+        "偿还租赁负债支付的金额\n61,769,291.33\n110,478,781.87\n"
+        "回购股票支付的金额\n6,120,578,572.09\n\n"
+        "其他\n3,000,000.00\n6,000,000.00\n"
+        "合计\n6,185,347,863.42\n116,478,781.87\n",
+        encoding="utf-8",
+    )
+    # 2026Q3: no note table for buyback (must NOT fabricate 0 or grab total);
+    # reverse_repo_assets blank in current col -> must NOT grab prev 8,879.7M
+    (cdir / "600519_贵州茅台_2026_q3.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并资产负债表\n"
+        "卖出回购金融资产款\n123,456.00\n0.00\n"
+        "买入返售金融资产\n\n\n8,879,708,146.97\n"
+        "存货\n61,390,820,964.46\n61,427,421,796.18\n"
+        "吸收存款及同业存放\n17,272,307,944.65\n18,038,383,776.30\n"
+        "合并现金流量表\n"
+        "回购业务资金净增加额\n\n\n"
+        "支付其他与筹资活动有关的现金\n2,910,685,034.76\n6,031,207,701.59\n",
+        encoding="utf-8",
+    )
+
+    patch = build_fallback_patch("sh600519", ["FY2018", "FY2021", "FY2025", "FY2026Q3"], ir, "CNY")
+    flds = patch["fields"]
+    # other_income
+    assert flds["other_income"]["values"]["FY2018"]["value"] == pytest.approx(9.6341, rel=1e-3)
+    assert flds["other_income"]["values"]["FY2025"]["value"] == pytest.approx(28.5315, rel=1e-3)
+    # interest_income strictly from 财务费用 sub-section (NOT top-level 3,216M / 3,559M!)
+    assert flds["interest_income"]["values"]["FY2018"]["value"] == pytest.approx(14.4108, rel=1e-3)
+    assert flds["interest_income"]["values"]["FY2021"]["value"] == pytest.approx(944.5784, rel=1e-3)
+    assert flds["interest_income"]["values"]["FY2025"]["value"] == pytest.approx(842.9882, rel=1e-3)
+    # interest_expense with blank/prev-col gap handling
+    assert flds["interest_expense"]["values"]["FY2018"]["value"] == 0.0
+    assert flds["interest_expense"]["values"]["FY2018"]["asserted_zero"] is True
+    assert flds["interest_expense"]["values"]["FY2021"]["value"] == pytest.approx(13.5299, rel=1e-3)
+    assert flds["interest_expense"]["values"]["FY2025"]["value"] == pytest.approx(28.7349, rel=1e-3)
+    # buyback_paid from note (and absent for Q3 without note, 0.0 for 2021 note without buyback line)
+    assert flds["buyback_paid"]["values"]["FY2021"]["value"] == 0.0
+    assert flds["buyback_paid"]["values"]["FY2021"]["asserted_zero"] is True
+    assert flds["buyback_paid"]["values"]["FY2025"]["value"] == pytest.approx(6120.5786, rel=1e-3)
+    assert "FY2026Q3" not in (flds.get("buyback_paid") or {}).get("values", {})
+    # fin_sub_supplemental
+    fin_sub = patch.get("_fin_sub_supplemental") or {}
+    fs25 = fin_sub["FY2025"]
+    assert fs25["customer_deposits_net"] == pytest.approx(-774.9017, rel=1e-3)
+    assert fs25["customer_loans_net"] == pytest.approx(-1177.5647, rel=1e-3)
+    assert fs25["central_bank_deposits_net"] == pytest.approx(-22715.4396, rel=1e-3)
+    assert fs25["interbank_lending_net"] == pytest.approx(200.0, rel=1e-3)
+    assert fs25["fin_sub_interest_income"] == pytest.approx(3216.0694, rel=1e-3)
+    assert fs25["fin_sub_interest_expense"] == pytest.approx(175.7760, rel=1e-3)
+    assert fs25["absorbed_deposits"] == pytest.approx(18038.3838, rel=1e-3)
+    assert fs25["lending_funds"] == pytest.approx(99096.1881, rel=1e-3)
+    # Q3 blank current reverse_repo_assets must NOT grab prev-col 8,879.7M
+    fs26q3 = fin_sub["FY2026Q3"]
+    assert fs26q3.get("reverse_repo_assets") in (None, 0.0)
+
+
+def test_cn_fin_sub_guards_hithink_interest_expense_and_audits_disclosures_drift(
+    tmp_path: Path,
+) -> None:
+    """1) When L1 fin_sub_supplemental detects a financial subsidiary, hithink L2 InterestExpense
+       must be stripped so financial-subsidiary interest never contaminates core-profit expense.
+    2) InvestDbStore.read_inventory merges bare-code (600519/) and canonical (sh600519/) dirs,
+       and audit_disclosures_line_drift detects line-number drift read-only without editing files.
+    """
+    from builders.companion import audit_disclosures_line_drift
+    from storage.invest_db import InvestDbStore
+    from storage.ir_materials import IrMaterialsStore
+
+    ir = IrMaterialsStore(tmp_path / "ir")
+    db = InvestDbStore(tmp_path / "db")
+
+    # Bare code dir has bundles; canonical dir has disclosures
+    bdir = tmp_path / "db" / "600519" / "bundles"
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "FY2025.json").write_text("{}", encoding="utf-8")
+
+    ddir = tmp_path / "db" / "sh600519" / "disclosures"
+    ddir.mkdir(parents=True, exist_ok=True)
+    disc_file = ddir / "2025FY.json"
+    disc_orig = json.dumps(
+        {
+            "period": "2025FY",
+            "source": "~/workspace/ir-materials/sh600519/600519_贵州茅台_2025_an.txt",
+            "segments_by_grade": {
+                "_loc": "L20-30 主营业务分产品情况（单位：元）",
+                "茅台酒": {"rev": 146499906480.49},
+            },
+        },
+        ensure_ascii=False,
+    )
+    disc_file.write_text(disc_orig, encoding="utf-8")
+
+    cdir = ir.company_dir("sh600519")
+    cdir.mkdir(parents=True, exist_ok=True)
+    # Place anchor at line 10 (drift = -10 vs declared L20)
+    lines = ["填充行"] * 9 + ["主营业务分产品情况 146,499,906,480.49"] + ["尾行"] * 30
+    (cdir / "600519_贵州茅台_2025_an.txt").write_text("\n".join(lines), encoding="utf-8")
+
+    inv = db.read_inventory("sh600519")
+    assert "FY2025.json" in inv["bundles"]
+    assert "2025FY.json" in inv["disclosures"]
+
+    audit = audit_disclosures_line_drift(db, ir, "sh600519")
+    assert len(audit) == 1
+    assert audit[0]["status"] == "drifted"
+    assert audit[0]["entries"][0]["drift"] == -10
+    assert audit[0]["entries"][0]["actual_line"] == 10
+    # Strict read-only invariant: disclosures file must remain byte-for-byte untouched
+    assert disc_file.read_text(encoding="utf-8") == disc_orig
+
+    # build_bundle guard: fin-sub company strips hithink L2 interest_expense, keeps L1 (incl. 0.0)
+    from builders.bundle_builder import build_bundle
+
+    (cdir / "600519_贵州茅台_2025_an.txt").write_text(
+        "\n".join(
+            [
+                "填充行",
+            ]
+            * 9
+            + [
+                "主营业务分产品情况 146,499,906,480.49",
+                "单位：元 币种：人民币",
+                "合并资产负债表",
+                "吸收存款及同业存放\n18,038,383,776.30\n23,102,858,820.97",
+                "合并利润表",
+                "利息支出\n175,775,959.12\n105,127,802.03",
+                "财务费用\n-815,240,284.72\n-1,470,219,863.34",
+                "其中：利息费用\n28,734,948.29\n14,474,584.09",
+                "利息收入\n842,988,240.60\n1,476,991,223.18",
+                "合并现金流量表",
+                "客户存款和同业存放款项净增加额\n-774,901,684.37\n-8,659,745,768.25",
+                "客户贷款及垫款净增加额\n-1,177,564,668.21\n358,885,355.55",
+                "存放中央银行和同业款项净增加额\n-22,715,439,598.84\n12,507,272,127.36",
+                "拆出资金净增加额\n200,000,000.00\n-2,100,000,000.00",
+                "经营活动产生的现金流量净额\n84,059,000,000.00\n70,000,000,000.00",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (cdir / "600519_贵州茅台_2024_an.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并利润表\n"
+        "利息支出\n105,127,802.03\n99,000,000.00\n"
+        "财务费用\n-1,470,219,863.34\n-1,200,000,000.00\n"
+        "其中：利息费用\n\n\n\n"
+        "利息收入\n1,476,991,223.18\n1,200,000,000.00\n",
+        encoding="utf-8",
+    )
+
+    hithink_fin_sub = {
+        "income": [
+            {
+                "_date": "2023-12-31",
+                "InfoPublDate": "2024-04-02",
+                "OperatingRevenue": 147_000e6,
+                "NPParentCompanyOwners": 74_700e6,
+                "InterestExpense": 99_000_000.0,
+            },
+            {
+                "_date": "2024-12-31",
+                "InfoPublDate": "2025-04-02",
+                "OperatingRevenue": 170_000e6,
+                "NPParentCompanyOwners": 86_000e6,
+                "InterestExpense": 105_127_802.03,
+            },
+            {
+                "_date": "2025-12-31",
+                "InfoPublDate": "2026-04-02",
+                "OperatingRevenue": 180_000e6,
+                "NPParentCompanyOwners": 90_000e6,
+                "InterestExpense": 175_775_959.12,
+            },
+        ],
+        "balance": [{"_date": "2025-12-31", "TotalAssets": 300_000e6}],
+        "cashflow": [{"_date": "2025-12-31", "NetOperateCashFlow": 84_059e6}],
+    }
+    cfg = load_config(ir_root=tmp_path / "ir", db_root=tmp_path / "db", cache_dir=tmp_path / "cache")
+    eng_fin = FallbackEngine(
+        providers={"hithink": _Stub("hithink", hithink_fin_sub)},
+        domain_chains={"financials": ["hithink"]},
+        cache=None,
+        archive=None,
+    )
+    bundle_fin, manifest_fin, _ = build_bundle(
+        "sh600519",
+        target="risk-scan",
+        engine=eng_fin,
+        config=cfg,
+        ir_store=ir,
+        db_store=db,
+        fallback_filings=True,
+        save_db=False,
+    )
+    ie_vals = (bundle_fin["fields"].get("interest_expense") or {}).get("values") or {}
+    assert "FY2023" not in ie_vals  # hithink L2 stripped when L1 has no FY2023 filing
+    assert ie_vals["FY2024"]["value"] == 0.0
+    assert ie_vals["FY2024"]["source"]["tier"] == "L1"
+    assert ie_vals["FY2025"]["value"] == pytest.approx(28.7349, rel=1e-3)
+    assert ie_vals["FY2025"]["source"]["tier"] == "L1"
+    assert "FY2025" in (manifest_fin.get("fin_sub_supplemental") or {})
+    assert any(d.get("status") == "drifted" for d in (manifest_fin.get("disclosure_line_audit") or []))
+    assert disc_file.read_text(encoding="utf-8") == disc_orig
+
+    # Non-fin-sub company: hithink L2 interest_expense must be preserved untouched
+    non_fin_cdir = ir.company_dir("sh600001")
+    non_fin_cdir.mkdir(parents=True, exist_ok=True)
+    (non_fin_cdir / "600001_示例公司_2025_an.txt").write_text(
+        "单位：元 币种：人民币\n"
+        "合并利润表\n"
+        "营业收入\n10,000,000,000.00\n9,000,000,000.00\n"
+        "财务费用\n100,000,000.00\n90,000,000.00\n",
+        encoding="utf-8",
+    )
+    hithink_non_fin = {
+        "income": [
+            {
+                "_date": "2025-12-31",
+                "InfoPublDate": "2026-04-02",
+                "OperatingRevenue": 10_000e6,
+                "NPParentCompanyOwners": 1_000e6,
+                "InterestExpense": 50_000_000.0,
+            }
+        ],
+        "balance": [{"_date": "2025-12-31", "TotalAssets": 20_000e6}],
+        "cashflow": [{"_date": "2025-12-31", "NetOperateCashFlow": 1_500e6}],
+    }
+    eng_non = FallbackEngine(
+        providers={"hithink": _Stub("hithink", hithink_non_fin)},
+        domain_chains={"financials": ["hithink"]},
+        cache=None,
+        archive=None,
+    )
+    bundle_non, manifest_non, _ = build_bundle(
+        "sh600001",
+        target="risk-scan",
+        engine=eng_non,
+        config=cfg,
+        ir_store=ir,
+        db_store=db,
+        fallback_filings=True,
+        save_db=False,
+    )
+    assert bundle_non["fields"]["interest_expense"]["values"]["FY2025"]["value"] == pytest.approx(50.0)
+    assert bundle_non["fields"]["interest_expense"]["values"]["FY2025"]["source"]["provider"] == "hithink"
+    assert not manifest_non.get("fin_sub_supplemental")
