@@ -3,7 +3,6 @@ data-requirements.md
 markets/cn/requirements.md
 markets/hk/requirements.md
 markets/us/requirements.md
-references/output-format.md
 references/pitfalls-full.md
 references/rules-methodology.md
 templates/report-template.md

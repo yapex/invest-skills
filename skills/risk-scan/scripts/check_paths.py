@@ -18,7 +18,6 @@ ALL_DOCS = (
     "markets/hk/requirements.md",
     "markets/us/requirements.md",
     "references/rules-methodology.md",
-    "references/output-format.md",
     "references/pitfalls-full.md",
     "templates/report-template.md",
     "adapters/industry-red-flags.md",
