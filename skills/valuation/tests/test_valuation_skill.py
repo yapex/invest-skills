@@ -238,3 +238,56 @@ def test_3r_shim_missing_valuation_raises_clear_import_error(tmp_path: Path):
     assert "valuation" in proc.stderr
 
 
+def test_dcf_label_implied_growth_warning_and_pe_staleness(tmp_path: Path):
+    import json
+
+    for extra in ((), ("--markdown",)):
+        p_dcf = subprocess.run(
+            [sys.executable, str(VAL_SCRIPTS / "dcf_scenario.py"), "100", "--shares", "10", "--price", "20", *extra],
+            capture_output=True, text=True,
+        )
+        assert p_dcf.returncode == 0, p_dcf.stderr
+        assert "唐朝口径" not in p_dcf.stdout
+        assert "极端泡沫硬卖线" in p_dcf.stdout
+
+    # +4.9% diff should NOT trigger toxic warning
+    p_igr_ok = subprocess.run(
+        [sys.executable, str(VAL_SCRIPTS / "implied_growth_revalue.py"),
+         "--price", "300", "--shares", "90", "--ni-ttm", "2359.9", "--ni-norm", "2249.2", "--ni-fwd", "2249.2"],
+        capture_output=True, text=True,
+    )
+    assert p_igr_ok.returncode == 0, p_igr_ok.stderr
+    assert "E 有毒" not in p_igr_ok.stdout
+
+    # +75% diff MUST trigger toxic warning
+    p_igr_bad = subprocess.run(
+        [sys.executable, str(VAL_SCRIPTS / "implied_growth_revalue.py"),
+         "--price", "131", "--shares", "13.4", "--ni-ttm", "134.4", "--ni-norm", "76.8", "--ni-fwd", "84.4"],
+        capture_output=True, text=True,
+    )
+    assert p_igr_bad.returncode == 0, p_igr_bad.stderr
+    assert "E 有毒" in p_igr_bad.stdout
+
+    # STALE + <60 months
+    stale_bundle = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    stale_bundle["meta"]["as_of"] = "2026-12-28"
+    pts = {f"2023-{m:02d}-28": 15.0 + m * 0.1 for m in range(1, 13)}
+    pts["2026-11-17"] = 12.41
+    stale_bundle["market_series"]["pe_ttm"]["values"] = pts
+    sb_path = tmp_path / "stale_pe.json"
+    sb_path.write_text(json.dumps(stale_bundle, ensure_ascii=False), encoding="utf-8")
+    p_stale = subprocess.run([sys.executable, str(VAL_SCRIPTS / "pe_percentile.py"), str(sb_path)], capture_output=True, text=True)
+    assert p_stale.returncode == 0, p_stale.stderr
+    assert "[STALE]" in p_stale.stdout
+    assert "样本窗不足" in p_stale.stdout
+
+    # Fresh (<10 days lag) MUST NOT print [STALE]
+    stale_bundle["meta"]["as_of"] = "2026-11-20"
+    fb_path = tmp_path / "fresh_pe.json"
+    fb_path.write_text(json.dumps(stale_bundle, ensure_ascii=False), encoding="utf-8")
+    p_fresh = subprocess.run([sys.executable, str(VAL_SCRIPTS / "pe_percentile.py"), str(fb_path)], capture_output=True, text=True)
+    assert p_fresh.returncode == 0, p_fresh.stderr
+    assert "[STALE]" not in p_fresh.stdout
+
+
+

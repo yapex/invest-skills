@@ -381,7 +381,7 @@ def _render_text(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
         print(f"  ① 换仓警示线（IRR 线）: 阈值 {x['threshold']:.1%}｜"
               f"当前 IRR {x['irr']:.1%} vs 阈值 {hit}｜"
               f"换仓临界股价 {x['critical']:,.0f} {ps_unit}{floor_note}")
-        print(f"  ② 极端泡沫硬卖线（唐朝口径）: min(V3×150%, 基数×50) = "
+        print(f"  ② 极端泡沫硬卖线: min(V3×150%, 基数×50) = "
               f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.1%}）")
 
     if a.mv_base:
@@ -442,7 +442,7 @@ def _render_markdown(a, base, g1s, g2, r, shares, deep, std, res, ccy=""):
         print("\n**卖出第三线（双轨）**\n")
         print(f"- ① 换仓警示线（IRR 线）：阈值 {x['threshold']:.2%}，当前 {x['irr']:.2%}（{hit}）；"
               f"临界股价 {x['critical']:,.0f} {ps_unit}{floor_note}。")
-        print(f"- ② 极端泡沫硬卖线（唐朝口径）：min(V3×150%, 基数×50) = "
+        print(f"- ② 极端泡沫硬卖线：min(V3×150%, 基数×50) = "
               f"{x['bubble']:,.0f} {ps_unit}（距现价 {x['dist']:+.2%}）。")
 
 

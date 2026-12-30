@@ -19,6 +19,7 @@
 - 逐点 TTM 的正确性（每个点只用该点已披露的报告期）在组包侧保证，脚本吃到的是成品序列。
 """
 import argparse
+import datetime
 import json
 import statistics
 import sys
@@ -147,7 +148,7 @@ def _pct_change(a, b):
     return (a - b) / b * 100.0 if b else float("nan")
 
 
-def report(label, points, at=None, stats=None, method=None, contract=None):
+def report(label, points, at=None, stats=None, method=None, contract=None, as_of=None):
     vals = [float(v) for _, v in points]
     if not vals:
         sys.exit(f"{label}: 序列为空")
@@ -157,6 +158,20 @@ def report(label, points, at=None, stats=None, method=None, contract=None):
     print(f"序列: {label}  n={n}  首值 {vals[0]:.2f} ({points[0][0]})  末值 {vals[-1]:.2f} ({points[-1][0]})")
     print(f"当前值 {cur:.2f}  分位 {percentile(vals, cur):.1f}%  中位数 {statistics.median(vals):.2f}")
     print(f"10% 分位 {srt[int(0.10 * n)]:.2f}  90% 分位 {srt[int(0.90 * n)]:.2f}  最小 {min(vals):.2f}  最大 {max(vals):.2f}")
+    if as_of and isinstance(points[-1][0], str) and len(points[-1][0]) >= 10 and len(str(as_of)) >= 10:
+        try:
+            d_last = datetime.date.fromisoformat(points[-1][0][:10])
+            d_as_of = datetime.date.fromisoformat(str(as_of)[:10])
+            lag = (d_as_of - d_last).days
+            if lag > 10:
+                print(
+                    f"⚠️ [STALE] pe_ttm 末值日期 {points[-1][0]} 落后于 meta.as_of ({as_of}) {lag} 天"
+                    f"（近端可能缺同比基期），请回 L1 核对最新 PE"
+                )
+        except ValueError:
+            pass
+    if n < 60:
+        print(f"⚠️ 样本窗不足：仅 {n} 个月度点（<60 月 / 5 年，非完整 10 年窗），分位仅供参考")
     if stats:
         valid = stats["total"] - stats["null"]
         print(f"点数 有效 {valid} / 总 {stats['total']}"
@@ -190,7 +205,8 @@ def main():
         method = entry.get("method") if a.metric == "pe_ttm" else None
         label = f"{(bundle.get('meta') or {}).get('code') or Path(a.path).stem} market_series.{a.metric}（月度）"
         report(label, pts, a.at, stats=stats, method=method,
-               contract=contract_pe(bundle) if method and method != "contract" else None)
+               contract=contract_pe(bundle) if method and method != "contract" else None,
+               as_of=(bundle.get("meta") or {}).get("as_of"))
         return
 
     with open(a.path, encoding="utf-8") as fh:

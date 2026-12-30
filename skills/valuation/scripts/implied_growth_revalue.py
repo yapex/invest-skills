@@ -78,7 +78,13 @@ def main():
     for tag, ni in [("TTM（注意脉冲余温）", a.ni_ttm), ("当年 E", a.ni_fwd), ("常态化（剔脉冲）", a.ni_norm)]:
         if ni:
             print(f"  {tag:24s} E={ni:8.1f} → 隐含 PE = {mkt/ni:6.1f}x")
-    print("  ⚠ TTM 远低于常态 PE = E 有毒（分母含一次性/脉冲），帐面便宜是幻觉")
+    ref_e = a.ni_norm if a.ni_norm else a.ni_fwd
+    if a.ni_ttm and ref_e and a.ni_ttm > ref_e * 1.15:
+        print(
+            f"  ⚠ TTM 远低于常态 PE = E 有毒"
+            f"（TTM {a.ni_ttm:.1f} 高出基数 {ref_e:.1f} 达 {(a.ni_ttm / ref_e - 1) * 100:.1f}%，"
+            f"分母含一次性/脉冲，帐面便宜可能是幻觉）"
+        )
 
     if not a.ni_fwd:
         print("\n（未传 --ni-fwd，跳过隐含增长反推）")
