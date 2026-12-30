@@ -290,4 +290,28 @@ def test_dcf_label_implied_growth_warning_and_pe_staleness(tmp_path: Path):
     assert "[STALE]" not in p_fresh.stdout
 
 
+def test_implied_growth_fallback_and_net_cash_help(tmp_path: Path):
+    p_help = subprocess.run(
+        [sys.executable, str(VAL_SCRIPTS / "implied_growth_revalue.py"), "--help"],
+        capture_output=True, text=True,
+    )
+    assert p_help.returncode == 0, p_help.stderr
+    assert "已乘 85%" in p_help.stdout
+
+    p_fb = subprocess.run(
+        [
+            sys.executable, str(VAL_SCRIPTS / "implied_growth_revalue.py"),
+            "--price", "200", "--shares", "10", "--ni-norm", "100",
+            "--excess-net-cash", "200", "--ladder", "160:低档,200:现价",
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_fb.returncode == 0, p_fb.stderr
+    assert "自动回退使用 --ni-norm = 100.00 亿" in p_fb.stdout
+    assert "经营估值 1,800 亿（超额净现金按已乘85%保守口径计）" in p_fb.stdout
+    assert "== 表2：DCF 反推隐含增长（NI₀ = 常态化 100.0 亿）==" in p_fb.stdout
+    assert "== 表3：价格阶梯" in p_fb.stdout
+    assert "低档" in p_fb.stdout and "现价" in p_fb.stdout
+
+
 
