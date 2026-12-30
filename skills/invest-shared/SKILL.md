@@ -1,6 +1,6 @@
 ---
 name: invest-shared
-version: 1.7.2
+version: 1.8.0
 description: >
   投资业务 skill（财报拆解 / 排雷 / 3R / G3）的基础共享层：标准字段字典、数据包契约与校验器、
   判断准则、估值口径。业务 skill 只声明需要哪些标准字段，不关心数据从哪来；
@@ -22,7 +22,7 @@ metadata:
 |---|---|
 | **核心契约与字典** | `standard-fields.json`（82 个原始科目唯一字典）、`data-bundle.md`（数据包契约）、`cloud-manifest.txt`（最小可移植子集清单） |
 | **共通原则与口径** | `analysis-principles/SKILL.md`（来源分级与共通判断/表达原则）、`attribution-protocol.md`（归因核验协议）、`valuation-params.md`（R1–R4 与净现金口径） |
-| **通用与预编译脚本引擎** | `scripts/{shared_locator,validate_bundle,bundle_io,market_base,report_lint,path_checker,requirements_diff}.py`、`scripts/{dossier_core,hydrate_core,compile_dossier,hydrate_report}.py` |
+| **通用与预编译脚本引擎** | `scripts/{shared_locator,validate_bundle,bundle_io,market_base,report_lint,path_checker,requirements_diff,run_logger,inspect_logs}.py`、`scripts/{dossier_core,hydrate_core,compile_dossier,hydrate_report}.py` |
 | **本机工作流配套**（不进 `cloud-manifest.txt`） | `paths.py`、`platform.toml`、`platform-adapters.md`、`gate-and-context.md`、`acceptance.md`、`archiving.md`、`charting.md`、`zg-evidence.md`、`invest-agent-rules.md`、`triage-checklist.md`、`triage-regression.md`、`textnorm.py`、`scripts/{triage_check,record_audit_metrics,check_sources,migrate_keys,check_env}.py` |
 
 ## 二、最短用法与字典硬规则

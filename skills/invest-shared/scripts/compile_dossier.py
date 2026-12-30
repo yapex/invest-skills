@@ -22,6 +22,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import bundle_io  # noqa: E402
 import dossier_core  # noqa: E402
+import run_logger  # noqa: E402
 
 RING_TO_SKILL: dict[str, str] = {
     "3r": "3r-framework",
@@ -41,6 +42,7 @@ def _run_validate_all(
     rings: Sequence[str],
     skills_root: Path,
     precalc_dir: Path,
+    logger: Optional[run_logger.RunLogger] = None,
 ) -> dict[str, Any]:
     results: dict[str, Any] = {}
     all_ok = True
@@ -50,14 +52,25 @@ def _run_validate_all(
         if not vm.is_file():
             results[ring] = {"ok": False, "returncode": 2, "output": f"missing {vm}"}
             all_ok = False
+            if logger is not None:
+                logger.emit(
+                    "validate.ring",
+                    level="ERROR",
+                    status="fail",
+                    reason_code="VALIDATION_FAILED",
+                    detail={"ring": ring, "returncode": 2, "error": f"missing {vm}"},
+                )
             continue
+        t_v = time.monotonic()
+        child_env = logger.child_env(os.environ) if logger is not None else dict(os.environ)
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run(
             [sys.executable, "-B", str(vm), str(bundle_path)],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            env=child_env,
         )
         ok = proc.returncode == 0
         if not ok:
@@ -67,6 +80,15 @@ def _run_validate_all(
             "returncode": proc.returncode,
             "output": (proc.stdout + "\n" + proc.stderr).strip(),
         }
+        if logger is not None:
+            logger.emit(
+                "validate.ring",
+                level="INFO" if ok else "ERROR",
+                status="ok" if ok else "fail",
+                reason_code="" if ok else "VALIDATION_FAILED",
+                duration_ms=(time.monotonic() - t_v) * 1000.0,
+                detail={"ring": ring, "returncode": proc.returncode, "ok": ok},
+            )
     payload = {"passed": all_ok, "rings": results}
     (precalc_dir / "validate_all.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -136,6 +158,7 @@ def compile_all(
     skills_root: Optional[Path] = None,
     use_cache: bool = True,
     wave1_inputs: Sequence[Path] = (),
+    log_file: Optional[Path] = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     sroot = skills_root or _SCRIPT_DIR.parents[1]
@@ -145,7 +168,15 @@ def compile_all(
 
     bundle_doc = bundle_io.load_bundle(bundle_path)
     meta = bundle_doc.get("meta") or {}
+    symbol = str(meta.get("code") or meta.get("symbol") or "").strip()
     eff_period = bundle_io.canonical_period(period or meta.get("data_through") or "") or str(meta.get("data_through") or "")
+    logger = run_logger.RunLogger(
+        layer="compile",
+        component="invest-shared.compile_dossier",
+        symbol=symbol,
+        period=eff_period,
+        log_file=log_file,
+    )
 
     norm_rings: list[str] = []
     for r in rings:
@@ -165,102 +196,167 @@ def compile_all(
         bundle_path, eff_period, materials_dir, norm_rings, peer_paths, extra_sig=extra_sig
     )
     cache_file = out_dir / ".compile_cache.json"
-    if use_cache and cache_file.is_file():
-        try:
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            if cached.get("cache_key") == cache_key and (out_dir / "dossier.json").is_file():
-                cached["cache_hit"] = True
-                cached["elapsed_sec"] = round(time.monotonic() - t0, 3)
-                return cached
-        except Exception:
-            pass
-
-    val_summary = _run_validate_all(bundle_path, norm_rings, sroot, precalc_dir)
-
-    dossier = dossier_core.build_shared_dossier(
-        bundle_path,
-        manifest_path=manifest_path,
-        materials_dir=materials_dir,
-        period=eff_period,
-        peer_paths=peer_paths,
-        focus=focus,
-    )
-    dossier_json_path = out_dir / "dossier.json"
-    dossier_md_path = out_dir / "dossier.md"
-    _preserve_escalated_evidence(dossier_json_path, dossier)
-    dossier_json_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
-    dossier_md_path.write_text(dossier_core.render_dossier_markdown(dossier), encoding="utf-8")
-
-    # Run risk-scan before 3r so precalc/risk_summary_for_3r.json feeds into brief_3r.md
-    ordered_rings = [r for r in ("risk-scan", "3r", "teardown") if r in norm_rings]
-    ring_outputs: dict[str, Any] = {}
-    for ring in ordered_rings:
-        skill = RING_TO_SKILL[ring]
-        compiler = sroot / skill / "scripts" / "compile_ring.py"
-        if not compiler.is_file():
-            ring_outputs[ring] = {"ok": False, "error": f"missing {compiler}"}
-            continue
-        cmd = [
-            sys.executable,
-            "-B",
-            str(compiler),
-            "--bundle",
-            str(bundle_path),
-            "--dossier",
-            str(dossier_json_path),
-            "--out-dir",
-            str(out_dir),
-            "--period",
-            eff_period,
-            "--json",
-        ]
-        if focus:
-            cmd.extend(["--focus", focus])
-        if ring == "teardown" and wave1_inputs:
-            cmd.extend(["--wave1-inputs", ",".join(str(p) for p in wave1_inputs)])
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
-        )
-        if proc.returncode != 0:
-            ring_outputs[ring] = {
-                "ok": False,
-                "returncode": proc.returncode,
-                "stderr": proc.stderr.strip(),
-                "stdout": proc.stdout.strip(),
-            }
-        else:
+    with logger.span("compile", detail={"rings": norm_rings, "use_cache": use_cache}) as span_ctx:
+        if use_cache and cache_file.is_file():
             try:
-                ring_outputs[ring] = json.loads(proc.stdout)
-            except ValueError:
-                ring_outputs[ring] = {"ok": True, "raw": proc.stdout.strip()}
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                if cached.get("cache_key") == cache_key and (out_dir / "dossier.json").is_file():
+                    cached["cache_hit"] = True
+                    cached["elapsed_sec"] = round(time.monotonic() - t0, 3)
+                    logger.emit(
+                        "compile.cache_hit",
+                        status="ok",
+                        reason_code="CACHE_HIT",
+                        duration_ms=(time.monotonic() - t0) * 1000.0,
+                        detail={"cache_key": cache_key[:16], "rings": norm_rings},
+                    )
+                    span_ctx["reason_code"] = "CACHE_HIT"
+                    span_ctx["metrics"] = {"cache_hit": True}
+                    return cached
+            except Exception:
+                pass
 
-    summary = {
-        "ok": val_summary["passed"] and all(v.get("ok") for v in ring_outputs.values()),
-        "cache_hit": False,
-        "cache_key": cache_key,
-        "period": eff_period,
-        "dossier_json": str(dossier_json_path),
-        "dossier_md": str(dossier_md_path),
-        "validation": val_summary,
-        "rings": ring_outputs,
-        "elapsed_sec": round(time.monotonic() - t0, 3),
-    }
-    if summary["ok"]:
-        cache_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    return summary
+        val_summary = _run_validate_all(bundle_path, norm_rings, sroot, precalc_dir, logger=logger)
+
+        t_dos = time.monotonic()
+        dossier = dossier_core.build_shared_dossier(
+            bundle_path,
+            manifest_path=manifest_path,
+            materials_dir=materials_dir,
+            period=eff_period,
+            peer_paths=peer_paths,
+            focus=focus,
+        )
+        dossier_json_path = out_dir / "dossier.json"
+        dossier_md_path = out_dir / "dossier.md"
+        _preserve_escalated_evidence(dossier_json_path, dossier)
+        dossier_json_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+        dossier_md_path.write_text(dossier_core.render_dossier_markdown(dossier), encoding="utf-8")
+        logger.emit(
+            "dossier.built",
+            status="ok",
+            duration_ms=(time.monotonic() - t_dos) * 1000.0,
+            metrics={"evidence_count": len(dossier.get("evidence_registry") or [])},
+        )
+
+        # Run risk-scan before 3r so precalc/risk_summary_for_3r.json feeds into brief_3r.md
+        ordered_rings = [r for r in ("risk-scan", "3r", "teardown") if r in norm_rings]
+        ring_outputs: dict[str, Any] = {}
+        for ring in ordered_rings:
+            skill = RING_TO_SKILL[ring]
+            compiler = sroot / skill / "scripts" / "compile_ring.py"
+            if not compiler.is_file():
+                ring_outputs[ring] = {"ok": False, "error": f"missing {compiler}"}
+                logger.emit(
+                    "compile.ring",
+                    level="ERROR",
+                    status="fail",
+                    reason_code="SUBPROCESS_FAILED",
+                    detail={"ring": ring, "error": f"missing {compiler}"},
+                )
+                continue
+            cmd = [
+                sys.executable,
+                "-B",
+                str(compiler),
+                "--bundle",
+                str(bundle_path),
+                "--dossier",
+                str(dossier_json_path),
+                "--out-dir",
+                str(out_dir),
+                "--period",
+                eff_period,
+                "--json",
+            ]
+            if focus:
+                cmd.extend(["--focus", focus])
+            if ring == "teardown" and wave1_inputs:
+                cmd.extend(["--wave1-inputs", ",".join(str(p) for p in wave1_inputs)])
+            t_r = time.monotonic()
+            c_env = logger.child_env(os.environ, parent_span=span_ctx["span_id"])
+            c_env["PYTHONDONTWRITEBYTECODE"] = "1"
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=c_env,
+            )
+            dur_r_ms = (time.monotonic() - t_r) * 1000.0
+            if proc.returncode != 0:
+                ring_outputs[ring] = {
+                    "ok": False,
+                    "returncode": proc.returncode,
+                    "stderr": proc.stderr.strip(),
+                    "stdout": proc.stdout.strip(),
+                }
+                logger.emit(
+                    "compile.ring",
+                    level="ERROR",
+                    status="fail",
+                    reason_code="SUBPROCESS_FAILED",
+                    duration_ms=dur_r_ms,
+                    detail={"ring": ring, "returncode": proc.returncode, "ok": False},
+                )
+            else:
+                try:
+                    ring_outputs[ring] = json.loads(proc.stdout)
+                except ValueError:
+                    ring_outputs[ring] = {"ok": True, "raw": proc.stdout.strip()}
+                r_ok = bool(ring_outputs[ring].get("ok"))
+                logger.emit(
+                    "compile.ring",
+                    level="INFO" if r_ok else "ERROR",
+                    status="ok" if r_ok else "fail",
+                    reason_code="" if r_ok else "SUBPROCESS_FAILED",
+                    duration_ms=dur_r_ms,
+                    detail={"ring": ring, "returncode": proc.returncode, "ok": r_ok},
+                )
+
+        summary = {
+            "ok": val_summary["passed"] and all(v.get("ok") for v in ring_outputs.values()),
+            "cache_hit": False,
+            "cache_key": cache_key,
+            "period": eff_period,
+            "dossier_json": str(dossier_json_path),
+            "dossier_md": str(dossier_md_path),
+            "validation": val_summary,
+            "rings": ring_outputs,
+            "elapsed_sec": round(time.monotonic() - t0, 3),
+        }
+        if summary["ok"]:
+            cache_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            span_ctx["level"] = "ERROR"
+            span_ctx["status"] = "fail"
+            span_ctx["reason_code"] = "VALIDATION_FAILED" if not val_summary["passed"] else "SUBPROCESS_FAILED"
+        span_ctx["metrics"] = {"cache_hit": False, "ring_count": len(ring_outputs)}
+        return summary
 
 
-def resolve_evidence_command(out_dir: Path, req_path: Path, materials_dir: Optional[Path]) -> dict[str, Any]:
+def resolve_evidence_command(
+    out_dir: Path,
+    req_path: Path,
+    materials_dir: Optional[Path],
+    *,
+    log_file: Optional[Path] = None,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
     dossier_path = out_dir / "dossier.json"
     if not dossier_path.is_file():
         raise FileNotFoundError(f"missing dossier.json in {out_dir}")
     dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
-    mat_raw = str(materials_dir or (dossier.get("meta") or {}).get("materials_dir") or "").strip()
+    meta = dossier.get("meta") or {}
+    logger = run_logger.RunLogger(
+        layer="compile",
+        component="invest-shared.compile_dossier",
+        symbol=str(meta.get("code") or meta.get("symbol") or ""),
+        period=str(meta.get("period") or ""),
+        log_file=log_file,
+    )
+    mat_raw = str(materials_dir or meta.get("materials_dir") or "").strip()
     if not mat_raw:
         raise ValueError("materials_dir is required to resolve evidence requests")
     mat_dir = Path(mat_raw)
@@ -275,6 +371,14 @@ def resolve_evidence_command(out_dir: Path, req_path: Path, materials_dir: Optio
         (out_dir / "dossier.md").write_text(dossier_core.render_dossier_markdown(dossier), encoding="utf-8")
     supp_path = out_dir / "evidence_supplement.md"
     supp_path.write_text(_format_supplement_markdown(added), encoding="utf-8")
+    logger.emit(
+        "resolve_evidence",
+        status="ok",
+        reason_code="NEED_EVIDENCE",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        metrics={"request_count": len(requests), "added_count": len(added)},
+        detail={"supplement_md": str(supp_path)},
+    )
     return {"ok": True, "added_count": len(added), "added": added, "supplement_md": str(supp_path)}
 
 
@@ -292,15 +396,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--skills-root", default=None, help="Override skills root directory")
     ap.add_argument("--no-cache", action="store_true", help="Ignore existing .compile_cache.json")
     ap.add_argument("--resolve-evidence", default=None, help="JSON path of need_evidence requests to batch-slice")
+    ap.add_argument("--log-file", default=None, help="Optional JSONL event log file path (overrides INVEST_LOG_FILE)")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
     args = ap.parse_args(argv)
 
     out_dir = Path(args.out_dir).expanduser().resolve()
+    log_path = Path(args.log_file).expanduser().resolve() if args.log_file else None
     if args.resolve_evidence:
         res = resolve_evidence_command(
             out_dir,
             Path(args.resolve_evidence).expanduser().resolve(),
             Path(args.materials_dir).expanduser().resolve() if args.materials_dir else None,
+            log_file=log_path,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else f"Added {res['added_count']} evidence blocks -> {res['supplement_md']}")
         return 0
@@ -320,6 +427,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skills_root=_resolve_skills_root(args.skills_root),
         use_cache=not args.no_cache,
         wave1_inputs=[Path(x.strip()).expanduser().resolve() for x in args.wave1_inputs.split(",") if x.strip()],
+        log_file=log_path,
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))

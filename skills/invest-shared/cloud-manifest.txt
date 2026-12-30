@@ -13,3 +13,4 @@ scripts/requirements_diff.py
 scripts/market_base.py
 scripts/path_checker.py
 scripts/report_lint.py
+scripts/run_logger.py
