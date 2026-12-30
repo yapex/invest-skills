@@ -17,7 +17,7 @@ import statistics
 import sys
 
 # 统一数据包读取 / FY 序列 / 字段优先级。保留 by_annual/pick/num 符号，兼容外部 `from gold_content import ...`。
-from _common import YI, by_annual, fy, latest, latest_close, market_series, num, pick, pick_value, quote_currency, year_end_close, load_bundle  # noqa: F401
+from _common import YI, by_annual, fy, latest, latest_close, market_series, num, pick, pick_value, quote_currency, series, year_end_close, load_bundle  # noqa: F401
 from _common import currency_unit_suffix, get_market_spec, normalize_market
 
 CAPEX_KEYS = ["capital_expenditure"]              # 直接科目；缺则投资净流出代理
@@ -48,9 +48,11 @@ def main():
     spec = get_market_spec(market)
     ccy = meta.get("currency") or spec["default_currency"]
     shares = a.shares
+    shares_src = 'CLI --shares' if a.shares is not None else ''
     if shares is None:
-        _, sh = latest(b, "total_shares")
-        shares = sh
+        sh_p, shares = latest(b, "total_shares")
+        if shares is not None:
+            shares_src = str(sh_p)
     mv_base = None
     if a.mv_base:
         y, v = a.mv_base.split(":"); mv_base = (y, float(v))
@@ -185,6 +187,22 @@ def main():
     np_sum = sum(t['np'] for t in table.values())
     dip_sum = sum(abs(v) / YI for v in divs.values())
     print(f'\n[旧口径·仅供交叉参考] 累计归母净利 {np_sum:,.0f}{unit}; 净利口径留存≈{np_sum - dip_sum:,.0f}{unit}(虚高幅度随非现金项占比而异, 勿用于3.5判卷)')
+    if years:
+        y_end = str(years[-1])
+        c_end_peek, _ = year_end_close(b, y_end)
+        fy_shares = fy(b, "total_shares")
+        y_end_int = int(y_end)
+        if a.shares is None:
+            if c_end_peek is not None and fy_shares.get(y_end_int) is not None:
+                shares = fy_shares[y_end_int]
+                shares_src = f'FY{y_end}'
+            elif shares is None and fy_shares.get(y_end_int) is not None:
+                shares = fy_shares[y_end_int]
+                shares_src = f'FY{y_end}'
+            elif shares is None:
+                ts_all = [(p, v) for p, v in series(b, "total_shares") if v is not None]
+                if ts_all:
+                    shares_src, shares = str(ts_all[-1][0]), ts_all[-1][1]
     if shares and years:
         # 3.5 市值端：起点市值用 --mv-base 显式传参；终点市值优先 market_series 财年末/年末收盘，序列够不到时用最新收盘[推算]
         mv_end = None; mv_end_note = ''
@@ -203,6 +221,8 @@ def main():
                 if px_ccy:
                     quote_ccy = str(px_ccy).upper()
                 mv_end_note = f'{y_end}{end_lbl}不在行情序列窗内，改用现价{c_end}({px_date})[推算]'
+        if shares_src and a.shares is None:
+            mv_end_note = f'{mv_end_note}，股本来源 {shares_src}'
         if c_end is not None:
             report_ccy = str(ccy).upper()
             cross_ccy = bool(quote_ccy and report_ccy and quote_ccy != report_ccy)

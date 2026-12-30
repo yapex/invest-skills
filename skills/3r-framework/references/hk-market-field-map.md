@@ -20,3 +20,10 @@
 - PDF 转档缺现金表时按「**五年财务概要页 → MD&A 叙述段 → 结构化序列交叉核对**」降级并标来源；
 - 股本回附注检索 `已發行股份總數為` 并标基准日，注销回购企业逐期更新（坑点 36）；
 - 年报文件按所属财年 `_{FY年}_an` 命名，禁用披露年（坑点 22）。
+
+## 4. 港股双币种与繁体检索速查
+
+- `gold_content.py <bundle.json> --shares <总股本(股)> --fx <HKD→报表币种> --mv-base <起始年:市值亿>`
+- `dcf_scenario.py <基数亿报表币种> --shares <亿股> --fx <HKD→报表币种> --price <现价HKD> --rf <10Y国债> --certainty normal --payout <总回报率>`
+- `buyback_percentile.py <bundle.json> --buyback-file <流水.json>`（`amount` 须为**基本货币单位**元/港元，非百万或亿元）
+- `filings_grep.py` / `txt_table_windows.py` 必传繁体词族（如 `資本開支|預付款項|回購|非流動負債|股息`）

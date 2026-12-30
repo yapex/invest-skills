@@ -1094,5 +1094,24 @@ def test_dcf_scenario_r4_sell_line_total_payout_and_hold_floor():
         assert "已触发" not in out, out
 
 
+def test_gold_content_falls_back_to_fy_total_shares_when_data_through_missing(tmp_path):
+    """data_through（如 FY2026Q3）缺 total_shares 但 FY2025 有值时，--mv-base 仍应正常产出留存$1 与 MOIC。"""
+    b = json.loads(SAMPLE_BUNDLE.read_text(encoding="utf-8"))
+    fys = sorted(k for k in b["fields"]["parent_net_profit"]["values"] if k.startswith("FY") and len(k) == 6)
+    last_fy = fys[-1]
+    b["meta"]["data_through"] = "FY2026Q3"
+    ts_vals = b["fields"].get("total_shares", {}).get("values", {})
+    ts_vals.pop("FY2026Q3", None)
+    ts_vals[last_fy] = {"value": 1e9, "source": {"tier": "L1", "provider": "t"}}
+    b["fields"]["total_shares"] = {"unit": "shares", "values": ts_vals}
+    p = tmp_path / "missing_q3_shares.json"
+    p.write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
+    out = out_of(SCRIPTS / "gold_content.py", str(p), "--mv-base", f"{fys[0][2:]}:100")
+    assert "跳过市值端计算" not in out
+    assert "留存$1(FCF主口径)" in out
+    assert "MOIC" in out
+
+
+
 
 

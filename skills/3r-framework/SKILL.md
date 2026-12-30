@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.5.0
+version: 3.5.1
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -22,9 +22,9 @@ description: >
 ## 二、执行流程（6 步）
 
 1. **标的与查库**：规范码 `sh600519`/`hk00700`/`usAAPL`（日股见 `references/japan-market-data.md`）；查旧档见 `references/local-orchestration.md` §1，有快照先走 `adapters/triage-refresh.md`。
-2. **契约预检与六计算器**（禁手抄）：`python3 scripts/run_3r_check.py <bundle.json>`（先调 `scripts/validate_market.py`，再串跑 `scripts/consistency.py`、`scripts/pricing_power.py`、`scripts/gold_content.py`、`scripts/shareholder_return.py`、`scripts/roiic.py`、`scripts/pe_percentile.py`，末附康姆斯 15× 校验）。按需补跑 `scripts/capital_allocation.py`、`scripts/market_position.py`（内置 `scripts/data/restated.json`）、`scripts/buyback_percentile.py`、`scripts/annual_cf_extract.py` 或 `scripts/annual_series_extract.py`。
+2. **契约预检与六计算器**（禁手抄）：`python3 scripts/run_3r_check.py <bundle.json>`（先调 `scripts/validate_market.py`，再串跑 `scripts/consistency.py`、`scripts/pricing_power.py`、`scripts/gold_content.py`、`scripts/shareholder_return.py`、`scripts/roiic.py`、`scripts/pe_percentile.py`，末附康姆斯 15× 校验）。按需补跑 `scripts/capital_allocation.py`、`scripts/market_position.py`（内置 `scripts/data/restated.json`；单包缺同行数据包时改用公开 L1 财报手核并注结构差异）、`scripts/buyback_percentile.py`、`scripts/annual_cf_extract.py` 或 `scripts/annual_series_extract.py`。
 3. **主线估值**：常态主线跑 `scripts/dcf_scenario.py` 与 `scripts/implied_growth_revalue.py`（及 `scripts/combs_fcf_screen.py`）；重资产/周期/公用事业/烟蒂触发 `adapters/heavy-asset-g3.md`（`scripts/g3_valuation.py`）。以上估值脚本真源在同级 `../valuation/scripts/`，本目录保留薄代理。
-4. **L1 原文与电话会**：用 `scripts/filings_grep.py`、`scripts/txt_table_windows.py` 核近 2–4 期年报/电话会（提价与 ASP、未来 2–3 年 CapEx 指引——**未查纪要禁拍脑袋写悲观情景**、战略承诺兑现、分红回购与 SBC）；美港股 10-K 极少写错认词族，不作否决依据。
+4. **L1 原文与电话会**：用 `scripts/filings_grep.py`、`scripts/txt_table_windows.py` 核近 2–4 期年报/电话会（港股用繁体词族，见 `references/hk-market-field-map.md`；核提价与 ASP、未来 2–3 年 CapEx 指引——**未查纪要禁拍脑袋写悲观情景**、战略承诺兑现、分红回购与 SBC）；美港股 10-K 极少写错认词族，不作否决依据。
 5. **排雷联动与定级**：净现比持续 `<0.7`、应收或商誉异常联动 `../risk-scan/SKILL.md`；汇总 2×2 总表、定级、买入区间与卖出三线。
 6. **成文、验收与归档**：按需出图（`templates/charts/build_pe_series.py` + `templates/charts/render_charts.py`），跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`（交付 HTML 加 `--html` 查 `W1-HTML`），再按 `references/local-orchestration.md` §4 用 `scripts/snapshot_3r.py` 沉淀快照。
 
@@ -36,7 +36,7 @@ description: >
 | **B1** | 需求长青与抹掉测试 | 10 年营收无结构性衰败；**客户侧抹掉测试**：明天抹掉它，需求是否仍在、客户能否无痛被无缝补位 | `consistency.py` / **无缝补位 = ❌** |
 | **B2** | 护城河战史与鱼塘 | **进攻者侧等额资金绝望测试**（钱买不到的死结）+ 四形态至少一真 + 双向战史与侵略者经济账 + 鱼塘双份额与头号竞品 4 指标（`references/competitive-history-research.md`） | `market_position.py` |
 | **B3** | **提价权压力测试** | 正向/隐性结构提价、毛销差（US 用 SG&A）、压货、成本剪刀差与压力年抗跌 → `A/B/C 级` 或行业豁免（`references/pricing-power-crisis-test.md`） | **`pricing_power.py` + `Q1`** |
-| **B4** | 自由现金流转化 | 10 年 `OCF/归母净利 ≥ 0.8` 且 `CapEx/净利 ≤ 50%`（港股现金两行合计）；持续 `<0.7` 踢去排雷 | `gold_content.py` |
+| **B4** | 自由现金流转化 | 10 年 `OCF/归母净利 ≥ 0.8` 且 `CapEx/净利 ≤ 50%`（港股现金两行合计）；持续 `<0.7` 踢去排雷；十年达标但最新期现重资本/FCF 拐点时评 ⚠️ 并审慎定级「合格」 | `gold_content.py` |
 | **B5** | 资本复利引擎 | 10 年 ROIC 与双口径 ROE `>15%`；`ROIIC` 形态判档（波动 `>±30%` 传 `--np-file` 清噪）；拆利润率 vs 周转率归因 | `roiic.py` + `gold_content.py` |
 | **B6** | 护城河侵蚀因子 | 列出 2–3 股最致命结构力量，每条绑季度指标与 `H1–H5` 阈值 | 直连 `Q3` |
 | **P1** | **10 年资本配置总账** | FCF 五分账（再投 / 并购商誉与含商誉 ROIC / CFF 实付分红 / 真注销回购、股本缩减、SBC 与买点分位 / 举债撑回购判定）+ **留存 $1 ≥ $1 市值** + 股东总账 MOIC；**禁单季切片替十年总账** | `capital_allocation.py` `gold_content.py` `shareholder_return.py` `buyback_percentile.py` + **`Q2`** |
@@ -44,7 +44,7 @@ description: >
 | **V1** | **Right Price** | 常态化扣非/扣 SBC 基数；R1 税后超额净现金加回（利息去重）；保守三情景 DCF（`r ≥ 10Y国债+溢价`）+ Reverse DCF 隐含 10 年 g + 康姆斯 15× 校验（超出须写护城河溢价理由）+ 10 年 PE 分位（`>70%` 收紧、`>90%` 禁买） | `dcf_scenario.py` `implied_growth_revalue.py` `pe_percentile.py` `combs_fcf_screen.py` + **`V1`** |
 
 - **2×2 总表与四档定级**：开篇表列 `维度（存在性/独占与提价/含金量与回报/Right People）｜核心判语｜等级（✅/⚠️/❌）｜关键数字证据｜证伪条件与时点`。定级：**优秀**（B1–B5 无 ❌、最多单一可控 ⚠️ + People 无红旗，`high` 折扣 20%/30%）｜**合格**（B1–B3 稳固无 ❌，`normal` 折扣 30%/35%）｜**观察**（独占存疑或配置转坏未实锤）｜**剔除**（M0/B1/P2 否决）。
-- **反后视镜降档闸门（≥2/3 项必降「观察」）**：首期 `T0` 即使历史指标亮眼，若同时命中 ≥2 项禁评「优秀」（B1–B3 禁全绿）：① 近 3 年营收增速连降且最新完整财年物理量停滞或转负；② 核心市场遇管制/清单且存货明显高企（周转显著下滑）；③ 强依赖政府/大 B 预算、应收高企或净占款扩大且毛销差较峰值回落 `≥4pp`。
+- **反后视镜降档闸门（≥2/3 项必降「观察」）**：首期 `T0` 即使历史指标亮眼，若同时命中 ≥2 项禁评「优秀」（B1–B3 禁全绿）：① 近 3 年营收增速连降且最新完整财年物理量停滞或转负；② 核心市场遇管制/清单且存货明显高企（周转显著下滑；轻资产/AI 平台可将大额算力预付款视同存货资金锁定风险提示）；③ 强依赖政府/大 B 预算、应收高企或净占款扩大且毛销差较峰值回落 `≥4pp`。
 - **商业模式盲测降档**：① 单品脉冲/一次性治愈疗程且渗透见顶、主力专利剩余 `<5` 年 → 禁评「优秀/合格」；② 按人头工时或年度比稿、缺乏高转换成本的企服 → 最高评「观察」并收紧折扣。
 - **卖出三线**：① **红线价**（触发 `H1–H5` 或回报低于宽基 6–8%）② **逻辑坏**（壁垒/提价破产）③ **极端高估**（3 年 IRR 换仓线含 1.35×/1.25× 保护下限 vs 50PE/1.5×V3 泡沫线取低轨）及更优替代。
 

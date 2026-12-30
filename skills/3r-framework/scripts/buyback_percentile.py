@@ -86,7 +86,7 @@ def percentile_of(seq_pes, pe):
 def main():
     ap = argparse.ArgumentParser(description="3R People #2 回购价位分位记分卡（吃数据包 + 回购流水）")
     ap.add_argument("bundle", help="数据包 bundle.json（须含 market_series.pe_ttm）")
-    ap.add_argument("--buyback-file", dest="buyback_file", required=True, help="回购流水 JSON [{date, amount, price}]")
+    ap.add_argument("--buyback-file", dest="buyback_file", required=True, help="回购流水 JSON [{date, amount, price}]（amount 单位为成交额基本单位：元/港元/美元，非百万或亿元）")
     ap.add_argument("--start", default=None, help="回购查询起点（默认近10年）")
     ap.add_argument("--end", default=None)
     args = ap.parse_args()

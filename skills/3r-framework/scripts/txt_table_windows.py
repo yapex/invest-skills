@@ -16,6 +16,8 @@ for path in args.files:
     lines = open(path).read().split("\n")
     print(f"########## {path} ##########")
     hits = [i for i, ln in enumerate(lines) if kw.search(ln)]
+    if not hits:
+        print("（未命中关键词；港股年报请使用繁体词族，如 資本開支|預付款項|回購）")
     shown = set()
     for i in hits:
         if any(abs(i - s) < args.window for s in shown):
