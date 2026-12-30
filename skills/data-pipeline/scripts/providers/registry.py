@@ -29,7 +29,7 @@ DOMAIN_CHAINS: dict[str, list[str]] = {
     "quote": ["westock", "tencent_qt", "sina", "hithink", "ifind_mcp"],
     "kline": ["westock", "tencent_kline", "sina_us_kline", "hithink", "ifind_mcp"],
     "filings": ["cninfo", "hkex", "sec_edgar", "westock"],
-    "events": ["westock"],
+    "events": ["cninfo", "hkex", "sec_edgar", "westock"],
     "research": ["westock"],
     "transcript": ["transcript"],
     "fx": ["fx_direct"],

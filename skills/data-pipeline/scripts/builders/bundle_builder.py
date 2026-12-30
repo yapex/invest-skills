@@ -57,6 +57,40 @@ def _requirements_path(skill_name: str, market: str) -> Optional[Path]:
     return fallback if fallback.is_file() else None
 
 
+def _fetch_events_envelope(
+    engine: FallbackEngine,
+    canon: str,
+    mkt: str,
+) -> Optional[Envelope]:
+    """Fetch full L1 announcement events (CNINFO/HKEX/SEC EDGAR -> westock fallback)
+    and best-effort merge CN westock risk_events when primary source is cninfo.
+    """
+    ev_env = _safe_fetch(engine, "events", canon, limit=150, days=540)
+    if (
+        mkt == "cn"
+        and ev_env is not None
+        and ev_env.provider == "cninfo"
+        and isinstance(ev_env.data, dict)
+        and not ev_env.data.get("risk_events")
+        and "westock" in engine.providers
+    ):
+        ws_env = _safe_fetch(_engine_for(engine, "events", "westock"), "events", canon, limit=30)
+        if ws_env is not None and isinstance(ws_env.data, dict) and ws_env.data.get("risk_events"):
+            merged_data = dict(ev_env.data)
+            merged_data["risk_events"] = list(ws_env.data["risk_events"])
+            ev_env = Envelope(
+                domain=ev_env.domain,
+                symbol=ev_env.symbol,
+                provider=ev_env.provider,
+                data=merged_data,
+                as_of=ev_env.as_of,
+                ccy=ev_env.ccy,
+                degraded_from=list(ev_env.degraded_from),
+                notes=list(ev_env.notes) + ["已合并 westock 风险事件(risk_events)"],
+            )
+    return ev_env
+
+
 def _safe_fetch(engine: FallbackEngine, domain: str, symbol: str, **params: Any) -> Optional[Envelope]:
     try:
         return engine.get(domain, symbol, **params)
@@ -1265,7 +1299,7 @@ def build_bundle(
         fin_fut = pool.submit(_fetch_financials_envelopes, eng, canon, years=years)
         quote_fut = pool.submit(_safe_fetch, eng, "quote", canon)
         kline_fut = pool.submit(_fetch_kline_incremental, eng, canon, kline_limit)
-        events_fut = pool.submit(_safe_fetch, eng, "events", canon)
+        events_fut = pool.submit(_fetch_events_envelope, eng, canon, mkt)
         profile_fut = pool.submit(_safe_fetch, eng, "profile", canon)
         fx_fut = (
             pool.submit(_extract_fx_rate, eng, qccy, anticipated_report_ccy)

@@ -46,7 +46,7 @@ def build_manifest(
             "provider": ev_dict.get("provider"),
             "as_of": ev_dict.get("as_of"),
             "notices": list(ev_data.get("notices") or ev_data.get("notice") or []),
-            "risks": list(ev_data.get("risks") or ev_data.get("risk") or []),
+            "risks": list(ev_data.get("risks") or ev_data.get("risk_events") or ev_data.get("risk") or []),
         }
 
     ir_payload: dict[str, Any] = {"filings": [], "transcripts": []}

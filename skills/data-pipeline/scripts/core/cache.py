@@ -27,7 +27,7 @@ KEY_PARAMS: dict[str, tuple[str, ...]] = {
     "derived": ("years", "period", "provider"),
     "quote": ("provider",),
     "kline": ("start", "end", "fq", "limit", "provider"),
-    "events": ("limit", "start", "end", "kind", "provider"),
+    "events": ("limit", "days", "start", "end", "kind", "provider"),
     "research": ("limit", "period", "provider"),
     "fx": ("date", "provider"),
     "profile": ("provider",),

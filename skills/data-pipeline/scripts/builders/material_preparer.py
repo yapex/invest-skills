@@ -687,6 +687,7 @@ def _prepare_notices(
             canon,
             refresh=refresh,
             limit=max(1, int(notice_limit)),
+            days=540,
         )
         items = _extract_notice_items(ev_env.data)
         payload = {
@@ -1137,7 +1138,7 @@ def prepare_materials(
     scope: str = "recent",
     include_transcript: bool = True,
     include_notices: bool = True,
-    notice_limit: int = 30,
+    notice_limit: int = 150,
     refresh: bool = False,
     max_workers: int = 4,
     with_bundle: bool = True,

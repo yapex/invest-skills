@@ -710,7 +710,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--latest-only", action="store_true", help="Prepare only latest annual + latest periodic + transcript/notices")
     p_prep.add_argument("--no-transcript", action="store_true", help="Skip earnings call transcript download")
     p_prep.add_argument("--no-notices", action="store_true", help="Skip announcement index and CN key notices")
-    p_prep.add_argument("--notice-limit", type=int, default=30, help="Max recent notices in notices_index.json")
+    p_prep.add_argument("--notice-limit", type=int, default=150, help="Max recent notices in notices_index.json")
     p_prep.add_argument("--refresh", action="store_true", help="Bypass local caches and force re-download")
     p_prep.add_argument("--workers", type=int, default=4, help="Concurrent worker count (US capped at 2)")
     p_prep.add_argument(

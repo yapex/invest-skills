@@ -126,7 +126,7 @@ class HkexProvider:
         self.store = store or IrMaterialsStore(self.config.ir_root)
 
     def supports(self, domain: str, symbol: str) -> bool:
-        if domain != "filings":
+        if domain not in ("filings", "events"):
             return False
         try:
             return market_code(symbol) == "hk"
@@ -246,9 +246,68 @@ class HkexProvider:
         matches.sort(key=lambda p: (1 if p.suffix.lower() == ".md" else 0, p.stat().st_mtime, p.name))
         return matches[-1]
 
+    def _fetch_events(self, canon: str, params: dict[str, Any]) -> Envelope:
+        bare = bare_code(canon)
+        days = max(1, int(params.get("days") or 540))
+        limit = max(1, int(params.get("limit") or 150))
+        today = datetime.date.today()
+        end_dt = datetime.date.fromisoformat(str(params.get("end"))[:10]) if params.get("end") else today
+        start_dt = (
+            datetime.date.fromisoformat(str(params.get("start"))[:10])
+            if params.get("start")
+            else (end_dt - datetime.timedelta(days=days))
+        )
+        stock_id = self._get_stock_id(bare)
+        if not stock_id:
+            raise RuntimeError(f"HKEX stockId lookup failed for {canon} (code={bare})")
+        docs = self._search(stock_id, start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d"))
+        notices: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for doc in docs:
+            title = str(doc.get("title") or "").strip()
+            link = str(doc.get("link") or "").strip()
+            if not title:
+                continue
+            if any(ex in title for ex in EXCLUDE_MARKERS):
+                continue
+            iso = self._iso_date_from_hkex(doc.get("date", "")) or end_dt.isoformat()
+            url = link if link.startswith("http") else (f"https://www1.hkexnews.hk{link}" if link else "")
+            dkey = (url or title, iso)
+            if dkey in seen:
+                continue
+            seen.add(dkey)
+            notices.append(
+                {
+                    "id": "",
+                    "symbol": canon,
+                    "title": title,
+                    "time": f"{iso} 00:00:00",
+                    "url": url,
+                    "source": "hkex",
+                }
+            )
+        if not notices:
+            raise RuntimeError(f"No HKEX announcements found for {canon} ({start_dt}..{end_dt})")
+        notices.sort(key=lambda x: x["time"], reverse=True)
+        notices = notices[:limit]
+        return Envelope(
+            domain="events",
+            symbol=canon,
+            provider=self.name,
+            data={"notices": notices},
+            as_of=notices[0]["time"][:10],
+            ccy="HKD",
+            notes=[f"港交所披露易 L1 公告窗口 {start_dt}..{end_dt}（共 {len(notices)} 条）"],
+        )
+
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+        if domain == "events":
+            canon = canonical_symbol(symbol)
+            if market_code(canon) != "hk":
+                raise CallerError(f"HkexProvider only supports HK symbols, got {canon!r}")
+            return self._fetch_events(canon, params)
         if domain != "filings":
-            raise CallerError(f"HkexProvider only supports domain='filings', got {domain!r}")
+            raise CallerError(f"HkexProvider only supports domain='filings'/'events', got {domain!r}")
 
         canon = canonical_symbol(symbol)
         if market_code(canon) != "hk":

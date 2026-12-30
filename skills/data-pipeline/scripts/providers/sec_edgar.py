@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -21,6 +22,27 @@ MIN_SIZE_10Q = 60_000
 
 _ANNUAL_FORMS: tuple[str, ...] = ("10-K", "20-F")
 _QUARTERLY_FORMS: tuple[str, ...] = ("10-Q",)
+_EVENT_MATERIAL_FORMS: frozenset[str] = frozenset(
+    {
+        "8-K", "8-K/A", "DEF 14A", "DEFA14A", "PRE 14A",
+        "10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "6-K", "6-K/A",
+        "SC 13D", "SC 13D/A", "SC 13G", "SC 13G/A",
+        "S-3", "S-3ASR", "S-4", "NT 10-K", "NT 10-Q",
+    }
+)
+_INSIDER_FORMS: frozenset[str] = frozenset({"4", "4/A", "144"})
+_ITEM_8K_LABELS: dict[str, str] = {
+    "1.01": "重大协议",
+    "1.02": "协议终止",
+    "2.01": "并购处置",
+    "2.02": "业绩发布",
+    "2.05": "重组裁员",
+    "2.06": "重大减值",
+    "4.01": "变更审计师",
+    "4.02": "财报不可信赖",
+    "5.02": "高管/董事变动",
+    "8.01": "其他重大事件",
+}
 
 
 def _sanitize_name(text: str, max_len: int = 30) -> str:
@@ -72,7 +94,7 @@ class SecEdgarProvider:
         }
 
     def supports(self, domain: str, symbol: str) -> bool:
-        if domain != "filings":
+        if domain not in ("filings", "events"):
             return False
         try:
             return market_code(symbol) == "us"
@@ -235,9 +257,108 @@ class SecEdgarProvider:
             return self.store.html_to_txt(html_path, txt_path)
         return txt_path
 
+    def _fetch_events(self, canon: str, params: dict[str, Any]) -> Envelope:
+        ticker = bare_code(canon)
+        cik = self._lookup_cik(ticker)
+        if not cik:
+            raise RuntimeError(f"SEC EDGAR CIK lookup failed for ticker {ticker!r}")
+        days = max(1, int(params.get("days") or 540))
+        limit = max(1, int(params.get("limit") or 120))
+        today = datetime.date.today()
+        end_iso = str(params.get("end") or today.isoformat())[:10]
+        start_iso = str(params.get("start") or (today - datetime.timedelta(days=days)).isoformat())[:10]
+
+        raw_main = http_get(
+            f"https://data.sec.gov/submissions/CIK{cik}.json",
+            headers=self._headers(),
+            timeout=30.0,
+            use_proxy=bool(self.config.proxy),
+            proxy=self.config.proxy,
+        )
+        main = json.loads(raw_main)
+        recent = ((main.get("filings") or {}).get("recent") or {}) if isinstance(main, dict) else {}
+        forms = recent.get("form") or []
+        n = len(forms)
+        fdates = recent.get("filingDate") or [""] * n
+        rdates = recent.get("reportDate") or [""] * n
+        accs = recent.get("accessionNumber") or [""] * n
+        docs = recent.get("primaryDocument") or [""] * n
+        descs = recent.get("primaryDocDescription") or [""] * n
+        items_list = recent.get("items") or [[] for _ in range(n)]
+
+        material: list[dict[str, Any]] = []
+        insider: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        cik_int = int(cik)
+
+        for idx in range(n):
+            frm = str(forms[idx] or "").strip().upper()
+            fdate = str(fdates[idx] or "")[:10]
+            if not fdate or fdate < start_iso or fdate > end_iso:
+                continue
+            acc = str(accs[idx] or "").strip()
+            if not acc or acc in seen:
+                continue
+            is_material = frm in _EVENT_MATERIAL_FORMS
+            is_insider = frm in _INSIDER_FORMS
+            if not (is_material or is_insider):
+                continue
+            if is_insider and len(insider) >= 5:
+                continue
+            seen.add(acc)
+            doc = str(docs[idx] or "").strip()
+            desc = str(descs[idx] or "").strip()
+            raw_items = items_list[idx] if idx < len(items_list) else []
+            item_codes = [str(it).strip() for it in (raw_items if isinstance(raw_items, list) else []) if str(it).strip()]
+            title = f"{frm} - {desc}" if desc else frm
+            if item_codes:
+                labeled = [
+                    f"{code}({_ITEM_8K_LABELS[code]})" if code in _ITEM_8K_LABELS else code
+                    for code in item_codes
+                ]
+                title = f"{title} [Items: {', '.join(labeled)}]"
+            acc_nodash = acc.replace("-", "")
+            url = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/{doc}" if doc else ""
+            rec = {
+                "id": acc,
+                "symbol": canon,
+                "form": frm,
+                "title": title,
+                "time": fdate,
+                "report_date": str(rdates[idx] or "")[:10],
+                "items": item_codes,
+                "url": url,
+                "source": "sec_edgar",
+            }
+            if is_material:
+                material.append(rec)
+            else:
+                insider.append(rec)
+
+        combined = material + insider
+        if not combined:
+            raise RuntimeError(f"No SEC EDGAR events found for {canon} ({start_iso}..{end_iso})")
+
+        combined.sort(key=lambda x: (x["time"], 1 if x["form"] in _EVENT_MATERIAL_FORMS else 0), reverse=True)
+        combined = combined[:limit]
+        return Envelope(
+            domain="events",
+            symbol=canon,
+            provider=self.name,
+            data={"notices": combined},
+            as_of=combined[0]["time"][:10],
+            ccy="USD",
+            notes=[f"SEC EDGAR L1 重大申报窗口 {start_iso}..{end_iso}（重大 {len(material)} 条，附最新内部人 {len(insider)} 条）"],
+        )
+
     def fetch(self, domain: str, symbol: str, **params: Any) -> Envelope:
+        if domain == "events":
+            canon = canonical_symbol(symbol)
+            if market_code(canon) != "us":
+                raise CallerError(f"SecEdgarProvider only supports US symbols, got {canon!r}")
+            return self._fetch_events(canon, params)
         if domain != "filings":
-            raise CallerError(f"SecEdgarProvider only supports domain='filings', got {domain!r}")
+            raise CallerError(f"SecEdgarProvider only supports domain='filings'/'events', got {domain!r}")
 
         canon = canonical_symbol(symbol)
         if market_code(canon) != "us":
