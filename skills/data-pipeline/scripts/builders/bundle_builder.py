@@ -26,6 +26,7 @@ from core.engine import FallbackEngine
 from core.protocol import Envelope
 from core.symbols import bare_code, canonical_symbol, default_currency, market_code
 from providers.registry import build_engine, financials_chain
+from providers.transcript import promote_raw_transcripts
 from storage.invest_db import InvestDbStore
 from storage.ir_materials import IrMaterialsStore
 
@@ -989,11 +990,20 @@ def _has_transcript_for_period(
     bio: Any,
 ) -> bool:
     target_canon = bio.canonical_period(data_through) or data_through
+    m_fy = target_canon.startswith("FY") and len(target_canon) == 6 and target_canon[2:].isdigit()
+    aliases = {target_canon}
+    if m_fy:
+        aliases.add(f"{target_canon}Q4")
+    elif target_canon.endswith("Q4") and len(target_canon) == 8:
+        aliases.add(target_canon[:6])
     for item in transcript_index:
+        if item.get("valid") is False:
+            continue
         p = item.get("period")
         if not p:
             continue
-        if (bio.canonical_period(str(p)) or str(p)) == target_canon:
+        cp = bio.canonical_period(str(p)) or str(p)
+        if cp in aliases:
             return True
     return False
 
@@ -1593,6 +1603,13 @@ def build_bundle(
     # 10. L1.5 earnings call transcript auto-fetch & section indexing
     transcript_idx: list[dict[str, Any]] = []
     if ir is not None:
+        promoted = promote_raw_transcripts(
+            ir.transcript_dir(canon), symbol=canon, target_period=data_through
+        )
+        if promoted:
+            fallback_notes.append(
+                f"从 raw/ 晋升电话会逐字稿: {', '.join(Path(x['to']).name for x in promoted)}"
+            )
         transcript_idx = index_transcripts(ir, canon)
         if auto_fetch_transcript and not _has_transcript_for_period(transcript_idx, data_through, bio):
             tr_env = _safe_fetch(

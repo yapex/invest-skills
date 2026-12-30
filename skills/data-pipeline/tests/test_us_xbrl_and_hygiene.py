@@ -857,3 +857,129 @@ def test_build_pe_ttm_series_adjusts_unadjusted_close_across_20x_split() -> None
     assert pe["values"]["2022-06-03"] == pytest.approx(40.0, rel=1e-4)
     assert pe["values"]["2022-06-06"] == pytest.approx(40.0, rel=1e-4)
 
+
+def test_transcript_blocks_cloudflare_403_and_yahoo_paywall_shells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cloudflare 403 challenge and Yahoo paywall truncation shells must be rejected by
+    inspect_transcript_quality, skipped by TranscriptProvider cache & fetcher, and marked
+    valid=False by transcript_indexer (with prepared_remarks_line=None).
+    """
+    from builders.transcript_indexer import index_transcripts
+
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    provider = TranscriptProvider(config=cfg, store=store)
+
+    cf_403 = (
+        "# usAAPL 2026Q4 transcript\n"
+        "来源: stockanalysis.com (https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/)\n"
+        "URL: https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/\n"
+        "拉取日: 2026-12-28\n"
+        "层级: L3（单源第三方转写，公告数字对账后升 L1.5）\n\n"
+        "Title: Just a moment...\n\n"
+        "Warning: Target URL returned error 403: Forbidden\n\n"
+        "## Performing security verification\n\n"
+        "This website uses a security service to protect against malicious bots.\n"
+        "Verify you are human or check challenges.cloudflare.com.\n"
+    )
+    ok_cf, reason_cf = transcript_mod.inspect_transcript_quality(cf_403)
+    assert not ok_cf
+    assert reason_cf in ("anti_bot_challenge", "http_error_page")
+
+    yahoo_paywall = (
+        "# usAAPL 2026Q3 transcript\n"
+        "来源: Yahoo Finance (https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q3-2026-earnings_call-658553.html)\n"
+        "URL: https://finance.yahoo.com/quote/AAPL/earnings/AAPL-Q3-2026-earnings_call-658553.html\n"
+        "拉取日: 2026-12-05\n"
+        "层级: L3（单源第三方转写，公告数字对账后升 L1.5）\n\n"
+        "Oops, something went wrong\n"
+        + "\n".join(f"* [Link {i}](https://finance.yahoo.com/news/{i})" for i in range(60))
+        + "\nGood afternoon, welcome to the Apple Q3 fiscal year 2026 earnings conference call.\n"
+        "Premium\n"
+        "## Upgrade to unlock our full archive of historical earnings transcripts and get so much more.\n"
+        "[Already have a subscription? Sign in](https://login.yahoo.com/config/login)\n"
+    )
+    ok_pw, reason_pw = transcript_mod.inspect_transcript_quality(yahoo_paywall)
+    assert not ok_pw
+    assert reason_pw == "paywall_truncated"
+
+    # Write both bad shells into local transcripts dir
+    tdir = store.transcript_dir("usAAPL")
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "2026Q4_transcript.md").write_text(cf_403, encoding="utf-8")
+    (tdir / "2026Q3_transcript.md").write_text(yahoo_paywall, encoding="utf-8")
+
+    # Indexer must flag both invalid and clear prepared_remarks_line
+    idx = index_transcripts(store, "usAAPL")
+    by_file = {Path(it["file"]).name: it for it in idx}
+    assert by_file["2026Q4_transcript.md"]["valid"] is False
+    assert by_file["2026Q4_transcript.md"]["prepared_remarks_line"] is None
+    assert by_file["2026Q3_transcript.md"]["valid"] is False
+    assert by_file["2026Q3_transcript.md"]["prepared_remarks_line"] is None
+
+    # TranscriptProvider must NOT return the bad cached shell and must NOT persist a bad fetched page
+    monkeypatch.setattr(provider, "_jina", lambda url, timeout=60.0: cf_403)
+    env = provider.fetch("transcript", "usAAPL", period="2026Q4")
+    assert env.data["kind"] == "none"
+
+
+def test_transcript_promotes_valid_raw_file_over_corrupted_shell_without_flooding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """raw/702819-q4-2026.txt must be promoted into top-level 2026Q4_transcript.md when the
+    top-level file is missing or corrupted (403 shell), matching FY2026 <-> 2026Q4 without
+    dumping 2011 ancient transcripts to top level.
+    """
+    cfg = _make_cfg(tmp_path)
+    store = IrMaterialsStore(cfg.ir_root)
+    tdir = store.transcript_dir("usAAPL")
+    raw_dir = tdir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    # Corrupted 403 shell at top level
+    (tdir / "2026Q4_transcript.md").write_text(
+        "# usAAPL 2026Q4 transcript\n来源: stockanalysis.com\nURL: https://example.com\n"
+        "拉取日: 2026-12-28\n层级: L3\n\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n",
+        encoding="utf-8",
+    )
+    # Valid raw transcript for Q4 2026 + ancient Q4 2011
+    valid_body = (
+        "Operator, may we have the first question, please?\n"
+        "Operator\nOur first question is from Michael Ng of Goldman Sachs.\n"
+        + ("John Ternus CEO, Apple: We delivered strong services and hardware growth this quarter. " * 30)
+    )
+    (raw_dir / "702819-q4-2026.txt").write_text(valid_body, encoding="utf-8")
+    (raw_dir / "63345-q4-2011.txt").write_text(valid_body, encoding="utf-8")
+    (raw_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {
+                        "id": "702819",
+                        "slug": "q4-2026",
+                        "url": "https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/",
+                        "source": "stockanalysis",
+                        "checked": "2026-11-11",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    provider = TranscriptProvider(config=cfg, store=store)
+    monkeypatch.setattr(provider, "_jina", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not hit network")))
+
+    env = provider.fetch("transcript", "usAAPL", period="2026FY")
+    assert env.data["kind"] == "file"
+    promoted_path = Path(env.data["path"])
+    assert promoted_path.name == "2026Q4_transcript.md"
+    promoted_text = promoted_path.read_text(encoding="utf-8")
+    assert "John Ternus" in promoted_text
+    assert "Just a moment" not in promoted_text
+    assert "https://stockanalysis.com/stocks/aapl/transcripts/702819-q4-2026/" in promoted_text
+    assert "层级: L3" in promoted_text
+    # Ancient 2011 raw transcript must NOT be dumped into top level
+    assert not (tdir / "2011Q4_transcript.md").exists()
+

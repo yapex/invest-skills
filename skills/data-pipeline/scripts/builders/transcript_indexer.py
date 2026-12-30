@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from core.symbols import canonical_symbol
+from providers.transcript import inspect_transcript_quality
 from storage.ir_materials import IrMaterialsStore
 
 _INDEXABLE_EXTS = frozenset({".md", ".txt"})
@@ -127,6 +128,8 @@ def _scan_transcript_file(path: Path, ir_root: Path) -> dict[str, Any]:
             "line_count": 0,
             "prepared_remarks_line": None,
             "qa_start_line": None,
+            "valid": False,
+            "invalid_reason": "unreadable_file",
         }
 
     lines = text.splitlines()
@@ -142,6 +145,19 @@ def _scan_transcript_file(path: Path, ir_root: Path) -> dict[str, Any]:
 
     head_text = "\n".join(lines[:30])
     period = _extract_period_key(head_text, path.stem)
+
+    is_valid, invalid_reason = inspect_transcript_quality(text, source=source or "")
+    if not is_valid:
+        return {
+            "file": rel_file,
+            "period": period,
+            "source": source,
+            "line_count": line_count,
+            "prepared_remarks_line": None,
+            "qa_start_line": None,
+            "valid": False,
+            "invalid_reason": invalid_reason,
+        }
 
     prepared_line: Optional[int] = None
     qa_line: Optional[int] = None
@@ -178,6 +194,7 @@ def _scan_transcript_file(path: Path, ir_root: Path) -> dict[str, Any]:
         "line_count": line_count,
         "prepared_remarks_line": prepared_line,
         "qa_start_line": qa_line,
+        "valid": True,
     }
 
 
