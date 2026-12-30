@@ -266,3 +266,70 @@ def test_inspect_logs_tail_failures_and_diff(tmp_path: Path) -> None:
 
     p_diff_t = subprocess.run([sys.executable, str(SCRIPTS_DIR / "inspect_logs.py"), "diff", str(fa), str(fb)], capture_output=True, text=True)
     assert p_diff_t.returncode == 0 and "PAYWALL_STUB" in p_diff_t.stdout
+
+
+def test_core_skills_calc_and_lint_logging_hooks(tmp_path: Path) -> None:
+    skills_root = SCRIPTS_DIR.parent.parent
+    sample_et = skills_root / "earnings-teardown" / "examples" / "sample-bundle.json"
+    sample_rs = skills_root / "risk-scan" / "examples" / "sample-bundle.json"
+    sample_3r = skills_root / "3r-framework" / "examples" / "sample-bundle.json"
+    md_et = skills_root / "earnings-teardown" / "examples" / "cloud-report-sample.md"
+    md_rs = skills_root / "risk-scan" / "examples" / "cloud-report-sample.md"
+    md_3r = skills_root / "3r-framework" / "examples" / "cloud-report-sample.md"
+
+    # 1) Disabled mode (no INVEST_LOG_FILE/DIR): zero stray log files
+    clean_env = _clean_env()
+    p_off = subprocess.run(
+        [sys.executable, str(skills_root / "risk-scan" / "calculators" / "run_bundle.py"), str(sample_rs), "--json"],
+        env=clean_env, capture_output=True, text=True,
+    )
+    assert p_off.returncode == 0, p_off.stderr
+    assert list(tmp_path.iterdir()) == []
+
+    # 2) Correlated run across all 3 skills' calculators + lint gates
+    log_file = tmp_path / "triad_events.jsonl"
+    env = _clean_env({"INVEST_RUN_ID": "run_triad_01", "INVEST_LOG_FILE": str(log_file)})
+
+    cmds = [
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "calc_verify.py"), str(sample_et), "--json"],
+        [sys.executable, str(skills_root / "risk-scan" / "calculators" / "run_bundle.py"), str(sample_rs), "--json"],
+        [sys.executable, str(skills_root / "3r-framework" / "scripts" / "run_3r_check.py"), str(sample_3r)],
+        [sys.executable, str(skills_root / "3r-framework" / "scripts" / "capital_allocation.py"), str(sample_3r), "--json"],
+        [sys.executable, str(skills_root / "earnings-teardown" / "scripts" / "lint_report.py"), "--md", str(md_et), "--mode", "cloud"],
+        [sys.executable, str(skills_root / "risk-scan" / "scripts" / "lint_report.py"), "--md", str(md_rs), "--mode", "cloud"],
+        [sys.executable, str(skills_root / "3r-framework" / "scripts" / "lint_report.py"), "--md", str(md_3r), "--mode", "cloud"],
+    ]
+    for cmd in cmds:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert proc.returncode == 0, f"cmd failed: {cmd}\nstderr={proc.stderr}\nstdout={proc.stdout[-400:]}"
+
+    # 3) Also confirm GATE_FAIL is captured when a broken markdown report fails lint
+    bad_md = tmp_path / "bad_risk.md"
+    bad_md.write_text("# 空白报告\n", encoding="utf-8")
+    p_bad = subprocess.run(
+        [sys.executable, str(skills_root / "risk-scan" / "scripts" / "lint_report.py"), "--md", str(bad_md), "--mode", "cloud"],
+        env=env, capture_output=True, text=True,
+    )
+    assert p_bad.returncode == 1
+
+    rows = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert all(r["run_id"] == "run_triad_01" for r in rows)
+    ev_names = {r["event"] for r in rows}
+    assert {
+        "calc.verify",
+        "calc.risk_bundle",
+        "calc.step",
+        "calc.3r_check",
+        "calc.capital_allocation",
+        "gate.result",
+    }.issubset(ev_names)
+    lint_comps = {r["component"] for r in rows if r["event"] == "gate.result"}
+    assert {"earnings-teardown.lint", "risk-scan.lint", "3r-framework.lint"}.issubset(lint_comps)
+    assert any(r["event"] == "gate.result" and r["reason_code"] == "GATE_FAIL" for r in rows)
+
+    p_tail = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "inspect_logs.py"), "tail", str(log_file), "--json"],
+        capture_output=True, text=True,
+    )
+    assert p_tail.returncode == 0, p_tail.stderr
+    assert json.loads(p_tail.stdout)["summary"]["error_count"] >= 1

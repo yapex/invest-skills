@@ -39,8 +39,10 @@ calc_full_single_quarter / calc_ttm / calc_annual_comparison / calc_rolling_summ
 可被单测与其他脚本直接 import。
 """
 import argparse
+import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -228,7 +230,67 @@ def _print_bundle(bundle, show_financing=False):
               f"预收={fmt(r['contract_liab'])}({dl}) 毛利率={gm} | 环比 {chg}")
 
 
+def _load_run_logger():
+    rl_path = _SHARED_SCRIPTS / "run_logger.py"
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _emit_verify_event(*, bundle, period, identities, track, has_seg, seg_scope, duration_ms, failed_hard=False):
+    rl = _load_run_logger()
+    if rl is None:
+        return
+    meta = (bundle or {}).get("meta") or {}
+    logger = rl.RunLogger(
+        layer="calc",
+        component="earnings-teardown.calc_verify",
+        symbol=str(meta.get("code") or ""),
+        period=str(period or ""),
+    )
+    if not logger.enabled:
+        return
+    failed_ids = [r.get("no") for r in (identities or []) if r.get("status") == "FAIL"]
+    split_suspected = bool((track or {}).get("share_split_suspected")) if isinstance(track, dict) else False
+    if failed_hard or failed_ids:
+        level, status, rc = ("ERROR" if failed_hard else "WARN"), "fail", "VALIDATION_FAILED"
+    elif split_suspected:
+        level, status, rc = "WARN", "warn", "SHARE_SPLIT_SUSPECTED"
+    else:
+        level, status, rc = "INFO", "ok", ""
+    logger.emit(
+        "calc.verify",
+        level=level,
+        status=status,
+        reason_code=rc,
+        duration_ms=duration_ms,
+        metrics={
+            "identity_count": len(identities or []),
+            "failed_identity_count": len(failed_ids),
+            "share_split_suspected": split_suspected,
+            "has_segment_check": bool(has_seg),
+        },
+        detail={
+            "failed_identities": failed_ids,
+            "seg_scope": str(seg_scope or ""),
+        },
+    )
+
+
 def main():
+    _t0 = time.monotonic()
     ap = argparse.ArgumentParser()
     ap.add_argument("json", nargs="?", default=None, help="数据包 bundle.json（可选，传了输出序列/单季倒算）")
     ap.add_argument("--period", default=None, help="本期期间键（如 2026Q3）：从 bundle.json 直接取本期与同比基期标量，缺省用 meta.data_through")
@@ -345,6 +407,16 @@ def main():
         if failed:
             for r in failed:
                 print(identity_line(r), file=sys.stderr if a.as_json else sys.stdout)
+            _emit_verify_event(
+                bundle=bundle,
+                period=identity_period,
+                identities=identities,
+                track=None,
+                has_seg=bool(a.seg),
+                seg_scope=a.seg_scope,
+                duration_ms=(time.monotonic() - _t0) * 1000.0,
+                failed_hard=True,
+            )
             print(f"恒等式失败 {len(failed)} 条（期间 {identity_period}）→ 不出报告，exit 1", file=sys.stderr)
             sys.exit(1)
 
@@ -384,6 +456,7 @@ def main():
                     "note": seg_scope_note or "缺少本期或基期营收，无法执行分部核验",
                     "result": None,
                 }
+        track_obj = calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period) if bundle else None
         payload = {
             "period": canonical_period(identity_period or "") or identity_period,
             "strict_identities_checked": not a.no_strict,
@@ -396,11 +469,20 @@ def main():
                 }
                 if bundle else None
             ),
-            "compounding_track": calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period) if bundle else None,
+            "compounding_track": track_obj,
             "identities": identities if not a.no_strict else [],
         }
         if segment_check is not None:
             payload["segment_check"] = segment_check
+        _emit_verify_event(
+            bundle=bundle,
+            period=payload["period"],
+            identities=identities if not a.no_strict else [],
+            track=track_obj,
+            has_seg=bool(a.seg),
+            seg_scope=seg_scope_eff,
+            duration_ms=(time.monotonic() - _t0) * 1000.0,
+        )
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
@@ -488,14 +570,25 @@ def main():
     elif a.ocf is not None:
         _show("核心利润获现率", f"{a.ocf}/{core:.2f}", safe_div(a.ocf, core), "")
 
+    track_obj = None
     if bundle:
         _print_bundle(bundle, show_financing=a.show_financing)
         _print_quality_checks(bundle, identity_period)
         print_rolling_summary(calc_rolling_summary(bundle, identity_period), bundle)
-        _print_compounding_track(calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period))
+        track_obj = calc_compounding_track(bundle, identity_period, anchor_period=a.anchor_period)
+        _print_compounding_track(track_obj)
 
     if identities and not a.no_strict:
         print_identities(identities, identity_period)
+    _emit_verify_event(
+        bundle=bundle,
+        period=identity_period,
+        identities=identities if not a.no_strict else [],
+        track=track_obj,
+        has_seg=bool(a.seg),
+        seg_scope=seg_scope_eff,
+        duration_ms=(time.monotonic() - _t0) * 1000.0,
+    )
 
 
 if __name__ == "__main__":

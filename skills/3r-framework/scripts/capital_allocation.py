@@ -15,10 +15,12 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import statistics
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -626,7 +628,31 @@ def format_ledger_markdown(ledger: dict[str, Any], amt_u: str) -> str:
     return "\n".join(lines)
 
 
+def _load_run_logger():
+    try:
+        import market_specs  # noqa: E402
+        rl_path = market_specs.require_shared_scripts_dir() / "run_logger.py"
+    except Exception:
+        return None
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _t0 = time.monotonic()
     ap = argparse.ArgumentParser(description="3R P1 十年《商界局外人》五方向资本配置与含商誉并购 ROIC 计算器")
     ap.add_argument("bundle", help="数据包 bundle.json 路径")
     ap.add_argument("--manifest", default=None, help="可选随包 manifest.json（读取 xbrl_supplemental 精确 SBC/并购/发债）")
@@ -652,6 +678,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 xbrl_sup = None
 
     ledger = compute_capital_allocation_ledger(bundle, xbrl_supplemental=xbrl_sup)
+    rl = _load_run_logger()
+    if rl is not None:
+        logger = rl.RunLogger(
+            layer="calc",
+            component="3r-framework.capital_allocation",
+            symbol=str(meta.get("code") or ""),
+            period=str(meta.get("data_through") or ""),
+        )
+        if logger.enabled:
+            totals = ledger.get("totals") or {}
+            split_warn = bool(totals.get("shares_split_warning") or totals.get("weighted_shares_split_warning"))
+            ma_events = totals.get("major_ma_events") or []
+            logger.emit(
+                "calc.capital_allocation",
+                level="WARN" if split_warn else "INFO",
+                status="warn" if split_warn else "ok",
+                reason_code="SHARE_SPLIT_SUSPECTED" if split_warn else "",
+                duration_ms=(time.monotonic() - _t0) * 1000.0,
+                metrics={
+                    "years_count": len(ledger.get("years") or []),
+                    "ma_event_count": len(ma_events),
+                    "shares_split_warning": split_warn,
+                },
+                detail={
+                    "funding_verdict": str(totals.get("funding_verdict") or ""),
+                    "shares_split_warning": str(totals.get("shares_split_warning") or ""),
+                    "weighted_shares_split_warning": str(totals.get("weighted_shares_split_warning") or ""),
+                },
+            )
     if args.json:
         print(json.dumps(ledger, ensure_ascii=False, indent=2))
     else:

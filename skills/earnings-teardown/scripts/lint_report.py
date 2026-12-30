@@ -9,6 +9,7 @@
 import argparse
 import importlib.util
 import sys
+import time
 from pathlib import Path
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -52,6 +53,7 @@ def main(argv=None):
     if not args.md and not args.html:
         ap.error("必须指定 --md 或 --html 至少一项")
 
+    t0 = time.monotonic()
     results = []
     if args.md:
         md = Path(args.md).expanduser().resolve()
@@ -108,6 +110,16 @@ def main(argv=None):
             code="W2-HTML" if args.md else "W2",
         )
 
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    if hasattr(_RL, "emit_lint_event"):
+        _RL.emit_lint_event(
+            results,
+            skill_name="earnings-teardown",
+            md_path=str(args.md or ""),
+            html_path=str(args.html or ""),
+            mode=str(args.mode or ""),
+            duration_ms=elapsed_ms,
+        )
     text, code = _RL.format_lint_results(results, as_json=args.json)
     print(text)
     return code

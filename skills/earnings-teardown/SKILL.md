@@ -1,6 +1,6 @@
 ---
 name: earnings-teardown
-version: 4.4.2
+version: 4.5.0
 license: MIT
 description: >
   财报拆解/季报拆解 v4.0：以议题优先级推进（核心结论→核心议题拆解→基本盘与财务状况核查→论文式研究附录）
@@ -10,7 +10,7 @@ description: >
   触发词：财报拆解、季报拆解、年报拆解、中报拆解、earnings teardown、拆解财报、XX财报怎么看、财报发布后帮我拆一下。
 ---
 
-# 财报拆解（earnings-teardown）v4.4.2
+# 财报拆解（earnings-teardown）v4.5.0
 
 > **路径约定**：相对本目录；基础层 `../invest-shared/…`（异地设 `INVEST_SHARED_HOME`，缺则 `exit 2`）。
 > **定位**：① 开工并行加载 `../invest-shared/analysis-principles/SKILL.md`（异常归因与反易得性偏差/黑箱红线见 `../invest-shared/attribution-protocol.md`）；② **动态分析透镜 + 议题优先级推进**（2–4 核心议题）+ **三层滚动窗口（1Q / 4Q TTM / 2Y-FY）** + **三阶核查路径**；③ **程序算死、论文式 4 段骨架、特例插件化**（`adapters/` 只放硬会计与行业防坑，不固化公司档案）。
@@ -51,4 +51,4 @@ description: >
 
 `../invest-shared/scripts/compile_dossier.py` 调度 `scripts/compile_ring.py` 预跑 `calc_verify.py --json`、`check_transcripts.py` 与 `filing_extract.py` 生成 `brief_teardown.md`；模型按块输出研判（缺口可经 `need_evidence` 补抽 1 轮）；`../invest-shared/scripts/hydrate_report.py --ring teardown` 调度 `scripts/hydrate_ring.py` 回填 `### 3.2`/`### 3.3`、做数值溯源审计并跑 `scripts/lint_report.py --mode local` 等价验收。
 
-> **验收与版本**：全套阻断门（`H1–H8` / `Q1–Q3` / `F3`）与 `W1`/`W2` 告警由 `scripts/lint_report.py` / `scripts/accept_report.py` 自动验收。当前版本见 frontmatter `version`（v4.4.2），演进历史见 `references/CHANGELOG.md`。
+> **验收与版本**：全套阻断门（`H1–H8` / `Q1–Q3` / `F3`）与 `W1`/`W2` 告警由 `scripts/lint_report.py` / `scripts/accept_report.py` 自动验收。当前版本见 frontmatter `version`（v4.5.0），演进历史见 `references/CHANGELOG.md`。

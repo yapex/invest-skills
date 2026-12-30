@@ -43,6 +43,7 @@ import json
 import math
 import re
 import subprocess
+import time
 
 HERE = _HERE
 SKILL_DIR = HERE.parent
@@ -883,7 +884,30 @@ def preflight(bundle_path, max_names=10):
     return False
 
 
+def _load_run_logger():
+    try:
+        rl_path = require_shared_scripts_dir() / "run_logger.py"
+    except Exception:
+        return None
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def main(argv=None):
+    _t0 = time.monotonic()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("bundle")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -911,6 +935,18 @@ def main(argv=None):
         return 0
 
     if not a.skip_validate and not preflight(a.bundle):
+        rl = _load_run_logger()
+        if rl is not None:
+            logger = rl.RunLogger(layer="calc", component="risk-scan.run_bundle")
+            if logger.enabled:
+                logger.emit(
+                    "calc.preflight",
+                    level="ERROR",
+                    status="fail",
+                    reason_code="VALIDATION_FAILED",
+                    duration_ms=(time.monotonic() - _t0) * 1000.0,
+                    detail={"bundle": str(a.bundle)},
+                )
         return 2
 
     fin_sub_map = None
@@ -927,6 +963,44 @@ def main(argv=None):
         print(f"读入失败: {e}", file=sys.stderr)
         return 2
     result = _clean(run(bundle, fin_sub_map=fin_sub_map))
+    rl = _load_run_logger()
+    if rl is not None:
+        logger = rl.RunLogger(
+            layer="calc",
+            component="risk-scan.run_bundle",
+            symbol=str(result.get("code") or ""),
+            period=str(result.get("data_through") or ""),
+        )
+        if logger.enabled:
+            gaps_list = result.get("gaps") or []
+            zero_map = result.get("zero_defaults") or {}
+            warn_list = result.get("warnings") or []
+            vtg = ((result.get("layer1_signals") or {}).get("value_trap_guards") or {})
+            vtg_hits = [k for k, v in vtg.items() if isinstance(v, dict) and v.get("verdict") in ("红灯", "关注", "警告", "触发")] if isinstance(vtg, dict) else []
+            if zero_map:
+                level, status, rc = "WARN", "warn", "ZERO_DEFAULT_DEGRADED"
+            elif gaps_list:
+                level, status, rc = "WARN", "warn", "MISSING_REQUIRED_FIELD"
+            else:
+                level, status, rc = "INFO", "ok", ""
+            logger.emit(
+                "calc.risk_bundle",
+                level=level,
+                status=status,
+                reason_code=rc,
+                duration_ms=(time.monotonic() - _t0) * 1000.0,
+                metrics={
+                    "gaps_count": len(gaps_list),
+                    "zero_defaults_count": len(zero_map),
+                    "warnings_count": len(warn_list),
+                    "value_trap_count": len(vtg_hits),
+                    "has_fin_sub": bool(fin_sub_map),
+                },
+                detail={
+                    "zero_default_fields": sorted(str(k) for k in zero_map.keys()) if isinstance(zero_map, dict) else [],
+                    "value_trap_hits": vtg_hits,
+                },
+            )
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:

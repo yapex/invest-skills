@@ -14,10 +14,12 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -164,6 +166,29 @@ def _resolve_bundle_calc_args(
     return gc_args, eff_fx
 
 
+def _load_run_logger():
+    try:
+        import market_specs  # noqa: E402
+        rl_path = market_specs.require_shared_scripts_dir() / "run_logger.py"
+    except Exception:
+        return None
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def run_core_calculators(
     bundle_path: Path,
     *,
@@ -172,6 +197,21 @@ def run_core_calculators(
     rf: float = 0.03,
 ) -> int:
     """按序运行 6 个核心纯包计算器并原样分段输出。"""
+    t_total = time.monotonic()
+    rl = _load_run_logger()
+    logger = None
+    if rl is not None:
+        sym = ""
+        per = ""
+        try:
+            doc_meta = json.loads(bundle_path.read_text(encoding="utf-8")).get("meta") or {}
+            sym = str(doc_meta.get("code") or "")
+            per = str(doc_meta.get("data_through") or "")
+        except (OSError, ValueError):
+            pass
+        logger = rl.RunLogger(layer="calc", component="3r-framework.run_3r_check", symbol=sym, period=per)
+    child_env = logger.child_env() if (logger is not None and logger.enabled) else None
+
     failed = []
     total = len(CORE_CALCULATORS)
     gc_extra, _ = _resolve_bundle_calc_args(bundle_path, fx_override=fx, shares_override=shares)
@@ -185,13 +225,16 @@ def run_core_calculators(
             cmd.extend(gc_extra)
         elif filename == "roiic.py" and parsed_mkt1 is not None:
             cmd.extend(["--mkt1", parsed_mkt1])
+        t_step = time.monotonic()
         proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=child_env,
         )
+        step_ms = (time.monotonic() - t_step) * 1000.0
         if proc.stdout:
             print(proc.stdout.rstrip())
             if filename == "gold_content.py":
@@ -200,6 +243,15 @@ def run_core_calculators(
                     parsed_mkt1 = m_mkt1.group(1)
         if proc.stderr:
             print(proc.stderr.rstrip(), file=sys.stderr)
+        if logger is not None and logger.enabled:
+            logger.emit(
+                "calc.step",
+                level="INFO" if proc.returncode == 0 else "ERROR",
+                status="ok" if proc.returncode == 0 else "fail",
+                reason_code="" if proc.returncode == 0 else "SUBPROCESS_FAILED",
+                duration_ms=step_ms,
+                detail={"script": filename, "exit_code": proc.returncode},
+            )
         if proc.returncode != 0:
             failed.append((filename, proc.returncode))
             print(f"[失败] {filename} 退出码 {proc.returncode}", file=sys.stderr)
@@ -207,9 +259,33 @@ def run_core_calculators(
     if failed:
         summary = ", ".join(f"{name}(exit {code})" for name, code in failed)
         print(f"\n[汇总] {len(failed)}/{total} 个核心计算器失败：{summary}", file=sys.stderr)
+        if logger is not None and logger.enabled:
+            logger.emit(
+                "calc.3r_check",
+                level="ERROR",
+                status="fail",
+                reason_code="SUBPROCESS_FAILED",
+                duration_ms=(time.monotonic() - t_total) * 1000.0,
+                metrics={"total": total, "failed_count": len(failed), "rf": rf},
+                detail={"failed": [f"{n}:{c}" for n, c in failed]},
+            )
         return 1
     print(f"\n[汇总] {total}/{total} 个核心计算器全部完成。")
-    _print_combs_15x_crosscheck(bundle_path, fx=fx, shares=shares, rf=rf)
+    combs_res = _print_combs_15x_crosscheck(bundle_path, fx=fx, shares=shares, rf=rf)
+    if logger is not None and logger.enabled:
+        red_flags = list((combs_res or {}).get("red_flags") or [])
+        logger.emit(
+            "calc.3r_check",
+            level="WARN" if red_flags else "INFO",
+            status="warn" if red_flags else "ok",
+            duration_ms=(time.monotonic() - t_total) * 1000.0,
+            metrics={"total": total, "failed_count": 0, "rf": rf, "red_flag_count": len(red_flags)},
+            detail={
+                "bucket": (combs_res or {}).get("bucket"),
+                "quality_tier": (combs_res or {}).get("quality_tier"),
+                "red_flags": red_flags,
+            },
+        )
     return 0
 
 
@@ -219,7 +295,7 @@ def _print_combs_15x_crosscheck(
     fx: float | None = None,
     shares: float | None = None,
     rf: float = 0.03,
-) -> None:
+) -> dict | None:
     """Print non-fatal parallel Combs 15x normalized operating FCF cross-check anchor."""
     print(f"\n{'=' * 12} [补充] 巴菲特/康姆斯 15x 归一化经营 FCF 交叉校验 {'=' * 12}")
     try:
@@ -234,8 +310,10 @@ def _print_combs_15x_crosscheck(
             f"合理上限({res['buy_mult']}x)={res['fair_buy_line_quote']} | 15x上限={res['cap_15x_quote']} | "
             f"红灯={flags}"
         )
+        return res
     except Exception as exc:
         print(f"交叉校验跳过：{exc}")
+        return None
 
 
 def main() -> int:
@@ -263,6 +341,17 @@ def main() -> int:
     if not args.skip_validate:
         ok, stdout = preflight(bundle_path)
         if not ok:
+            rl = _load_run_logger()
+            if rl is not None:
+                logger = rl.RunLogger(layer="calc", component="3r-framework.run_3r_check")
+                if logger.enabled:
+                    logger.emit(
+                        "calc.preflight",
+                        level="ERROR",
+                        status="fail",
+                        reason_code="VALIDATION_FAILED",
+                        detail={"bundle": str(bundle_path)},
+                    )
             return 2
         if stdout.strip():
             print(stdout.rstrip())

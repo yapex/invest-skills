@@ -15,6 +15,7 @@ import importlib.util
 import json
 import re
 import sys
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -115,6 +116,74 @@ def format_lint_results(results, as_json: bool = False) -> Tuple[str, int]:
     return "\n".join(lines), code
 
 
+def _load_run_logger():
+    rl_path = _SCRIPT_DIR / "run_logger.py"
+    if not rl_path.is_file():
+        return None
+    alias = "invest_shared_run_logger"
+    if alias in sys.modules:
+        return sys.modules[alias]
+    try:
+        spec = importlib.util.spec_from_file_location(alias, rl_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def emit_lint_event(
+    results,
+    *,
+    skill_name: str,
+    md_path: str = "",
+    html_path: str = "",
+    mode: str = "",
+    duration_ms: Optional[float] = None,
+) -> None:
+    """Emit structured gate.result event when INVEST_LOG_FILE/INVEST_LOG_DIR is enabled (zero-I/O otherwise)."""
+    rl = _load_run_logger()
+    if rl is None:
+        return
+    logger = rl.RunLogger(layer="gate", component=f"{skill_name}.lint")
+    if not logger.enabled:
+        return
+    pass_count = sum(1 for _, st, _ in results if st == "PASS")
+    warn_codes = [str(c) for c, st, _ in results if st == "WARN"]
+    fail_codes = [str(c) for c, st, _ in results if st == "FAIL"]
+    skip_count = sum(1 for _, st, _ in results if st == "SKIP")
+    if fail_codes:
+        level, status, rc = "ERROR", "fail", "GATE_FAIL"
+    elif warn_codes:
+        level, status, rc = "WARN", "warn", "GATE_WARN"
+    else:
+        level, status, rc = "INFO", "ok", ""
+    logger.emit(
+        "gate.result",
+        level=level,
+        status=status,
+        reason_code=rc,
+        duration_ms=duration_ms,
+        metrics={
+            "pass_count": pass_count,
+            "fail_count": len(fail_codes),
+            "warn_count": len(warn_codes),
+            "skip_count": skip_count,
+        },
+        detail={
+            "skill": skill_name,
+            "mode": mode,
+            "md": str(md_path or ""),
+            "html": str(html_path or ""),
+            "failed_codes": fail_codes,
+            "warn_codes": warn_codes,
+        },
+    )
+
+
 def run_lint_cli(
     check_fn,
     description: str,
@@ -150,6 +219,7 @@ def run_lint_cli(
     if with_html and not args.md and not getattr(args, "html", None):
         ap.error("请至少提供 --md 或 --html 之一")
 
+    t0 = time.monotonic()
     results = []
     if args.md:
         md = Path(args.md).expanduser().resolve()
@@ -203,7 +273,17 @@ def run_lint_cli(
                 code="W2-HTML" if args.md else "W2",
             )
 
-    text, code = _RL.format_lint_results(results, as_json=args.json) if False else format_lint_results(results, as_json=args.json)
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    skill_guess = Path(sys.argv[0]).resolve().parent.parent.name if sys.argv else "report"
+    emit_lint_event(
+        results,
+        skill_name=skill_guess,
+        md_path=str(args.md or ""),
+        html_path=str(getattr(args, "html", "") or ""),
+        mode=str(getattr(args, "mode", "") or ""),
+        duration_ms=elapsed_ms,
+    )
+    text, code = format_lint_results(results, as_json=args.json)
     print(text)
     return code
 
