@@ -19,4 +19,4 @@
 | ⑤ | `OCF − |CapEx| = free_cash_flow` | `max(0.5%×|右|, 1mn)`；仅独立披露现金口径 |
 
 6. **质量穿透与数据红线**：`calc_verify.py` 同步输出七档比率桥、归属切割（少数损益 vs 权益占比背离 `>10pct` 预警）、资产端转固监测（在建降 + 固资升）及 5 年每股自由现金流复利轨。`0.0` 须带出处或 `asserted_zero: true`；`null` 禁填 0；`actual` 永不混 `forecast`；一次性污染口径标「禁用」并注明 TTM 窗口内尚未滑出大项。
-7. **机读与分部入口**：`python3 scripts/calc_verify.py <bundle|raw>.json --period <期> [--json]`；分部 YoY、增量贡献率与「总量减明星」剩余增速加 `--seg`。
+7. **机读与分部入口**：`python3 scripts/calc_verify.py <bundle|raw>.json --period <期> [--json]`；分部 YoY、增量贡献率与「总量减明星」剩余增速加 `--seg "名称:上期,本期;名称:上期,本期"`（两期绝对值）。

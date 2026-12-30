@@ -1,5 +1,6 @@
 # earnings-teardown 更新日志
 
+- **v4.4.1** (2026-12-30)：根据腾讯 2026Q3 单盲实测补齐 3 处文档防踩坑细节——`rules-numeric.md` 明确 `--seg "名称:上期,本期;名称:上期,本期"` 传参格式；`rules-methodology.md` 将 L1.5 电话会引用格式明确为 `[call YYYYQn mm:ss]` / `[call YYYYQn 节名]` 以对齐 `H8` 期次匹配；`report-narrative.md` 补充 `W2` 高频易踩 STE 禁词示例与 `../invest-shared/scripts/report_lint.py --check-ste` 自查入口。
 - **v4.4.0** (2026-12-30)：文档层精简瘦身与过期归档清理——精简 `SKILL.md`、`rules-numeric.md`（交由 `calc_verify.py` 作唯一公式真源）、`rules-methodology.md`、`report-narrative.md`（STE 压为 1 行紧凑红线，`W2` 门禁代码不变）、`report-template.md`、`local-orchestration.md` 与 `data-requirements.md` 说明段，并物理删除已退役的 `references/archive/profiles/` 8 份过时个股画像；计算引擎、JSON 契约、`adapters/` 与 13 项门禁逻辑零改动。
 - **v4.3.0** (2026-12-26)：**末环 5 年每股自由现金流复利轨与护城河退出状态量化对账**——① `scripts/_quality_checks.py` 与 `scripts/calc_verify.py` 新增 `calc_compounding_track()` 及可选 `--anchor-period` 参数（输出营收/FCF/防拆股缩股率/每股 FCF 年化增速、`on_5y_higher_track`、`on_7pct_cagr_track` 与 `INTACT/WATCH/BROKEN` 对应跟踪假设状态建议）；② `scripts/compile_ring.py` 同步纳入 `teardown_summary.json` 与 `brief_teardown.md`（保持 STE 短句主动无黑话）。
 - **v4.2.1** (2026-12-16)：**移动端友好短段排版与空行节奏增强（零删减）**——协同 `invest-shared v1.5.1`：① `hydrate_ring.py` 增补「上期跟踪项复核」与列表间空行，并全量接入 `format_mobile_readability` 对长假设/长基本盘条目自动分层拆段（返回 `readability` 统计）且零内容删减；② `compile_ring.py` 与 `references/report-narrative.md` 升级执行协议及输出模板的短段与空行规范。
