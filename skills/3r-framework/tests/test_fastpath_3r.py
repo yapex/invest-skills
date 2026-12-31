@@ -1338,9 +1338,9 @@ def test_3r_b2_despair_test_in_skill_docs_and_compiled_brief(tmp_path: Path) -> 
 
     skill_txt = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     comp_txt = (SKILL_DIR / "references" / "competitive-history-research.md").read_text(encoding="utf-8")
-    narr_txt = (SKILL_DIR / "references" / "report-narrative.md").read_text(encoding="utf-8")
+    assert not (SKILL_DIR / "references" / "report-narrative.md").exists()
 
-    for doc_txt in (skill_txt, comp_txt, narr_txt):
+    for doc_txt in (skill_txt, comp_txt):
         assert "等额资金绝望测试" in doc_txt
         assert "抹掉测试" in doc_txt
         assert "客户侧" in doc_txt and "进攻者侧" in doc_txt
