@@ -1088,7 +1088,7 @@ def test_sibling_skills_docs_allow_agent_html_without_fixed_converter():
     """3r-framework 与 risk-scan 文档不再绑定 build_report_html / md2html / 禁直接产 HTML。"""
     targets = (
         ROOT / "skills" / "3r-framework" / "references" / "local-orchestration.md",
-        ROOT / "skills" / "3r-framework" / "references" / "report-narrative.md",
+        ROOT / "skills" / "3r-framework" / "SKILL.md",
         ROOT / "skills" / "risk-scan" / "references" / "local-orchestration.md",
         ROOT / "skills" / "risk-scan" / "SKILL.md",
     )

@@ -1,6 +1,6 @@
 ---
 name: 3r-framework
-version: 3.6.1
+version: 3.7.0
 license: MIT
 description: >
   巴菲特 3R 投资判断清单 v3.0（Right Business × Right People × Right Price）。
@@ -11,7 +11,11 @@ description: >
 
 > 用 **10 年 FY 序列**回答「是不是好生意、谁在管理、值什么价格」，产出**定级 + 双档买入线（合理建仓线 / 重仓击球区）+ 卖出三线 + H1–H5 证伪表**。**一票否决制**（`M0`/`B1`/`P2` 不过即出局，不做加权总分）；最新中/季报置最左首列仅验趋势与证伪，禁替 10 年判语。开工并行加载 `../invest-shared/analysis-principles/SKILL.md` 与 `../invest-shared/attribution-protocol.md`。单期拆解走 `../earnings-teardown/SKILL.md`，排雷走 `../risk-scan/SKILL.md`。
 
-## 一、执行流程（6 步）
+## 一、触发与分工
+
+单期拆解走 `../earnings-teardown/SKILL.md`，财务排雷走 `../risk-scan/SKILL.md`；本流程直接从主结论与 2×2 总表开篇，不设「第零部分」。
+
+## 二、执行流程（6 步）
 
 1. **查库与契约**：规范码 `sh600519`/`hk00700`/`usAAPL`（日股见 `references/japan-market-data.md`）；查旧档见 `references/local-orchestration.md` §1，有快照先走 `adapters/triage-refresh.md`。契约见 `data-requirements.md`、`markets/{cn,hk,us}/requirements.md`、`../invest-shared/data-bundle.md`、`../invest-shared/scripts/validate_bundle.py`。
 2. **六计算器（禁手抄）**：`python3 scripts/run_3r_check.py <bundle.json>`（串跑 `scripts/validate_market.py`、`scripts/consistency.py`、`scripts/pricing_power.py`、`scripts/gold_content.py`、`scripts/shareholder_return.py`、`scripts/roiic.py`、`scripts/pe_percentile.py` 与康姆斯 15×）。按需补跑 `scripts/capital_allocation.py`、`scripts/market_position.py`（内置 `scripts/data/restated.json`）、`scripts/buyback_percentile.py`、`scripts/annual_cf_extract.py`、`scripts/annual_series_extract.py`。
@@ -20,7 +24,7 @@ description: >
 5. **排雷联动与定级**：净现比持续 `<0.7`、应收/商誉异常联动 `../risk-scan/SKILL.md`；汇总 2×2 总表、定级、买入区间与卖出三线。
 6. **成文、验收与归档**：按需出图（`templates/charts/README.md`、`templates/charts/build_pe_series.py`、`templates/charts/render_charts.py`），跑 `python3 scripts/check_paths.py --all-docs`（`MISS=0`）与 `python3 scripts/lint_report.py --md <report.md> --mode local`（交付 HTML 加 `--html`），再按 `references/local-orchestration.md` §4 用 `scripts/snapshot_3r.py` 归档。
 
-## 二、3R 十项核心清单（一票否决制）
+## 三、3R 十项核心清单（一票否决制）
 
 | 项 | 模块 | 核心判据与硬门槛 | 固化脚本 / 门禁 |
 |---|---|---|---|
@@ -40,7 +44,7 @@ description: >
 - **商业模式盲测降档**：① 单品脉冲/一次性治愈且专利 `<5` 年 → 禁评「优秀/合格」；② 按人头工时/年度比稿且无高转换成本的企服 → 封顶「观察」。
 - **卖出三线**：① **红线价**（触 `H1–H5` 或回报 `<` 宽基 6–8%）② **逻辑坏**（壁垒/提价破产）③ **极端高估**（3 年 IRR 换仓线含 1.35×/1.25× 保护下限 vs 50PE/1.5×V3 泡沫线取低轨）。
 
-## 三、行业与场景插件（`adapters/`）
+## 四、行业与场景触发插件（`adapters/`）
 
 | 触发场景 | 插件 | 核心覆写 |
 |---|---|---|
@@ -51,9 +55,9 @@ description: >
 | 外部 write-up 线索初筛 | `adapters/quick-screen.md` | 5–8 分钟/篇：Too Hard → 五问 → `Yes/No/Too Hard` |
 | 已有快照跨季度增量更新 | `adapters/triage-refresh.md` | 跑 `scripts/triage.py` 分诊 `FAST/INCREMENT/REVERDICT/FULL` |
 
-## 四、叙事骨架、排版与快路径（坑点 11–41 见 `references/pitfalls-full.md`）
+## 五、叙事骨架、排版与快路径（坑点 11–41 见 `references/pitfalls-full.md`）
 
-- **语序与骨架（`Business > People > Price`）**：眉标必填 `as_of`、`data_through`（含财年口径）、`PE口径`、汇率基准；开篇直接一句定级 + **2×2 总表**（`维度（存在性/独占与提价/含金量与回报/Right People）｜核心判语｜等级（✅/⚠️/❌）｜关键数字证据｜证伪条件与时点`）+ 一行价格锚，不设「第零部分」。章节号只用 `1 / 2 / 3 / 4`（禁「树干一」）：`1. Right Business（~60%）` → `2. Right People（~20%）` → `3. Right Price（≤10%，推导全入附录）` → `4. 边界：H1–H5 证伪表`（固定列 `条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作`，`≥3` 条量化+时点）→ `## 附录`（估值脚本留痕、敏感性矩阵、全篇一手证据定位表、缺失与勘误）。
+- **语序与骨架（`Business > People > Price`）**：眉标必填 `as_of`、`data_through`（含财年口径）、`PE口径`、汇率基准；开篇直接一句定级 + **2×2 总表**（`维度（存在性/独占与提价/含金量与回报/Right People）｜核心判语｜等级（✅/⚠️/❌）｜关键数字证据｜证伪条件与时点`）+ 一行价格锚（显式写「买入区间」），不设「第零部分」。章节号只用 `1 / 2 / 3 / 4`（禁「树干一」）：`1. Right Business（~60%）` → `2. Right People（~20%）` → `3. Right Price（≤10%，显式写「买入区间」与卖出三线，推导全入附录）` → `4. 边界：H1–H5 证伪表`（固定列 `条款 | 监控指标 | 数字阈值 | 验证时点 | 触发动作`，`≥3` 条量化+时点）→ `## 附录：估值计算与复核留痕`（估值脚本留痕、敏感性矩阵、全篇一手证据定位表、缺失与勘误）。
 - **硬格式与排版**：十年序列最新年在左、空值写 `—`/`N/A`（禁 0 冒充）；正文用 🟢L1/🟡L2/🔴L3 或 `[1]`，**`## 附录` 之前严禁 `*.txt/*.htm/*.pdf`、`L10+`/`第N行` 或 `[call ...]`**（`S4` 阻断）；有原件 TXT 时必抽核关键数字并在附录留行号锚点，凡联网引用外部事实/数据必附可点击 URL 与精确原文日期（严禁跨年串拼）；禁流程自白、自改口水话与本机绝对路径；仅 `**判断：**` 加粗、节间不画 `---`、每段 2–3 句（≤150 字）留空行；必过 `scripts/lint_report.py`（`T2–T3`/`S1–S5`/`V1`/`Q1–Q3`/`W1`）。
 - **图表与交付真源**：5 图固定锚点 `chart_roe/gm/cash/capex/pe.png`（PE 图禁绝对股价线；色板仅用 `blue #1c4e8a`/`amber #b8860b`/`red #c0392b`/`ink #15181d`/`muted #6b6f76`/`gray #9aa0a8`/`line #e5e1d8`）。Markdown + `charts.json`/PNG 为计算、验收与归档真源；按需交付 HTML 由 Agent 按自身**审美**自由生成（字号 `≥16px`、`color-scheme: light dark` 高对比，跑 `lint_report.py --html` 自检）。
 - **预编译快路径**：`../invest-shared/scripts/compile_dossier.py` → `scripts/compile_ring.py`（产 `brief_3r.md` + `precalc_3r.json`）→ 模型 0–1 轮输出 `<!-- BLOCK -->` 与 `valuation_params` → `../invest-shared/scripts/hydrate_report.py --ring 3r` 调 `scripts/hydrate_ring.py` 进程内实跑估值、回填与门禁验收。
