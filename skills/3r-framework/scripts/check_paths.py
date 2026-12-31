@@ -26,7 +26,6 @@ ALL_DOCS = (
     "references/pricing-power-crisis-test.md",
     "references/competitive-history-research.md",
     "references/strategy-drift-research.md",
-    "references/report-narrative.md",
     "references/pitfalls-full.md",
     "references/local-orchestration.md",
     "references/hk-market-field-map.md",
