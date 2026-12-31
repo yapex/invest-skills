@@ -48,14 +48,22 @@ RUN set -e; \
     uv pip install --python /opt/venvs/core/bin/python --no-cache \
       pandas numpy scipy matplotlib openpyxl pytest
 
-# Venv 2: data-pipeline (strictly synced from pyproject.toml + uv.lock)
+# Venv 2: data-pipeline (canonical PyPI uses uv sync --locked; custom mirror exports pinned hashes)
 WORKDIR /app
 COPY skills/data-pipeline/pyproject.toml skills/data-pipeline/uv.lock /app/skills/data-pipeline/
 RUN set -e; \
     IDX="${UV_DEFAULT_INDEX:-$PIP_INDEX_URL}"; \
-    if [ -n "$IDX" ]; then export UV_DEFAULT_INDEX="$IDX"; fi; \
-    UV_PROJECT_ENVIRONMENT=/opt/venvs/pipeline \
-      uv sync --project /app/skills/data-pipeline --python /usr/local/bin/python3 --locked --no-install-project --no-cache
+    if [ -n "$IDX" ]; then \
+      uv export --project /app/skills/data-pipeline --frozen --no-emit-project \
+        --no-header --no-annotate -o /tmp/pipeline-reqs.txt; \
+      uv venv --python /usr/local/bin/python3 /opt/venvs/pipeline; \
+      uv pip install --python /opt/venvs/pipeline/bin/python \
+        --default-index "$IDX" --require-hashes --no-cache -r /tmp/pipeline-reqs.txt; \
+      rm -f /tmp/pipeline-reqs.txt; \
+    else \
+      UV_PROJECT_ENVIRONMENT=/opt/venvs/pipeline \
+        uv sync --project /app/skills/data-pipeline --python /usr/local/bin/python3 --locked --no-install-project --no-cache; \
+    fi
 
 COPY . /app
 COPY docker/entrypoint.sh /usr/local/bin/invest-entrypoint

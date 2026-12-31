@@ -88,3 +88,12 @@ class DockerPackagingTest(unittest.TestCase):
         ep = (REPO_ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8")
         self.assertIn("/app/skills/valuation", ep)
         self.assertIn("for s in valuation ", ep)
+
+    def test_dockerfile_dual_track_mirror_preserves_locked_and_hashes(self):
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        pipeline_section = dockerfile.split("# Venv 2:", 1)[1].split("COPY . /app", 1)[0]
+        self.assertIn("uv sync --project /app/skills/data-pipeline", pipeline_section)
+        self.assertIn("--locked", pipeline_section)
+        self.assertIn("uv export --project /app/skills/data-pipeline --frozen --no-emit-project", pipeline_section)
+        self.assertIn("--require-hashes", pipeline_section)
+        self.assertIn('--default-index "$IDX"', pipeline_section)
