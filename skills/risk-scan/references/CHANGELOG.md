@@ -2,6 +2,7 @@
 
 > 规则的权威定义在 `SKILL.md` 与 `references/rules-methodology.md`，此处只记关键版本变更。
 
+- **v2.6.0**（2026-12-31）：行为保真精简（`autoresearch` 试点，活跃规则文档 9 文件 30,687 B / 331L → 7 文件 ~16.3 KB / 173L，`-46.9%`）——融合 `references/output-format.md` 至 `SKILL.md`、融合 `references/pitfalls-full.md` 至 `references/rules-methodology.md`，瘦身 4 份 `adapters/*.md` 与 `templates/report-template.md`，锁定未动用授信严禁降级红灯边界、120 字 bullet 与括号外单一币种提醒，并同步文档路径单测；计算器、契约与门禁逻辑零改动。
 - **v2.5.0**（2026-12-30）：接入轻量统一 JSONL 事件日志（Phase 3A，未设 `INVEST_LOG_FILE`/`INVEST_LOG_DIR` 时零 I/O）——`calculators/run_bundle.py` 发射 `calc.preflight` / `calc.risk_bundle`（含 `gaps_count`、`zero_defaults_count`、`warnings_count`、`value_trap_count`、`has_fin_sub` 与耗时）；`scripts/lint_report.py` 经共享 `report_lint.run_lint_cli()` 自动发射 `gate.result`。
 - **v2.4.2**（2026-12-30）：茅台/苹果跨市场盲测修复——① `calculators/run_bundle.py` 将 `[8/8]` 利润结构计算与 `other_income` 缺失解耦（`[5/8]` 获现率仍严格降级「不判」），并补齐增速差年度标签 `({period})`；② `calculators/calc_layer1_signals.py` 与 `run_bundle.py` 暴露 `goodwill_missing`/`intangibles_included` 并改标 `商誉+无形偿付[缺商誉仅计无形]`；③ `templates/report-template.md` 去除正文冗余 `（C1–C7）`；④ 文档补齐 `--fin-sub-file` JSON 示例、`⛔` 与 `❓` 用法、`F1` 禁词边界、美股 `L0-3/4/5` 制度边界、税前核心利润 vs 税后 OCF 口径及美股可交易证券/回购缩表提示。
 - **v2.4.1**（2026-12-30）：实跑盲测 3 处小补丁——① `calculators/run_bundle.py` `[8/8]` 文本摘要补齐 `预付/资产`、`长期待摊/资产` 与异常增速差/虚胖判定输出，消除 stdout 静默漏报；② `scripts/report_assertions.py` 为 `BANNED` 中 `C[1-7]`/`R0\d\d` 补充词边界防误杀 `SBC（...）202.3`；③ `rules-methodology.md` / `output-format.md` / `pitfalls-full.md` 补充排险红灯 L1 穿透降级、港股 `L0-3` 制度性不披露、F4/V1/120 字排版衔接及港股预付混合行与错列抽查提示。
