@@ -197,10 +197,12 @@ def test_check_paths_all_docs_zero_missing():
         "data-requirements.md:",
         "markets/cn/requirements.md:",
         "references/rules-methodology.md:",
-        "references/output-format.md:",
-        "references/pitfalls-full.md:",
+        "templates/report-template.md:",
+        "adapters/industry-red-flags.md:",
     ):
         assert expected in proc.stdout, f"--all-docs 输出缺少 {expected}"
+    assert not (SKILL_DIR / "references" / "output-format.md").exists()
+    assert not (SKILL_DIR / "references" / "pitfalls-full.md").exists()
 
 
 def test_skill_md_slimmed_and_no_legacy_markers():

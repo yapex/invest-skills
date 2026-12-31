@@ -1090,7 +1090,7 @@ def test_sibling_skills_docs_allow_agent_html_without_fixed_converter():
         ROOT / "skills" / "3r-framework" / "references" / "local-orchestration.md",
         ROOT / "skills" / "3r-framework" / "references" / "report-narrative.md",
         ROOT / "skills" / "risk-scan" / "references" / "local-orchestration.md",
-        ROOT / "skills" / "risk-scan" / "references" / "output-format.md",
+        ROOT / "skills" / "risk-scan" / "SKILL.md",
     )
     for path in targets:
         text = path.read_text(encoding="utf-8")
