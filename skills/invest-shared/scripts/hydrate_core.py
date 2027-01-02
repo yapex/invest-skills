@@ -88,12 +88,18 @@ _HYPOTHETICAL_CLAUSE_RE = re.compile(
     r"经调整|调整后|Non-GAAP|Non-IFRS|扣非|常态化"
 )
 _SEGMENT_PREFIX_RE = re.compile(
-    r"(?:分部|板块|子业务|业务线|产品线|品类|单品|产品|品牌|渠道|门店|单店|"
+    r"(?:分部|子分部|板块|业务板块|子业务|业务线|产品线|品类|单品|产品|品牌|渠道|门店|单店|"
     r"子公司|母公司|联营|合营|云|酒|游戏|广告|搜索|金融|软件|硬件|零售|电商|芯片|汽车|医疗|物流|地产|"
     r"服务|大中华(?:区)?|美洲(?:区)?|亚太(?:区)?|日本(?:区)?|欧洲(?:区)?|北美(?:区)?|国内|本土|区域|"
-    r"住宿(?:预订)?|交通(?:票务)?|商旅|度假|外卖|到店|酒旅|会员|订阅|穿戴|配件|其他(?:产品|业务)?|"
+    r"住宿(?:预订)?|交通(?:票务)?|商旅(?:管理)?|旅游度假|度假|外卖|到店|酒旅|会员|订阅|穿戴|配件|"
+    r"其他(?:产品|业务)?|核心业务|国际平台|海外平台|国内平台|"
     r"海外|国际|中国区|相对|占|按|(?<!主营)(?<!主)业务|"
     r"非|非主营|非经常|除|不含|扣)$"
+)
+_CONSOLIDATED_HEAD_RE = re.compile(r"(?:总|公司|集团|合并|整体|主营|本公司)$")
+_PERIOD_SUFFIX_RE = re.compile(
+    r"(?:(?:20\d{2}年?)?(?:第?[一二三四1-4]季度|Q[1-4]|H[12]|上半年|下半年|全年|单季|当期|同期|本期|前三季度|TTM|LTM|YTD)|FY\d{2,4}(?:Q[1-4]|H[12])?|CY\d{2,4}(?:Q[1-4]|H[12])?)$",
+    re.IGNORECASE,
 )
 _ASCII_SEGMENT_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.&+-]{1,24}$")
 _CONSOLIDATED_PERIOD_TOKEN_RE = re.compile(
@@ -111,10 +117,28 @@ def _strip_trailing_done(raw: str) -> str:
 
 
 def _has_excluded_prefix(clause: str, match_start: int) -> bool:
-    seg = clause[max(0, match_start - 18):match_start]
-    # Examine the token immediately preceding the metric after the last separator/space
-    tail = re.split(r"[，,、；;：:\s（(]+", seg.strip())[-1].rstrip("）)")
-    if not tail:
+    seg = clause[max(0, match_start - 24):match_start]
+    # 1. Strip paired parentheses (e.g. "其他业务（广告与金融等）" -> "其他业务")
+    seg_clean = re.sub(r"[（(][^）)]{0,24}[）)]", "", seg).strip()
+    if not seg_clean:
+        return False
+    # Examine fragment after last major clause separator (keep spaces so "住宿预订 2026Q3" stays intact)
+    frag = re.split(r"[，,、；;：:]+", seg_clean)[-1].strip().rstrip("）)")
+    if not frag:
+        return False
+    # Consolidated keywords immediately before metric must NEVER be exempted
+    raw_tail = re.split(r"[\s（(]+", frag)[-1].rstrip("）)")
+    if raw_tail and _CONSOLIDATED_HEAD_RE.search(raw_tail):
+        return False
+    # 2. Iteratively strip trailing period modifiers (e.g. "住宿预订第三季度" -> "住宿预订")
+    stripped = frag
+    for _ in range(4):
+        nxt = _PERIOD_SUFFIX_RE.sub("", stripped).rstrip(" \t的")
+        if nxt == stripped:
+            break
+        stripped = nxt
+    tail = re.split(r"[\s（(]+", stripped)[-1].rstrip("）)")
+    if not tail or _CONSOLIDATED_HEAD_RE.search(tail):
         return False
     if _SEGMENT_PREFIX_RE.search(tail):
         return True

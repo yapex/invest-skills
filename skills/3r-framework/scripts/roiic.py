@@ -172,7 +172,8 @@ def main():
         print(f'{y} | {np_s[y]:8.1f} | {ic_s[y]:8.1f}')
 
     if len(years) < 6:
-        print('FATAL: 有效年度不足6年'); sys.exit(1)
+        print(f'档位: N/A（有效年度仅 {len(years)} 年 < 6 年门槛，跳过 ROIIC 记分卡）')
+        sys.exit(0)
     if a.fx != 1.0:
         for y in ic_s: ic_s[y] *= a.fx
         print(f'（分母已 ×{a.fx} 币种对齐[推算]）')

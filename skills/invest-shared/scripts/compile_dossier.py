@@ -158,6 +158,7 @@ def compile_all(
     skills_root: Optional[Path] = None,
     use_cache: bool = True,
     wave1_inputs: Sequence[Path] = (),
+    human_note: str = "",
     log_file: Optional[Path] = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
@@ -191,7 +192,7 @@ def compile_all(
         for p in wave1_inputs
         if p.is_file()
     ]
-    extra_sig = f"focus={focus}|w1={','.join(w1_sigs)}"
+    extra_sig = f"focus={focus}|w1={','.join(w1_sigs)}|hn={human_note}"
     cache_key = dossier_core.compute_cache_key(
         bundle_path, eff_period, materials_dir, norm_rings, peer_paths, extra_sig=extra_sig
     )
@@ -271,8 +272,10 @@ def compile_all(
             ]
             if focus:
                 cmd.extend(["--focus", focus])
-            if ring == "teardown" and wave1_inputs:
+            if ring in ("3r", "teardown") and wave1_inputs:
                 cmd.extend(["--wave1-inputs", ",".join(str(p) for p in wave1_inputs)])
+            if ring in ("3r", "teardown") and human_note:
+                cmd.extend(["--human-note", human_note])
             t_r = time.monotonic()
             c_env = logger.child_env(os.environ, parent_span=span_ctx["span_id"])
             c_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -315,6 +318,11 @@ def compile_all(
                     detail={"ring": ring, "returncode": proc.returncode, "ok": r_ok},
                 )
 
+        briefs_map = {
+            r: v["brief_path"]
+            for r, v in ring_outputs.items()
+            if isinstance(v, dict) and v.get("brief_path")
+        }
         summary = {
             "ok": val_summary["passed"] and all(v.get("ok") for v in ring_outputs.values()),
             "cache_hit": False,
@@ -322,6 +330,7 @@ def compile_all(
             "period": eff_period,
             "dossier_json": str(dossier_json_path),
             "dossier_md": str(dossier_md_path),
+            "briefs": briefs_map,
             "validation": val_summary,
             "rings": ring_outputs,
             "elapsed_sec": round(time.monotonic() - t0, 3),
@@ -392,7 +401,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--rings", default="3r,risk-scan,teardown", help="Comma-separated rings")
     ap.add_argument("--peers", default="", help="Comma-separated peer bundle.json paths")
     ap.add_argument("--focus", default="", help="Optional analysis focus")
-    ap.add_argument("--wave1-inputs", default="", help="Optional comma-separated Wave-1 judgment/report paths for teardown")
+    ap.add_argument("--wave1-inputs", default="", help="Optional comma-separated Wave-1 judgment/report paths for 3r & teardown")
+    ap.add_argument("--human-note", default="", help="Optional human gate decision note injected into Wave-2 briefs")
     ap.add_argument("--skills-root", default=None, help="Override skills root directory")
     ap.add_argument("--no-cache", action="store_true", help="Ignore existing .compile_cache.json")
     ap.add_argument("--resolve-evidence", default=None, help="JSON path of need_evidence requests to batch-slice")
@@ -427,6 +437,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skills_root=_resolve_skills_root(args.skills_root),
         use_cache=not args.no_cache,
         wave1_inputs=[Path(x.strip()).expanduser().resolve() for x in args.wave1_inputs.split(",") if x.strip()],
+        human_note=args.human_note,
         log_file=log_path,
     )
     if args.json:

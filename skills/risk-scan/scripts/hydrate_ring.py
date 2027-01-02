@@ -36,6 +36,42 @@ _HC = _MS.load_shared_module("hydrate_core.py", "invest_shared_hydrate_core")
 _BANNED_RE = re.compile(r"R0\d\d|【数据计算】|坑点|Layer|C[1-7]|(?i:\badj\b)")
 
 
+def _normalize_risk_tier_code(risk_tier: str, l0_ok: bool) -> str:
+    if not l0_ok:
+        return "unknown"
+    t = str(risk_tier or "").strip()
+    if "直接排除" in t or "⛔" in t:
+        return "exclude"
+    if "中高风险" in t or "🟠" in t:
+        return "medium_high"
+    if "高风险" in t or "🔴" in t:
+        return "high"
+    if "低风险" in t or "🟢" in t:
+        return "low"
+    if "中风险" in t or "🟡" in t:
+        return "medium"
+    return "unknown"
+
+
+def _build_risk_gate(
+    risk_tier: str,
+    headline: str,
+    doubt: str,
+    summary: dict[str, Any],
+    l0_ok: bool,
+) -> dict[str, Any]:
+    tier_code = _normalize_risk_tier_code(risk_tier, l0_ok)
+    red_flags = [str(x) for x in (summary.get("solvency_red_flags") or []) if str(x).strip()]
+    return {
+        "tier_code": tier_code,
+        "tier_label": str(risk_tier or "").strip() or "未知",
+        "headline": str(headline or "").strip(),
+        "red_flags": red_flags,
+        "top_doubt": str(doubt or "").strip(),
+        "l0_passed": bool(l0_ok),
+    }
+
+
 def _clean_internal_tokens(seg: str) -> str:
     seg = re.sub(r"Layer\s*0", "硬伤层", seg, flags=re.I)
     seg = re.sub(r"Layer\s*1", "定量红旗层", seg, flags=re.I)
@@ -438,11 +474,15 @@ def hydrate_ring(
     if not web_check["ok"]:
         failed_codes.append("WEB_EVIDENCE_UNGROUNDED")
 
+    l0_ok = len(failed_codes) == 0 and check_report_ok
+    risk_gate = _build_risk_gate(risk_tier, headline, doubt, summary, l0_ok)
+
     return {
-        "ok": len(failed_codes) == 0 and check_report_ok,
+        "ok": l0_ok,
         "status": "hydrated",
         "ring": "risk-scan",
         "report_path": str(out_path),
+        "risk_gate": risk_gate,
         "w1_auto_annotated": w1_added,
         "readability": layout_stats,
         "purification_notes": purify_notes,
