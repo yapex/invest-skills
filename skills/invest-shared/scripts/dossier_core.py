@@ -205,8 +205,21 @@ def _cleanliness_score(path: Path) -> tuple[int, int, int, str]:
         return (2, 2, 10**9, path.name)
 
 
+def _extract_filing_ticker_and_year(name: str) -> tuple[str, Optional[str]]:
+    """Extract (ticker, 4-digit report year) without mistaking stock codes like 002027/02020 for years."""
+    m_tick = re.match(r"^([A-Za-z0-9.\-]{1,10})[_\-](.+)$", name)
+    if m_tick:
+        ticker = m_tick.group(1).upper()
+        rest = m_tick.group(2)
+    else:
+        ticker = ""
+        rest = name
+    ym = re.search(r"(?:^|[_\-\s])(20\d{2})(?=[_\-\s\.]|年|Q[1-4]|H[12]|FY)", rest, re.IGNORECASE)
+    return ticker, (ym.group(1) if ym else None)
+
+
 def deduplicate_filings(paths: Sequence[Path]) -> list[Path]:
-    """Deduplicate same-(ticker, stamp, kind, ext) filings, choosing cleanest version."""
+    """Deduplicate same-(ticker, stamp, kind, ext) and same-(ticker, year, doc_kind) .txt filings."""
     grouped: dict[tuple[str, str, str, str], list[Path]] = {}
     passthrough: list[Path] = []
     for p in paths:
@@ -216,8 +229,28 @@ def deduplicate_filings(paths: Sequence[Path]) -> list[Path]:
             continue
         key = (m.group(1).upper(), m.group(2), m.group(3).lower(), m.group(4).lower())
         grouped.setdefault(key, []).append(p)
-    out = list(passthrough)
+    stage1 = list(passthrough)
     for cands in grouped.values():
+        stage1.append(cands[0] if len(cands) == 1 else min(cands, key=_cleanliness_score))
+
+    # Secondary dedup ONLY among `.txt` filings sharing the same (ticker, year, doc_kind),
+    # never allowing `.md` to evict `.txt` (downstream readers consume `.txt`) and never
+    # matching 20xx inside stock codes like 002027 / 02020.
+    txt_groups: dict[tuple[str, str, str], list[Path]] = {}
+    out: list[Path] = []
+    for p in stage1:
+        if p.suffix.lower() == ".txt" and (_is_annual_filing(p) or _is_interim_filing(p)):
+            ticker, year = _extract_filing_ticker_and_year(p.name)
+            if year:
+                if _is_annual_filing(p) and not _is_interim_filing(p):
+                    doc_kind = "annual"
+                else:
+                    km = re.search(r"(?:^|[_\-\s])(q[1-4]|h[12]|10q|ir|hb)(?:[_\-\s\.]|$)", p.name, re.I)
+                    doc_kind = km.group(1).lower() if km else "interim"
+                txt_groups.setdefault((ticker, year, doc_kind), []).append(p)
+                continue
+        out.append(p)
+    for cands in txt_groups.values():
         out.append(cands[0] if len(cands) == 1 else min(cands, key=_cleanliness_score))
     out.sort(key=lambda p: p.as_posix())
     return out
@@ -302,6 +335,16 @@ def _filing_year_desc_key(path: Path) -> tuple[int, int, int, str]:
     else:
         month, day = 0, 0
     return (-yr_val, -month, -day, name)
+
+
+_FILING_MD_RE = re.compile(
+    r"^[A-Za-z0-9.\-]{1,12}(?:_[^_/\\]+)?_(?:20\d{2})(?:_(?:an|ar|10k|20f|10q|q[1-4]|h[12]|hb|ir|fy公告|h[12]公告|q[1-4]公告)|(?:年报|季报|中报|半年报|年報|中報|半年報))\.md$",
+    re.IGNORECASE,
+)
+
+
+def _is_filing_markdown(path: Path) -> bool:
+    return path.suffix.lower() == ".md" and bool(_FILING_MD_RE.match(path.name))
 
 
 def _is_interim_filing(path: Path) -> bool:
@@ -1161,6 +1204,9 @@ def _discover_companion_files(materials_dir: Optional[Path]) -> list[Path]:
         if any(part.startswith(".") for part in rel.parts):
             continue
         if (rel.parts and rel.parts[0].lower() == "transcripts") or "_transcript" in p.name.lower():
+            continue
+        if _is_filing_markdown(p):
+            # Annual/interim filings converted to .md belong in _discover_materials, not companion notes
             continue
         if p.suffix.lower() in (".md", ".json"):
             out.append(p)

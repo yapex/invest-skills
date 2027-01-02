@@ -235,7 +235,7 @@ def _detect_adapters(bundle: dict[str, Any], pp_summary: dict[str, Any]) -> list
     return adapters
 
 
-def _summarize_3r_check(calc_txt: str, per_section_limit: int = 1250) -> str:
+def _summarize_3r_check(calc_txt: str, per_section_limit: int = 440) -> str:
     """Keep header + conclusion/verdict tail of ALL 6 run_3r_check sections without mid-run truncation."""
     if not calc_txt.strip():
         return "（无计算器输出）"
@@ -282,56 +282,144 @@ def _build_outsiders_capital_ledger(bundle: dict[str, Any], dossier: dict[str, A
     )
 
 
+_BOILERPLATE_RISK_RE = re.compile(
+    r"^\s*(?:L\d+:\s*)?(?:我們可能無法實現|我们可能无法实现|風險因素|风险因素|Risk\s+Factors|Forward[- ]Looking\s+Statements|我們面臨|我们面临)",
+    re.IGNORECASE,
+)
+
+
+def _filter_boilerplate_excerpt(excerpt: str, category: str) -> str:
+    if category not in ("ma_divestiture", "strategy_candor", "capital_allocation"):
+        return excerpt
+    kept: list[str] = []
+    for ln in excerpt.splitlines():
+        if _BOILERPLATE_RISK_RE.search(ln) and not re.search(r"\d", ln):
+            continue
+        kept.append(ln)
+    return "\n".join(kept).strip() or excerpt
+
+
+def _extract_wave1_risk_note(wave1_paths: Sequence[Path]) -> str:
+    if not wave1_paths:
+        return ""
+    key_pat = re.compile(
+        r"^(?:#{1,3}\s+|[-*]\s*(?:✅|❓|❌|⚠️)|[^\n]*?(?:综合判定|最大未排除疑点|硬伤红灯|排险红灯|判断—证伪|核心财务印证))",
+    )
+    chunks: list[str] = []
+    for p in wave1_paths:
+        if not p.is_file():
+            continue
+        raw = p.read_text(encoding="utf-8", errors="ignore").strip()
+        if p.suffix.lower() == ".json":
+            try:
+                obj = json.loads(raw)
+                rg = obj.get("risk_gate") if isinstance(obj, dict) and isinstance(obj.get("risk_gate"), dict) else obj
+                if isinstance(rg, dict):
+                    parts = [
+                        f"风险档位={rg.get('tier_label') or rg.get('tier_code') or rg.get('verdict') or '未知'}",
+                        f"总判={rg.get('headline') or ''}",
+                        f"红灯={rg.get('red_flags') or rg.get('solvency_red_flags') or '无'}",
+                        f"最大疑点={rg.get('top_doubt') or ''}",
+                    ]
+                    chunks.append(f"### 来自 `{p.name}`\n- " + "｜".join(x for x in parts if x.split("=", 1)[-1]))
+                    continue
+            except Exception:
+                pass
+        non_empty = [ln.rstrip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("|---")]
+        key_lines = [ln for ln in non_empty if key_pat.search(ln)]
+        kept = key_lines[:10] if len(key_lines) >= 2 else non_empty[:8]
+        chunks.append(f"### 来自 `{p.name}`\n" + "\n".join(kept)[:600])
+    return "\n\n".join(chunks)[:900]
+
+
 def _select_qualitative_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 12500,
+    budget_chars: int = 3400,
+    excerpt_limit: int = 320,
 ) -> list[dict[str, Any]]:
-    primary_priority = {
-        "prior_moat_anchor": 0,
-        "companion_returns": 0,
-        "companion_db": 1,
-        "governance_proxy": 2,
-        "capital_allocation": 2,
-        "strategy_candor": 3,
-        "ma_divestiture": 4,
-        "historical_intel": 4,
-        "transcript_remarks": 5,
-        "transcript_qa": 6,
-        "transcript_prior": 7,
-    }
-    secondary_priority = {
-        "balance_notes": 8,
-        "expense_nature": 9,
-        "mda_profitability": 9,
-        "transcript_quant": 10,
-        "segments": 11,
-        "audit_governance": 12,
-    }
-    chosen = _DC.select_evidence_by_priority(
-        evidence_registry,
-        primary_priority,
-        budget_chars=budget_chars,
-        excerpt_limit=1100,
-        include_unlisted=False,
+    """Per-category guaranteed quota + cross-year longitudinal coverage so key categories are never starved."""
+    cat_order = (
+        "prior_moat_anchor",
+        "companion_returns",
+        "companion_db",
+        "governance_proxy",
+        "capital_allocation",
+        "strategy_candor",
+        "ma_divestiture",
+        "transcript_remarks",
+        "transcript_qa",
+        "transcript_prior",
+        "transcript_quant",
+        "balance_notes",
+        "commitments",
+        "historical_intel",
+        "segments",
+        "mda_profitability",
+        "expense_nature",
+        "audit_governance",
     )
-    used = sum(len(str(e.get("excerpt") or "")[:1100]) + 120 for e in chosen)
-    remaining = budget_chars - used
-    if remaining > 300:
-        chosen_ids = {id(e) for e in chosen}
-        leftover = [e for e in evidence_registry if id(e) not in chosen_ids]
-        extra = _DC.select_evidence_by_priority(
-            leftover,
-            secondary_priority,
-            budget_chars=remaining,
-            excerpt_limit=1100,
-            include_unlisted=True,
-        )
-        for ev in extra:
-            cost = len(str(ev.get("excerpt") or "")[:1100]) + 120
-            if used + cost > budget_chars and chosen:
-                continue
-            chosen.append(ev)
-            used += cost
+    deduped: list[dict[str, Any]] = []
+    seen_sigs: set[Any] = set()
+    for ev in evidence_registry:
+        sig = (ev.get("ref_num"), ev.get("file"), ev.get("line_start"), ev.get("line_end"))
+        if sig in seen_sigs:
+            continue
+        seen_sigs.add(sig)
+        cat = str(ev.get("category") or "")
+        ex = _filter_boilerplate_excerpt(str(ev.get("excerpt") or ""), cat)
+        if not ex:
+            continue
+        ev_copy = dict(ev)
+        ev_copy["excerpt"] = ex
+        deduped.append(ev_copy)
+
+    by_cat: dict[str, list[dict[str, Any]]] = {}
+    for ev in deduped:
+        by_cat.setdefault(str(ev.get("category") or ""), []).append(ev)
+
+    chosen: list[dict[str, Any]] = []
+    rendered_eids: set[Any] = set()
+    used = 0
+
+    def _try_add(ev: dict[str, Any], cap: int) -> bool:
+        nonlocal used
+        rn = ev.get("ref_num")
+        if rn in rendered_eids:
+            return False
+        cost = len(str(ev.get("excerpt") or "")[:cap]) + 80
+        if used + cost > budget_chars and chosen:
+            return False
+        chosen.append(ev)
+        rendered_eids.add(rn)
+        used += cost
+        return True
+
+    # Pass 1: guarantee at least 1 item per present key category
+    for cat in cat_order:
+        items = by_cat.get(cat) or []
+        if items:
+            _try_add(items[0], excerpt_limit)
+
+    # Pass 2: guarantee cross-year longitudinal coverage (e.g., 2024/2023 annual filings)
+    seen_years: set[str] = set()
+    for ev in chosen:
+        ym = re.search(r"[_\-](20\d{2})[_\-]", str(ev.get("file") or ""))
+        if ym:
+            seen_years.add(ym.group(1))
+    for ev in deduped:
+        if ev.get("ref_num") in rendered_eids:
+            continue
+        ym = re.search(r"[_\-](20\d{2})[_\-]", str(ev.get("file") or ""))
+        if ym and ym.group(1) not in seen_years:
+            if _try_add(ev, excerpt_limit):
+                seen_years.add(ym.group(1))
+
+    # Pass 3: fill remaining budget round-robin
+    for cat in cat_order:
+        for ev in (by_cat.get(cat) or [])[1:]:
+            if used >= budget_chars:
+                break
+            _try_add(ev, excerpt_limit)
     return chosen
 
 
@@ -341,6 +429,8 @@ def _build_brief_3r(
     dossier: dict[str, Any],
     risk_digest: Optional[dict[str, Any]],
     focus: str,
+    wave1_risk_note: str = "",
+    human_note: str = "",
 ) -> str:
     meta = bundle.get("meta") or {}
     mkt = summary["market"]
@@ -384,6 +474,10 @@ def _build_brief_3r(
         lines.append(f"- 触发特例提示：{', '.join(summary['triggered_adapters'])}")
     if risk_digest:
         lines.append(f"- 排雷前置风险摘要（Wave-1 同步）：判定={risk_digest.get('verdict')}｜缺口={risk_digest.get('gaps_count')}｜预警={risk_digest.get('warnings_preview')}")
+    if wave1_risk_note:
+        lines.extend(["", "## Wave-1 排雷先行结论摘要（Risk-First 透传）", wave1_risk_note])
+    if human_note:
+        lines.extend(["", "## 人工闸门关注指令（Human Gate Note）", f"- {human_note}"])
 
     lines.extend([
         "",
@@ -406,7 +500,7 @@ def _build_brief_3r(
 
     lines.extend([
         "",
-        "## 预计算 6 大核心计算器全量摘要（`run_3r_check.py` 1–6 全保留）",
+        "## 预计算 6 大核心计算器核心判语与预警摘要（`run_3r_check.py` 1–6）",
         "```text",
         _summarize_3r_check(summary["check_excerpt"]),
         "```",
@@ -458,20 +552,24 @@ def _build_brief_3r(
     if summary.get("buyback_percentile_txt"):
         lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=18500)
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=2050, excerpt_limit=200)
     lines.extend([
         "",
-        "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",
+        "## 跨年定性与治理一手原文摘录（按类别保底 + 跨年覆盖；正文仅用 `[ref]` 引用）",
     ])
+    rendered_eids: set[Any] = set()
     for ev in curated_ev:
-        ex_limit = 3400 if ev.get("category") == "governance_proxy" else (2800 if ev.get("category") == "historical_intel" else 1100)
+        if ev.get("ref_num") in rendered_eids:
+            continue
+        rendered_eids.add(ev.get("ref_num"))
+        ex_limit = 280 if ev.get("category") in ("governance_proxy", "historical_intel") else 200
         lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']}")
         lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
 
     gov_notes = [
         ni for ni in (dossier.get("note_index") or [])
         if re.search(r"acquisition|goodwill|divest|debt|equity|compensation|restructur|并购|收购|出售|商誉|负债|股权激励|重组|承诺|Item\s+(?:1A|7|8|11)", ni.get("heading", ""), re.I)
-    ][:15]
+    ][:8]
     if gov_notes:
         lines.append("\n## 可用 1 轮 need_evidence 追查的并购/战略/治理附注地图")
         for ni in gov_notes:
@@ -661,6 +759,8 @@ def compile_ring(
     out_dir: Path,
     period: Optional[str] = None,
     focus: str = "",
+    wave1_inputs: Sequence[Path] = (),
+    human_note: str = "",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     precalc_dir = out_dir / "precalc"
@@ -739,8 +839,15 @@ def compile_ring(
         except Exception:
             risk_digest = None
 
+    wave1_risk_note = _extract_wave1_risk_note(wave1_inputs)
     brief_path = out_dir / "brief_3r.md"
-    brief_path.write_text(_build_brief_3r(bundle, summary, dossier, risk_digest, focus), encoding="utf-8")
+    brief_path.write_text(
+        _build_brief_3r(
+            bundle, summary, dossier, risk_digest, focus,
+            wave1_risk_note=wave1_risk_note, human_note=human_note,
+        ),
+        encoding="utf-8",
+    )
 
     return {
         "ok": ok_calc,
@@ -758,15 +865,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--out-dir", required=True, help="Compiled output directory")
     ap.add_argument("--period", default=None, help="Target period")
     ap.add_argument("--focus", default="", help="Optional focus topic")
+    ap.add_argument("--wave1-inputs", default="", help="Optional comma-separated Wave-1 risk-scan report/json paths")
+    ap.add_argument("--human-note", default="", help="Optional human gate note")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
     args = ap.parse_args(argv)
 
+    w1 = [Path(x.strip()).expanduser().resolve() for x in args.wave1_inputs.split(",") if x.strip()]
     res = compile_ring(
         bundle_path=Path(args.bundle).expanduser().resolve(),
         dossier_path=Path(args.dossier).expanduser().resolve(),
         out_dir=Path(args.out_dir).expanduser().resolve(),
         period=args.period,
         focus=args.focus,
+        wave1_inputs=w1,
+        human_note=args.human_note,
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))

@@ -164,7 +164,7 @@ def _detect_adapters(bundle: dict[str, Any]) -> list[str]:
     return out
 
 
-def _summarize_teardown_verify(calc_txt: str, max_chars: int = 5800) -> str:
+def _summarize_teardown_verify(calc_txt: str, max_chars: int = 4200) -> str:
     """Keep all calc_verify sections cleanly, always preserving quality checks, 3-layer rolling window, and identities."""
     text = calc_txt.strip()
     if not text:
@@ -209,7 +209,7 @@ def _summarize_teardown_verify(calc_txt: str, max_chars: int = 5800) -> str:
 
 def _select_teardown_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 14500,
+    budget_chars: int = 4200,
 ) -> list[dict[str, Any]]:
     priority = {
         "transcript_remarks": 0,
@@ -230,14 +230,23 @@ def _select_teardown_evidence(
         "commitments": 15,
         "strategy_candor": 16,
     }
-    return _DC.select_evidence_by_priority(
+    raw = _DC.select_evidence_by_priority(
         evidence_registry,
         priority,
         budget_chars=budget_chars,
-        excerpt_limit=1200,
+        excerpt_limit=520,
         default_priority=10,
         include_unlisted=True,
     )
+    seen_eids: set[Any] = set()
+    out: list[dict[str, Any]] = []
+    for ev in raw:
+        eid = (ev.get("ref_num"), ev.get("file"), ev.get("line_start"), ev.get("line_end"))
+        if eid in seen_eids:
+            continue
+        seen_eids.add(eid)
+        out.append(ev)
+    return out
 
 
 def _fmt_td(val: Any, suffix: str = "") -> str:
@@ -253,6 +262,7 @@ def _build_brief_teardown(
     dossier: dict[str, Any],
     wave1_digest: str,
     focus: str,
+    human_note: str = "",
 ) -> str:
     meta = bundle.get("meta") or {}
     mkt = summary["market"]
@@ -290,6 +300,8 @@ def _build_brief_teardown(
     ]
     if focus:
         lines.append(f"- 本期研究重点：{focus}")
+    if human_note:
+        lines.append(f"- **人工闸门关注指令（Human Gate Note）**：{human_note}")
     if summary.get("triggered_adapters"):
         lines.append("- **触发特例插件提示**：")
         for ad in summary["triggered_adapters"]:
@@ -462,12 +474,12 @@ def _build_brief_teardown(
     else:
         lines.append("- ⚠️ 本期未传入结构化上期跟踪台账；`prior_tracking` 块只能写「本期无预置上期跟踪台账，新建下期跟踪项如下：...」，**严禁编造**假上期跟踪编号或历史预期。")
 
-    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=14500)
+    curated_ev = _select_teardown_evidence(dossier.get("evidence_registry") or [], budget_chars=4200)
     lines.append("\n## 分部、费用、资产与电话会 L1/L1.5 一手原文摘录（正文仅用 `[1]`/`[2]` 引用）")
     if curated_ev:
         for ev in curated_ev:
             lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']}")
-            lines.append(f"```text\n{ev['excerpt'][:1200]}\n```")
+            lines.append(f"```text\n{ev['excerpt'][:520]}\n```")
     else:
         lines.append("- ⚠️ 暂未预抽到分部或电话会正文；若材料目录存在原件，请输出 `need_evidence` 点名补抽。")
 
@@ -554,6 +566,7 @@ def compile_ring(
     period: Optional[str] = None,
     focus: str = "",
     wave1_inputs: Sequence[Path] = (),
+    human_note: str = "",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     precalc_dir = out_dir / "precalc"
@@ -569,27 +582,32 @@ def compile_ring(
 
     calc_py = _SCRIPT_DIR / "calc_verify.py"
     no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    p_json = subprocess.run(
-        [sys.executable, "-B", str(calc_py), str(bundle_path), "--period", eff_period, "--json"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=no_pyc_env,
-    )
+    verify_json_path = precalc_dir / "teardown_verify.json"
+    tmp_json_path = precalc_dir / "teardown_verify.json.tmp"
+    if tmp_json_path.exists():
+        tmp_json_path.unlink()
     p_txt = subprocess.run(
-        [sys.executable, "-B", str(calc_py), str(bundle_path), "--period", eff_period],
+        [
+            sys.executable, "-B", str(calc_py), str(bundle_path),
+            "--period", eff_period, "--json-out", str(tmp_json_path),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=no_pyc_env,
     )
-    ok_calc = p_json.returncode == 0
-    calc_json = json.loads(p_json.stdout) if (ok_calc and p_json.stdout.strip()) else {}
+    ok_calc = p_txt.returncode == 0
+    if ok_calc and tmp_json_path.is_file():
+        calc_json = json.loads(tmp_json_path.read_text(encoding="utf-8"))
+        tmp_json_path.replace(verify_json_path)
+    else:
+        calc_json = {}
+        if tmp_json_path.exists():
+            tmp_json_path.unlink()
+        if verify_json_path.exists():
+            verify_json_path.unlink()
     calc_txt = (p_txt.stdout or "") + (("\n[stderr]\n" + p_txt.stderr) if p_txt.stderr else "")
-
-    (precalc_dir / "teardown_verify.json").write_text(json.dumps(calc_json, ensure_ascii=False, indent=2), encoding="utf-8")
     (precalc_dir / "teardown_verify.txt").write_text(calc_txt, encoding="utf-8")
 
     rw = calc_json.get("rolling_window") or {}
@@ -775,7 +793,7 @@ def compile_ring(
     w1_digest = _extract_wave1_digest(wave1_inputs)
     brief_path = out_dir / "brief_teardown.md"
     brief_path.write_text(
-        _build_brief_teardown(bundle, summary, calc_txt, dossier, w1_digest, focus),
+        _build_brief_teardown(bundle, summary, calc_txt, dossier, w1_digest, focus, human_note=human_note),
         encoding="utf-8",
     )
 
@@ -796,6 +814,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--period", default=None, help="Target period")
     ap.add_argument("--focus", default="", help="Optional focus topic")
     ap.add_argument("--wave1-inputs", default="", help="Comma-separated Wave-1 judgment/report paths")
+    ap.add_argument("--human-note", default="", help="Optional human gate note")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
     args = ap.parse_args(argv)
 
@@ -807,6 +826,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         period=args.period,
         focus=args.focus,
         wave1_inputs=w1,
+        human_note=args.human_note,
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))

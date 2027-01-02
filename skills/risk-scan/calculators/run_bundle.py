@@ -917,6 +917,8 @@ def main(argv=None):
                     help="仅运行分市场预检（合规 exit 0，不合规 exit 2），不跑下游计算")
     ap.add_argument("--fin-sub-file", default=None,
                     help="含财务子公司四科目明细 JSON 路径（传入后同步还原 OCF、获现率与偿债现金流覆盖）")
+    ap.add_argument("--text-out", default=None,
+                    help="可选：在 --json 模式下同时将格式化文本报告写入指定路径（避免重复执行）")
     a = ap.parse_args(argv)
 
     try:
@@ -1001,6 +1003,14 @@ def main(argv=None):
                     "value_trap_hits": vtg_hits,
                 },
             )
+    if a.text_out:
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _print(result)
+        with open(a.text_out, "w", encoding="utf-8") as fh:
+            fh.write(buf.getvalue())
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:

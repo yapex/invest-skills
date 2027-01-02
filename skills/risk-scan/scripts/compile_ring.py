@@ -120,7 +120,7 @@ def _fmt_cell(val: Any, suffix: str = "") -> str:
     return f"{val}{suffix}"
 
 
-def _summarize_run_bundle(calc_txt: str, max_chars: int = 7500) -> str:
+def _summarize_run_bundle(calc_txt: str, max_chars: int = 5000) -> str:
     """Keep all 8 run_bundle sections intact, compacting only long [5/8] & [7/8] middle rows if needed."""
     text = calc_txt.strip()
     if not text:
@@ -179,7 +179,7 @@ def _summarize_run_bundle(calc_txt: str, max_chars: int = 7500) -> str:
 
 def _select_risk_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 10000,
+    budget_chars: int = 4200,
 ) -> list[dict[str, Any]]:
     priority = {
         "audit_governance": 0,
@@ -198,14 +198,23 @@ def _select_risk_evidence(
         "transcript_qa": 11,
         "transcript_remarks": 12,
     }
-    return _DC.select_evidence_by_priority(
+    raw = _DC.select_evidence_by_priority(
         evidence_registry,
         priority,
         budget_chars=budget_chars,
-        excerpt_limit=1100,
+        excerpt_limit=550,
         default_priority=9,
         include_unlisted=True,
     )
+    seen_eids: set[Any] = set()
+    out: list[dict[str, Any]] = []
+    for ev in raw:
+        eid = (ev.get("ref_num"), ev.get("file"), ev.get("line_start"), ev.get("line_end"))
+        if eid in seen_eids:
+            continue
+        seen_eids.add(eid)
+        out.append(ev)
+    return out
 
 
 def _latest_bundle_val_yi(bundle: dict[str, Any], field: str, eff_period: str) -> Optional[float]:
@@ -459,20 +468,21 @@ def _build_brief_risk(
         lines.append(f"- **公告归集统计**：共归集 **{len(anns)}** 条（命中 L0 风险关键词 **{len(l0_anns)}** 条，常规 **{len(routine_anns)}** 条）。")
         for ann in l0_anns:
             lines.append(f"- [L0风险] {ann.get('date') or ''} {ann['title']}".strip())
-        for ann in routine_anns[:40]:
+        for ann in routine_anns[:15]:
             lines.append(f"- [公告] {ann.get('date') or ''} {ann['title']}".strip())
-        if len(routine_anns) > 40:
-            lines.append(f"- （其余 {len(routine_anns) - 40} 条较早常规公告均已扫描且未命中 L0 关键词）")
+        if len(routine_anns) > 15:
+            lines.append(f"- （其余 {len(routine_anns) - 15} 条较早常规公告均已扫描且未命中 L0 关键词）")
 
-    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=13000)
+    curated_ev = _select_risk_evidence(dossier.get("evidence_registry") or [], budget_chars=4200)
     lines.extend([
         "",
         "## 审计、治理与重点风险一手原文摘录（正文只引用 `[1]`/`[2]`，完整文件+行号填入 `evidence_rows`）",
     ])
     if curated_ev:
         for ev in curated_ev:
-            ex_limit = 3200 if ev.get("category") == "governance_proxy" else 1100
-            lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
+            cat = str(ev.get("category") or "")
+            ex_limit = 1400 if cat == "audit_governance" else (900 if cat == "governance_proxy" else 550)
+            lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {cat}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
             lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
     else:
         lines.append("- ⚠️ 暂未预抽到财报审计/治理附注原文；若材料目录存在原件，请输出 `need_evidence` 点名补抽，若确实缺件则对应项标「❓ 无法判断」。")
@@ -577,16 +587,12 @@ def compile_ring(
 
     run_bundle_py = SKILL_DIR / "calculators" / "run_bundle.py"
     no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    txt_out_path = precalc_dir / "risk_bundle.txt"
     p_json = subprocess.run(
-        [sys.executable, "-B", str(run_bundle_py), str(bundle_path), "--skip-validate", "--json"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=no_pyc_env,
-    )
-    p_txt = subprocess.run(
-        [sys.executable, "-B", str(run_bundle_py), str(bundle_path), "--skip-validate"],
+        [
+            sys.executable, "-B", str(run_bundle_py), str(bundle_path),
+            "--skip-validate", "--json", "--text-out", str(txt_out_path),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -595,10 +601,12 @@ def compile_ring(
     )
     ok_calc = p_json.returncode == 0
     calc_json = json.loads(p_json.stdout) if (ok_calc and p_json.stdout.strip()) else {}
-    calc_txt = (p_txt.stdout or "") + (("\n[stderr]\n" + p_txt.stderr) if p_txt.stderr else "")
+    calc_txt = txt_out_path.read_text(encoding="utf-8", errors="replace") if txt_out_path.is_file() else ""
+    if p_json.stderr:
+        calc_txt = (calc_txt + "\n[stderr]\n" + p_json.stderr).strip()
 
     (precalc_dir / "risk_bundle.json").write_text(json.dumps(calc_json, ensure_ascii=False, indent=2), encoding="utf-8")
-    (precalc_dir / "risk_bundle.txt").write_text(calc_txt, encoding="utf-8")
+    txt_out_path.write_text(calc_txt, encoding="utf-8")
 
     overview_rows = _build_overview_rows(bundle, spec)
     l1_sig = calc_json.get("layer1_signals") or {}

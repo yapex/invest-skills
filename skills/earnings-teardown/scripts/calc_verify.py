@@ -320,6 +320,8 @@ def main():
                     help="单季倒算一行额外打出融资净现金流（fin=；需求单要这项时才用，默认不打）")
     ap.add_argument("--json", dest="as_json", action="store_true",
                     help="以结构化 JSON 输出三层滚动窗口、质量穿透与五恒等式结果（便于程序/Agent 直接消费）")
+    ap.add_argument("--json-out", dest="json_out", default=None,
+                    help="可选：将结构化 JSON 同步写入指定路径，同时正常输出文本报告（避免重复执行）")
     a = ap.parse_args()
     if a.no_strict and not a.as_json:
         print("WARNING: 恒等式未校验")   # 必须是首行输出（--no-strict 的硬要求）
@@ -437,7 +439,7 @@ def main():
             seg_scope_eff = "period"
             seg_scope_note = "⚠️ 单季倒算营收缺失，--seg-scope sq 已回退至 period 口径"
 
-    if a.as_json:
+    if a.as_json or a.json_out:
         segment_check = None
         if a.seg:
             if seg_rev is not None and seg_rev_prev is not None:
@@ -474,17 +476,21 @@ def main():
         }
         if segment_check is not None:
             payload["segment_check"] = segment_check
-        _emit_verify_event(
-            bundle=bundle,
-            period=payload["period"],
-            identities=identities if not a.no_strict else [],
-            track=track_obj,
-            has_seg=bool(a.seg),
-            seg_scope=seg_scope_eff,
-            duration_ms=(time.monotonic() - _t0) * 1000.0,
-        )
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
+        if a.json_out:
+            with open(a.json_out, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+        if a.as_json:
+            _emit_verify_event(
+                bundle=bundle,
+                period=payload["period"],
+                identities=identities if not a.no_strict else [],
+                track=track_obj,
+                has_seg=bool(a.seg),
+                seg_scope=seg_scope_eff,
+                duration_ms=(time.monotonic() - _t0) * 1000.0,
+            )
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return
 
     print("== 拆解核验 ==")
     rev_field = getattr(a, "rev_field", None)
