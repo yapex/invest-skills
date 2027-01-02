@@ -1239,6 +1239,9 @@ _PROSE_AFTER_HINT_RE = re.compile(
     r"^(?:附[註注]\s*\d|（續）\s*附[註注]|[。，、；]|內(?:確認|列|稅項|之)|中(?:確認|呈列)|的(?:行政|行|相|其)|呈列|確認|扣除|有|載|應與)"
 )
 _LEADING_NUMBERED_HEADING_RE = re.compile(r"^\d{1,3}(?:[、.．]\s*|\s+)(?!年)")
+_CN_NUMBERED_CONSOLIDATED_STMT_RE = re.compile(
+    r"^[1-8][、.．]\s*(?:合并(?:及母公司|及公司)?(?:资产负债表|利润表|现金流量表))$"
+)
 
 
 def _normalize_year_token(tok: str) -> str:
@@ -1322,7 +1325,7 @@ def _is_summary_span(doc: _Text, pos: int, needle_len: int = 0) -> bool:
         for p in ("。", "，", "；", "：", "確認", "載於", "貸入", "确认", "载于", "應與", "上述", "以上", "附註", "附注")
     ):
         return True
-    if _LEADING_NUMBERED_HEADING_RE.match(line_text):
+    if _LEADING_NUMBERED_HEADING_RE.match(line_text) and not _CN_NUMBERED_CONSOLIDATED_STMT_RE.match(line_text):
         return True
     if re.search(r"[\.·…]{3,}\s*\d+$", line_text):
         return True

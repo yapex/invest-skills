@@ -308,11 +308,24 @@ def revenue_for_ratios(bundle, period):
     order = ("operating_revenue", "total_revenue") if market == "cn" else ("total_revenue", "operating_revenue")
     raw = [period] if isinstance(period, str) else list(period or [])
     keys = [canonical_period(p) or p for p in raw]
+    op_vals = dict(series(bundle, "operating_revenue"))
+    tot_vals = dict(series(bundle, "total_revenue"))
     for field in order:
-        vals = dict(series(bundle, field))
+        vals = op_vals if field == "operating_revenue" else tot_vals
         for p in keys:
             v = vals.get(p)
             if v is not None:
+                # Guard against corrupt CN operating_revenue (e.g. quarterly table / parent-only row
+                # accidentally extracted into FY, < 50% of consolidated total_revenue).
+                if (
+                    market == "cn"
+                    and field == "operating_revenue"
+                    and v > 0
+                    and (tot_v := tot_vals.get(p)) is not None
+                    and tot_v > 0
+                    and v < tot_v * 0.5
+                ):
+                    return tot_v, "total_revenue"
                 return v, field
     return None, None
 

@@ -81,7 +81,12 @@ def _keys_for(year, order):
 
 def _rev_in_keys(bundle, keys, rev_field):
     if rev_field:
-        return _first_known_cell(bundle, (rev_field,), keys)[0], rev_field
+        val = _first_known_cell(bundle, (rev_field,), keys)[0]
+        if rev_field == "operating_revenue" and val is not None and val > 0:
+            tot = _first_known_cell(bundle, ("total_revenue",), keys)[0]
+            if tot is not None and tot > 0 and val < tot * 0.5:
+                return tot, "total_revenue"
+        return val, rev_field
     return revenue_for_ratios(bundle, keys)
 
 
