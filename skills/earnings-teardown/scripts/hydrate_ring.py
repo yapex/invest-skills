@@ -47,7 +47,7 @@ def _fmt_pct(val: Optional[float], signed: bool = False) -> str:
     return f"{val:+.1f}%" if signed else f"{val:.1f}%"
 
 
-def _render_core_kpi_table(summary: dict[str, Any]) -> str:
+def _render_core_kpi_table(summary: dict[str, Any], dq: Optional[dict[str, Any]] = None) -> str:
     amt = summary.get("amount_unit") or "亿"
     sq = summary.get("sq") or {}
     sq_v = sq.get("values") or {}
@@ -56,6 +56,18 @@ def _render_core_kpi_table(summary: dict[str, Any]) -> str:
     ttm = summary.get("ttm") or {}
     ann = summary.get("annuals") or []
     mode = sq.get("mode") or "quarter"
+    cur_per = str(sq.get("period") or summary.get("period") or "")
+    used_fns: list[int] = []
+
+    def _num_cell(val: Optional[float], field: str, per: Optional[str] = None) -> str:
+        if val is not None:
+            return _fmt_num(val)
+        return _HC.annotate_missing_dash(field, per or cur_per, dq, used_fns)
+
+    def _pct_cell(val: Optional[float], field: str, signed: bool = False, per: Optional[str] = None) -> str:
+        if val is not None:
+            return _fmt_pct(val, signed)
+        return _HC.annotate_missing_dash(field, per or cur_per, dq, used_fns)
 
     fy_hdr = " → ".join(a["period"] for a in ann[:2]) if ann else "前两年年报"
 
@@ -81,9 +93,9 @@ def _render_core_kpi_table(summary: dict[str, Any]) -> str:
         col2 = "同比 / 环比"
         col3 = "近 4 季滚动（TTM，次之）"
 
-    def _chg(y_key: str) -> str:
-        yv = _fmt_pct(yoy.get(y_key), True)
-        qv = _fmt_pct(qoq.get(y_key), True)
+    def _chg(y_key: str, field: str) -> str:
+        yv = _pct_cell(yoy.get(y_key), field, signed=True, per=sq.get("yoy_period"))
+        qv = _pct_cell(qoq.get(y_key), field, signed=True, per=sq.get("qoq_period"))
         return yv if mode == "semiannual" else f"{yv} / {qv}"
 
     overlap = ttm.get("overlap_quarters")
@@ -98,18 +110,22 @@ def _render_core_kpi_table(summary: dict[str, Any]) -> str:
     prof_val_k = "core_profit_yi" if has_core else "operating_profit_yi"
     prof_pct_k = "core_margin_pct" if has_core else "operating_margin_pct"
     prof_yoy_k = "core_profit_pct" if has_core else "operating_profit_pct"
+    prof_field = "core_profit" if has_core else "operating_profit"
 
     lines = [
         f"| 核心指标（{amt}，除标注外） | {col1} | {col2} | {col3} | 前两年年报（{fy_hdr}） |",
         "|---|---:|---:|---:|---:|",
-        f"| 营业收入 | {_fmt_num(sq_v.get('revenue_yi'))} | {_chg('revenue_pct')} | {_fmt_num(ttm.get('revenue_yi'))} | {_fy_pair('revenue_yi')} |",
-        f"| 毛利（毛利率） | {_fmt_num(sq_v.get('gross_profit_yi'))}（{_fmt_pct(sq_v.get('gross_margin_pct'))}） | {_chg('gross_profit_pct')} | {_fmt_num(ttm.get('gross_profit_yi'))}（{_fmt_pct(ttm.get('gross_margin_pct'))}） | {_fy_pair('gross_margin_pct', True)} |",
-        f"| {prof_lbl} | {_fmt_num(sq_v.get(prof_val_k))}（{_fmt_pct(sq_v.get(prof_pct_k))}） | {_chg(prof_yoy_k)} | {_fmt_num(ttm.get(prof_val_k))}（{_fmt_pct(ttm.get(prof_pct_k))}） | {_fy_pair(prof_pct_k, True)} |",
-        f"| 归母净利润（净利率） | {_fmt_num(sq_v.get('parent_np_yi'))}（{_fmt_pct(sq_v.get('net_margin_pct'))}） | {_chg('parent_np_pct')} | {_fmt_num(ttm.get('parent_np_yi'))}（{_fmt_pct(ttm.get('net_margin_pct'))}） | {_fy_pair('net_margin_pct', True)} |",
-        f"| 经营活动现金流（OCF）/ 自由现金流（FCF） | {_fmt_num(sq_v.get('ocf_yi'))} / {_fmt_num(sq_v.get('fcf_yi'))} | {_chg('ocf_pct')} | {_fmt_num(ttm.get('ocf_yi'))} / {_fmt_num(ttm.get('fcf_yi'))} | {_fy_pair('fcf_yi')} |",
+        f"| 营业收入 | {_num_cell(sq_v.get('revenue_yi'), 'total_revenue')} | {_chg('revenue_pct', 'total_revenue')} | {_num_cell(ttm.get('revenue_yi'), 'total_revenue')} | {_fy_pair('revenue_yi')} |",
+        f"| 毛利（毛利率） | {_num_cell(sq_v.get('gross_profit_yi'), 'gross_profit')}（{_pct_cell(sq_v.get('gross_margin_pct'), 'gross_profit')}） | {_chg('gross_profit_pct', 'gross_profit')} | {_num_cell(ttm.get('gross_profit_yi'), 'gross_profit')}（{_pct_cell(ttm.get('gross_margin_pct'), 'gross_profit')}） | {_fy_pair('gross_margin_pct', True)} |",
+        f"| {prof_lbl} | {_num_cell(sq_v.get(prof_val_k), prof_field)}（{_pct_cell(sq_v.get(prof_pct_k), prof_field)}） | {_chg(prof_yoy_k, prof_field)} | {_num_cell(ttm.get(prof_val_k), prof_field)}（{_pct_cell(ttm.get(prof_pct_k), prof_field)}） | {_fy_pair(prof_pct_k, True)} |",
+        f"| 归母净利润（净利率） | {_num_cell(sq_v.get('parent_np_yi'), 'parent_net_profit')}（{_pct_cell(sq_v.get('net_margin_pct'), 'parent_net_profit')}） | {_chg('parent_np_pct', 'parent_net_profit')} | {_num_cell(ttm.get('parent_np_yi'), 'parent_net_profit')}（{_pct_cell(ttm.get('net_margin_pct'), 'parent_net_profit')}） | {_fy_pair('net_margin_pct', True)} |",
+        f"| 经营活动现金流（OCF）/ 自由现金流（FCF） | {_num_cell(sq_v.get('ocf_yi'), 'operating_cash_flow')} / {_num_cell(sq_v.get('fcf_yi'), 'capital_expenditure')} | {_chg('ocf_pct', 'operating_cash_flow')} | {_num_cell(ttm.get('ocf_yi'), 'operating_cash_flow')} / {_num_cell(ttm.get('fcf_yi'), 'capital_expenditure')} | {_fy_pair('fcf_yi')} |",
         "",
         overlap_note,
     ]
+    fn_legend = _HC.render_dq_table_footnotes(used_fns, dq)
+    if fn_legend:
+        lines.append(fn_legend)
     return "\n".join(lines)
 
 
@@ -394,6 +410,8 @@ def hydrate_ring(
     silence_rows = str(blocks.get("silence_rows") or "| 口径切换 | 本期无 | 下期年报核实 |").strip()
     prior_tracking = str(blocks.get("prior_tracking") or "1. **上期跟踪项**。本期无新增异常，下期继续观察。").strip()
 
+    dq = _HC.load_dossier_dq(dossier, dossier_path)
+
     body_sections = [
         f"# {summary.get('company')}（{summary.get('code')}）{summary.get('period')} 财报拆解",
         "",
@@ -407,7 +425,7 @@ def hydrate_ring(
         "",
         core_overview,
         "",
-        _render_core_kpi_table(summary),
+        _render_core_kpi_table(summary, dq=dq),
         "",
         "**本期核心议题排序（按对护城河与长期商业价值的影响重要度降序）：**",
         "",
@@ -456,6 +474,10 @@ def hydrate_ring(
     sources_sec, has_call = _render_appendix_sources(mode, summary, cited_entries, dossier, web_entries=web_entries)
 
     full_md = purified_body + "\n\n" + tables_sec + "\n\n" + sources_sec
+    full_md = _HC.inject_dq_badge(full_md, dq)
+    dq_sec = _HC.render_dq_gap_section(dq, ring="teardown")
+    if dq_sec:
+        full_md = full_md.rstrip() + "\n\n" + dq_sec
     full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)

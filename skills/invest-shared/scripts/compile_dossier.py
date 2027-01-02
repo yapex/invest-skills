@@ -21,6 +21,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import bundle_io  # noqa: E402
+import data_quality  # noqa: E402
 import dossier_core  # noqa: E402
 import run_logger  # noqa: E402
 
@@ -231,8 +232,26 @@ def compile_all(
         dossier_json_path = out_dir / "dossier.json"
         dossier_md_path = out_dir / "dossier.md"
         _preserve_escalated_evidence(dossier_json_path, dossier)
+
+        dq_report = data_quality.evaluate_bundle(
+            bundle_doc,
+            materials_dir=materials_dir,
+            period=eff_period,
+        )
+        dq_json_path = out_dir / "data_quality_report.json"
+        dq_json_path.write_text(json.dumps(dq_report, ensure_ascii=False, indent=2), encoding="utf-8")
+        dossier["data_quality"] = dq_report
+
         dossier_json_path.write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
-        dossier_md_path.write_text(dossier_core.render_dossier_markdown(dossier), encoding="utf-8")
+        dossier_md_text = dossier_core.render_dossier_markdown(dossier)
+        dq_sc = dq_report.get("summary_counts") or {}
+        dossier_md_text = (
+            dossier_md_text.rstrip()
+            + "\n\n## 数据完整度摘要\n\n"
+            + f"- 评级：{dq_report.get('badge')}（{dq_report.get('headline')}）\n"
+            + f"- 阻断/警告/豁免：{dq_sc.get('blocking', 0)} / {dq_sc.get('warning', 0)} / {dq_sc.get('info', 0)}\n"
+        )
+        dossier_md_path.write_text(dossier_md_text, encoding="utf-8")
         logger.emit(
             "dossier.built",
             status="ok",
@@ -330,6 +349,14 @@ def compile_all(
             "period": eff_period,
             "dossier_json": str(dossier_json_path),
             "dossier_md": str(dossier_md_path),
+            "data_quality_json": str(dq_json_path),
+            "data_quality": {
+                "grade": dq_report.get("grade"),
+                "badge": dq_report.get("badge"),
+                "gate_passed": dq_report.get("gate_passed"),
+                "headline": dq_report.get("headline"),
+                "summary_counts": dq_report.get("summary_counts"),
+            },
             "briefs": briefs_map,
             "validation": val_summary,
             "rings": ring_outputs,

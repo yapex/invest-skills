@@ -1,0 +1,136 @@
+{
+  "schema_version": "1.0",
+  "field_labels_zh": {
+    "total_revenue": "营业总收入",
+    "operating_revenue": "营业收入",
+    "operating_cost": "营业成本",
+    "gross_profit": "毛利",
+    "tax_surcharge": "税金及附加",
+    "sell_expense": "销售费用",
+    "admin_expense": "管理费用",
+    "sga_expense": "销售及管理费用（SG&A）",
+    "rd_expense": "研发费用",
+    "finance_expense": "财务费用",
+    "interest_expense": "利息费用",
+    "operating_profit": "营业利润",
+    "total_profit": "利润总额",
+    "income_tax": "所得税费用",
+    "net_profit": "净利润",
+    "parent_net_profit": "归母净利润",
+    "deduct_profit": "扣非归母净利润",
+    "non_ifrs_net_profit": "经调整净利润",
+    "operating_cash_flow": "经营活动现金流（OCF）",
+    "capital_expenditure": "资本开支（CapEx）",
+    "free_cash_flow": "自由现金流（FCF）",
+    "total_assets": "总资产",
+    "total_liabilities": "总负债",
+    "parent_equity": "归母净资产",
+    "cash_and_equivalents": "现金及等价物",
+    "accounts_receivable": "应收账款",
+    "inventory": "存货",
+    "contract_liab": "合同负债",
+    "deferred_revenue": "递延收入",
+    "fixed_assets": "固定资产",
+    "basic_eps": "基本每股收益",
+    "total_shares": "总股本",
+    "weighted_avg_shares": "加权平均股数"
+  },
+  "core_income_fields": [
+    "total_revenue",
+    "operating_revenue",
+    "operating_cost",
+    "gross_profit",
+    "operating_profit",
+    "parent_net_profit",
+    "net_profit"
+  ],
+  "core_cashflow_fields": [
+    "operating_cash_flow",
+    "capital_expenditure"
+  ],
+  "core_balance_fields": [
+    "total_assets",
+    "parent_equity",
+    "cash_and_equivalents"
+  ],
+  "non_negative_cumulative_fields": [
+    "total_revenue",
+    "operating_revenue",
+    "operating_cost"
+  ],
+  "non_negative_expense_fields": [
+    "operating_cost",
+    "sell_expense",
+    "admin_expense",
+    "rd_expense",
+    "interest_expense"
+  ],
+  "markets": {
+    "cn": {
+      "standard": "CAS",
+      "default_cadence": "quarterly",
+      "undisclosed_fields": ["sga_expense", "non_ifrs_net_profit"],
+      "voluntary_quarter_no_cf": false,
+      "voluntary_quarter_no_bs": false
+    },
+    "hk": {
+      "standard": "HKFRS",
+      "default_cadence": "quarterly_or_semiannual",
+      "undisclosed_fields": ["tax_surcharge", "deduct_profit", "sga_expense", "rd_expense"],
+      "voluntary_quarter_no_cf": true,
+      "voluntary_quarter_no_bs": true
+    },
+    "us": {
+      "standard": "USGAAP",
+      "default_cadence": "quarterly",
+      "undisclosed_fields": ["tax_surcharge", "deduct_profit", "interest_expense", "sell_expense", "admin_expense"],
+      "voluntary_quarter_no_cf": false,
+      "voluntary_quarter_no_bs": false
+    }
+  },
+  "industry_profiles": {
+    "default": {
+      "label": "通用非金融企业",
+      "industry_na_fields": [],
+      "skip_gross_margin_check": false
+    },
+    "exchange_or_financial": {
+      "label": "金融 / 交易所",
+      "symbol_prefixes": ["00388", "00388.HK", "601318", "600036"],
+      "industry_keywords": ["交易所", "银行", "保险", "证券", "金融", "exchange", "bank", "insurance", "financial"],
+      "industry_na_fields": [
+        "operating_cost",
+        "gross_profit",
+        "inventory",
+        "accounts_receivable",
+        "rd_expense"
+      ],
+      "skip_gross_margin_check": true
+    }
+  },
+  "reason_labels_zh": {
+    "missed_extract": "原件已披露但未抽出（需补抽）",
+    "undisclosed": "准则/报告期未强制披露",
+    "basis_anomaly": "口径异常或会计合理性校验失败",
+    "industry_na": "行业属性不适用"
+  },
+  "field_ring_impact": {
+    "total_revenue": {"rings": ["teardown", "3r", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "十年概览"]},
+    "operating_revenue": {"rings": ["teardown", "3r", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "十年概览"]},
+    "operating_cost": {"rings": ["teardown", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "盈利比率桥"]},
+    "gross_profit": {"rings": ["teardown", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "盈利比率桥"]},
+    "sell_expense": {"rings": ["teardown"], "tables": ["盈利比率桥"]},
+    "admin_expense": {"rings": ["teardown"], "tables": ["盈利比率桥"]},
+    "rd_expense": {"rings": ["teardown"], "tables": ["盈利比率桥"]},
+    "interest_expense": {"rings": ["teardown", "risk-scan"], "tables": ["核心KPI", "盈利比率桥"]},
+    "operating_profit": {"rings": ["teardown", "3r"], "tables": ["核心KPI", "三层滚动利润表"]},
+    "net_profit": {"rings": ["teardown", "risk-scan"], "tables": ["三层滚动利润表", "十年概览"]},
+    "parent_net_profit": {"rings": ["teardown", "3r", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "十年概览"]},
+    "operating_cash_flow": {"rings": ["teardown", "3r", "risk-scan"], "tables": ["核心KPI", "三层滚动利润表", "十年概览"]},
+    "capital_expenditure": {"rings": ["teardown", "3r"], "tables": ["核心KPI", "三层滚动利润表"]},
+    "total_assets": {"rings": ["teardown", "risk-scan"], "tables": ["资产负债表追踪"]},
+    "parent_equity": {"rings": ["3r", "risk-scan"], "tables": ["十年概览"]},
+    "accounts_receivable": {"rings": ["teardown", "risk-scan"], "tables": ["资产负债表追踪", "周转指标"]},
+    "inventory": {"rings": ["teardown", "risk-scan"], "tables": ["资产负债表追踪", "周转指标"]}
+  }
+}

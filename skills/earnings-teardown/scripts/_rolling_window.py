@@ -214,6 +214,13 @@ def _extract_period_flow(bundle, year, order, rev_field, market):
     out = {"revenue": rev, "revenue_field": used_rev_field}
     for f in _FLOW_STD_FIELDS:
         out[f] = _first_known_cell(bundle, (f,), keys)[0]
+    if market == "hk" and out.get("interest_expense") is None:
+        fin_exp = _first_known_cell(bundle, ("finance_expense",), keys)[0]
+        if fin_exp is not None:
+            # HKFRS 利润表「財務開支/財務成本/融資成本」以括号列示费用，抽取值常为负；
+            # 核心利润公式按正数费用扣减（rev - cost - sell - admin - int_exp），取 abs() 对齐口径。
+            out["interest_expense"] = abs(fin_exp)
+            out["int_exp_fallback_from_finance"] = True
     capex_v, capex_basis = _capex_with_basis(bundle, keys)
     out["capital_expenditure"] = capex_v
     out["capex_basis"] = capex_basis

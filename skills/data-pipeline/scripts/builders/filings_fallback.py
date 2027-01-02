@@ -1570,10 +1570,13 @@ def _extract_first_amount(
         # Footnote index like 「應收賬款 31 49,930」 or multi-note 「收入 5,6 179,127,997」:
         # skip bare 1-2 digit note index(es) only when skipping leaves enough columns for `col_index`
         # (protects legitimate 2-digit amounts like Trip.com 2022 `Income from operations 88 11,324 14,177 1,943`).
+        _min_tokens_for_note_skip = (
+            (col_index + 1) if (col_index % 2 == 1) else (col_index + 2 if col_index > 0 else 1)
+        )
         if (
             not collected
             and i < len(matches) - 1
-            and row_token_count > (col_index + 2 if col_index > 0 else 1)
+            and row_token_count > _min_tokens_for_note_skip
             and ((token.isdigit() and len(token) <= 2) or re.match(r"^\d{1,2}(?:,\d{1,2})+$", token))
         ):
             nxt = matches[i + 1].group(0).strip()
@@ -2692,6 +2695,8 @@ def _extract_hk_revenue_subtotal_from_span(
     rel_file: str,
     field_name: str,
     col_index: int,
+    *,
+    col_offset: int = 0,
 ) -> Optional[ExtractionHit]:
     """Handle Tencent-style HK income statements where `收入` is an un-numbered header followed by segment rows and a bare total row before `收入成本`/`銷售成本`."""
     line_from = doc.line_of(span_start)
@@ -2734,9 +2739,9 @@ def _extract_hk_revenue_subtotal_from_span(
         if val is not None:
             formatted_vals.append(val)
     if len(formatted_vals) >= expected_cols:
-        raw_val: Optional[float] = formatted_vals[-2]
+        raw_val: Optional[float] = formatted_vals[-1] if col_offset == 1 else formatted_vals[-2]
     else:
-        raw_val = _extract_first_amount(joined, 0, col_index=col_index)
+        raw_val = _extract_first_amount(joined, 0, col_index=col_index + col_offset)
     if raw_val is None or abs(raw_val) < 100:
         return None
     anchor_idx = tail_lines[0] if len(tail_lines) == 1 else tail_lines[min(1, len(tail_lines) - 1)]
@@ -2752,13 +2757,16 @@ def _extract_hk_revenue_subtotal_from_span(
         "line": doc.src_line_1based(anchor_idx),
         "quote": _make_quote(joined),
     }
-    return ExtractionHit(value_mn=value_mn, source=source, note="综合收益表分部汇总后收入合计行")
+    note = "综合收益表分部汇总后收入合计行（比较列）" if col_offset == 1 else "综合收益表分部汇总后收入合计行"
+    return ExtractionHit(value_mn=value_mn, source=source, note=note)
 
 
 def _extract_hk_field_from_doc(
     doc: _Text,
     field_name: str,
     rel_file: str,
+    *,
+    col_offset: int = 0,
 ) -> tuple[Optional[ExtractionHit], Optional[str]]:
     rule = HK_EXTRACTION_RULES.get(field_name)
     if rule is None:
@@ -2836,7 +2844,8 @@ def _extract_hk_field_from_doc(
                     snippet = doc.stream[stream_pos : stream_pos + 240]
                     if col_index == 0 and _is_multi_year_row(doc, flat_start):
                         continue
-                    raw_val = _extract_first_amount(snippet, 0, col_index=col_index)
+                    eff_col = col_index + col_offset
+                    raw_val = _extract_first_amount(snippet, 0, col_index=eff_col)
                     if raw_val is None:
                         continue
                     if field_name in PER_SHARE_FIELDS and abs(raw_val) >= 10_000:
@@ -2844,7 +2853,7 @@ def _extract_hk_field_from_doc(
                     # Guard against picking footnote numbers or tiny stray integers in prose
                     if (
                         field_name not in PER_SHARE_FIELDS
-                        and col_index == 0
+                        and eff_col == 0
                         and raw_val > 0
                         and abs(raw_val) < 100
                         and "," not in snippet[:40]
@@ -2852,25 +2861,62 @@ def _extract_hk_field_from_doc(
                         and len(_NUM_RE.findall(snippet[:80])) < 2
                     ):
                         continue
-                    return (
-                        _hit_from_flat(
-                            doc,
-                            flat_start,
-                            raw_val,
-                            rel_file,
-                            field_name=field_name,
-                            is_single_quarter=bool(is_income_span and is_3m_only),
-                        ),
-                        None,
+                    hit = _hit_from_flat(
+                        doc,
+                        flat_start,
+                        raw_val,
+                        rel_file,
+                        field_name=field_name,
+                        is_single_quarter=bool(is_income_span and is_3m_only),
                     )
+                    if col_offset == 1 and not hit.note:
+                        hit = ExtractionHit(
+                            value_mn=hit.value_mn,
+                            source=hit.source,
+                            note="取自次年同期财报比较列",
+                            is_single_quarter=hit.is_single_quarter,
+                        )
+                    return hit, None
             if has_statement_anchor and field_name in ("operating_revenue", "total_revenue"):
                 sub_hit = _extract_hk_revenue_subtotal_from_span(
-                    doc, span_start, span_end, rel_file, field_name, col_index
+                    doc, span_start, span_end, rel_file, field_name, col_index, col_offset=col_offset
                 )
                 if sub_hit is not None:
                     return sub_hit, None
 
     return None, f"原文 {rel_file} 未匹配到 {field_name} 对应科目行"
+
+
+_HK_COMPARATIVE_INCOME_FIELDS: tuple[str, ...] = (
+    "total_revenue",
+    "operating_revenue",
+    "operating_cost",
+    "gross_profit",
+    "sell_expense",
+    "admin_expense",
+    "rd_expense",
+    "finance_expense",
+    "operating_profit",
+    "total_profit",
+    "income_tax",
+    "net_profit",
+    "parent_net_profit",
+    "minority_interest_income",
+    "basic_eps",
+    "diluted_eps",
+)
+
+
+def extract_hk_comparative_from_text(
+    text: str,
+    field_name: str,
+    rel_file: str,
+) -> tuple[Optional[ExtractionHit], Optional[str]]:
+    """Extract prior-year comparative column (col_index + 1) for HK income fields from a next-year filing."""
+    if field_name not in _HK_COMPARATIVE_INCOME_FIELDS:
+        return None, f"字段 {field_name} 不在港股比较列支持列表内"
+    doc = _compact(text.splitlines(), is_markdown=_is_markdown_rel_file(rel_file))
+    return _extract_hk_field_from_doc(doc, field_name, rel_file, col_offset=1)
 
 
 def extract_hk_field_from_text(
@@ -4302,6 +4348,72 @@ def build_fallback_patch(
     ytd_notes = derive_ytd_from_single_quarter(patch_fields)
     if ytd_notes:
         notes.extend(f"单季推导累计: {n}" for n in ytd_notes)
+
+    # HK comparative-column backfill: when a requested period (e.g. FY2025Q3) has no standalone
+    # filing on disk, fall back to the prior-year comparative column of next year's same-period
+    # filing (e.g. FY2026Q3) for income statement items.
+    if mkt == "hk":
+        period_set = {p for p, _, _ in tasks}
+        comp_fields = [f for f in fields_to_try if f in _HK_COMPARATIVE_INCOME_FIELDS]
+        if comp_fields:
+            for req_p in periods:
+                if req_p in period_set:
+                    continue
+                m_per = re.match(r"^FY(\d{4})(Q[1-4]|H[12])?$", str(req_p or ""))
+                if not m_per:
+                    continue
+                next_p = f"FY{int(m_per.group(1)) + 1}{m_per.group(2) or ''}"
+                next_filing = _pick_filing_for_period(all_files, next_p)
+                if next_filing is None:
+                    continue
+                try:
+                    rel_next = next_filing.relative_to(cdir.parent).as_posix()
+                except ValueError:
+                    rel_next = next_filing.name
+                try:
+                    raw_text = next_filing.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                doc_next = _compact(raw_text.splitlines(), is_markdown=_is_markdown_rel_file(rel_next))
+                pe_comp = (period_ends or {}).get(req_p) or _default_period_end(req_p)
+                for fname in comp_fields:
+                    spec = std_fields.get(fname)
+                    if spec is None:
+                        continue
+                    existing_vals = (patch_fields.get(fname) or {}).get("values") or {}
+                    if req_p in existing_vals:
+                        continue
+                    hit, _err = _extract_hk_field_from_doc(doc_next, fname, rel_next, col_offset=1)
+                    if hit is None:
+                        continue
+                    unit_val = f"{ccy}_ps" if fname in PER_SHARE_FIELDS else f"{ccy}_mn"
+                    entry = patch_fields.setdefault(
+                        fname,
+                        {
+                            "unit": unit_val,
+                            "cumulative": CUMULATIVE_BY_STATEMENT[spec["statement"]],
+                            "values": {},
+                        },
+                    )
+                    val_num = float(hit.value_mn)
+                    cell: dict[str, Any] = {
+                        "value": val_num,
+                        "source": dict(hit.source),
+                    }
+                    if pe_comp:
+                        cell["period_end"] = pe_comp
+                    if hit.note:
+                        cell["note"] = hit.note
+                    if val_num == 0.0:
+                        cell["asserted_zero"] = True
+                    if (
+                        hit.is_single_quarter
+                        and spec["statement"] == "income"
+                        and not req_p.endswith("Q1")
+                    ):
+                        entry.setdefault("single_quarter", {})[req_p] = cell
+                    else:
+                        entry["values"][req_p] = cell
 
     result: dict[str, Any] = {
         "schema_version": "1.0",
