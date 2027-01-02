@@ -1,0 +1,18 @@
+{
+  "goal": "Explore intra-quarter trading decision frequency and quota rules after locking V2.1 quarterly valuation intervals",
+  "archetype": "optimize-metric",
+  "predicate": "uv run --project skills/data-pipeline --frozen python skills/invest-rehearsal/scripts/eval_trade_cadence.py --mode guard",
+  "terminal_choice": "stop-at-verified",
+  "cycle": 12,
+  "units_remaining": [0, 0],
+  "pipeline_log": [
+    {"hop": "plan", "outcome": "progressed"},
+    {"hop": "classic-loop", "outcome": "progressed", "iterations": 12, "fork_rounds": 2},
+    {"hop": "holdout-verify", "outcome": "progressed", "verdict": "KEEP"},
+    {"hop": "evals", "outcome": "progressed"}
+  ],
+  "incumbent_commit": "d507e7e",
+  "incumbent_metric": 2.380798,
+  "fork_rounds_since_progress": 0,
+  "pending_verify": false
+}

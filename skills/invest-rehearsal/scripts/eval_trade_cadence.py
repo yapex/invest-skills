@@ -56,6 +56,11 @@ BASELINE_EXEC_CFG: dict[str, Any] = {
     "stabilize_close": False,
     "max_anchor_age_days": 0,
     "allow_post_trim_reentry": True,
+    "one_buy_per_window": False,
+    "intra_quarter_fortress_only": False,
+    "persistent_fortress_min_years": 0.0,
+    "persistent_fortress_stride_days": 0,
+    "persistent_fortress_mid_cap_bullets": 0.0,
     "sell_cooldown_days": 0,
     "sell_ladder_mults": list(val_backtest.DEFAULT_SELL_LADDER),
 }

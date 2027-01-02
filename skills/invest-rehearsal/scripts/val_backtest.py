@@ -69,6 +69,7 @@ ACTIVE_V2_EXEC_CFG: dict[str, Any] = {
     "stabilize_close": False,
     "max_anchor_age_days": 0,
     "allow_post_trim_reentry": True,
+    "one_buy_per_window": False,
     "intra_quarter_fortress_only": True,
     "persistent_fortress_min_years": 1.0,
     "persistent_fortress_stride_days": 1,
@@ -1011,6 +1012,7 @@ def _merge_daily_bars(
 
 def _discover_filing_dates(facts: dict[str, Any], start_date: str, end_date: str) -> list[tuple[str, str]]:
     """Return sorted [(period_end, earliest_filed)] for 10-K/10-Q filings in [start_date, end_date]."""
+    min_period_end = f"{max(1990, int(str(start_date)[:4]) - 1):04d}-01-01"
     end_to_filed: dict[str, str] = {}
     for tax, tag in _FILING_SCAN_TAGS:
         cobj = (facts.get(tax) or {}).get(tag)
@@ -1027,7 +1029,7 @@ def _discover_filing_dates(facts: dict[str, Any], start_date: str, end_date: str
             filed = str(it.get("filed") or "")[:10]
             if len(p_end) != 10 or len(filed) != 10:
                 continue
-            if p_end < "2012-01-01" or filed < start_date or filed > end_date:
+            if p_end < min_period_end or filed < start_date or filed > end_date:
                 continue
             if p_end not in end_to_filed or filed < end_to_filed[p_end]:
                 end_to_filed[p_end] = filed
@@ -2101,6 +2103,25 @@ def render_sell_ablation_report(
     return "\n".join(lines) + "\n"
 
 
+def slice_cohort_window(
+    daily_bars: list[dict[str, Any]],
+    checkpoints: list[dict[str, Any]],
+    *,
+    start_date: str,
+    end_date: str,
+    active_window_days: int = 366,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Slice checkpoints to [start_date, end_date] and bars to <= end_date; return active-at-vintage flag."""
+    sub_cps = [cp for cp in checkpoints if start_date <= str(cp.get("filed_date") or "")[:10] <= end_date]
+    sub_bars = [b for b in daily_bars if str(b.get("date") or "")[:10] <= end_date]
+    is_active = False
+    if sub_cps:
+        first_filed = date.fromisoformat(str(sub_cps[0]["filed_date"])[:10])
+        cohort_d = date.fromisoformat(start_date[:10])
+        is_active = (first_filed - cohort_d).days <= active_window_days
+    return sub_bars, sub_cps, is_active
+
+
 def simulate_single_stock_v2(
     stock_meta: dict[str, Any],
     daily_bars: list[dict[str, Any]],
@@ -2132,11 +2153,13 @@ def simulate_single_stock_v2(
     stabilize_close = bool(cfg.get("stabilize_close", False))
     max_anchor_age = max(0, int(cfg.get("max_anchor_age_days") or 0))
     allow_post_trim = bool(cfg.get("allow_post_trim_reentry", True))
+    one_buy_per_window = bool(cfg.get("one_buy_per_window", False))
     iq_fortress_only = bool(cfg.get("intra_quarter_fortress_only", False))
     persist_min_years = max(0.0, float(cfg.get("persistent_fortress_min_years") or 0.0))
     persist_stride = max(0, int(cfg.get("persistent_fortress_stride_days") or 0))
     persist_mid_cap = max(0.0, float(cfg.get("persistent_fortress_mid_cap_bullets") or 0.0))
     sell_cooldown = max(0, int(cfg.get("sell_cooldown_days") or 0))
+    buy_line_mult = float(cfg.get("buy_line_mult", 1.0))
 
     dates = [str(b["date"])[:10] for b in daily_bars]
     split_prefix = _build_split_prefix(daily_bars)
@@ -2160,12 +2183,14 @@ def simulate_single_stock_v2(
             "ladder_step_done": 0,
             "sell_anchor_s0": None,
             "window_used": 0.0,
+            "window_buy_count": 0,
             "window_start_idx": start_idx,
             "last_buy_bar_idx": None,
             "last_buy_unadj": None,
             "last_sell_bar_idx": None,
             "navs": [],
             "buy_events": 0,
+            "delayed_buy_events": 0,
             "sell_events": 0,
             "fair_buys": 0,
             "heavy_buys": 0,
@@ -2281,6 +2306,7 @@ def simulate_single_stock_v2(
                 did_exit = False
                 for st in (st_a, st_b):
                     st["window_used"] = 0.0
+                    st["window_buy_count"] = 0
                     st["window_start_idx"] = i
                     st["last_buy_bar_idx"] = None
                     st["last_buy_unadj"] = None
@@ -2319,8 +2345,8 @@ def simulate_single_stock_v2(
                     "qualified": bool(ev["qualified"]),
                     "moat_status": str(ev["moat_status"]),
                     "quality_tier": str(ev["quality_tier"]),
-                    "heavy_line": float(heavy_line) if heavy_line is not None else None,
-                    "fair_line": float(fair_line) if fair_line is not None else None,
+                    "heavy_line": float(heavy_line) * buy_line_mult if heavy_line is not None else None,
+                    "fair_line": float(fair_line) * buy_line_mult if fair_line is not None else None,
                     "sell_line": float(sell_line) if sell_line is not None else None,
                     "anchor_bar_idx": i,
                 }
@@ -2329,6 +2355,7 @@ def simulate_single_stock_v2(
                         st["filings_since_cycle"] += 1
                     if window_td == 0:
                         st["window_used"] = 0.0
+                        st["window_buy_count"] = 0
                         st["window_start_idx"] = i
 
         # Buy execution: either on filing T+1 OR on intra-quarter check days while anchor stays valid
@@ -2358,8 +2385,11 @@ def simulate_single_stock_v2(
             for is_b, st in ((False, st_a), (True, st_b)):
                 if window_td > 0 and (i - int(st["window_start_idx"])) >= window_td:
                     st["window_used"] = 0.0
+                    st["window_buy_count"] = 0
                     st["window_start_idx"] = i
                 if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 or st["cash"] <= 1e-12:
+                    continue
+                if one_buy_per_window and st["window_buy_count"] >= 1:
                     continue
                 if not stabilized_ok:
                     continue
@@ -2409,6 +2439,7 @@ def simulate_single_stock_v2(
                 st["cash"] -= buy_amt
                 st["bullets_used"] += use_b
                 st["window_used"] += use_b
+                st["window_buy_count"] += 1
                 st["last_buy_bar_idx"] = i
                 st["last_buy_unadj"] = unadj
                 if st["bullets_used"] >= TOTAL_BULLETS - 1e-9 or st["cash"] < 1e-12:
@@ -2420,6 +2451,8 @@ def simulate_single_stock_v2(
                     st["adj_units"] += buy_amt / adj
                 st["cost_basis_val"] += buy_amt
                 st["buy_events"] += 1
+                if not is_filing_day:
+                    st["delayed_buy_events"] += 1
                 if zone_tag == "HEAVY":
                     st["heavy_buys"] += 1
                 else:
@@ -2534,6 +2567,7 @@ def simulate_single_stock_v2(
             "max_equity_weight_pct": round(st["max_equity_weight_pct"], 2),
             "final_deployed_pct": round((st["stock_val"] / final_nav) * 100.0 if final_nav > 0 else 0.0, 2),
             "buy_events": st["buy_events"],
+            "delayed_buy_events": st["delayed_buy_events"],
             "fair_buys": st["fair_buys"],
             "heavy_buys": st["heavy_buys"],
             "sell_events": st["sell_events"],
