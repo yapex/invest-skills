@@ -97,7 +97,19 @@
     "exchange_or_financial": {
       "label": "金融 / 交易所",
       "symbol_prefixes": ["00388", "00388.HK", "601318", "600036"],
-      "industry_keywords": ["交易所", "银行", "保险", "证券", "金融", "exchange", "bank", "insurance", "financial"],
+      "exact_industries": [
+        "交易所",
+        "银行",
+        "保险",
+        "证券",
+        "金融服务",
+        "多元金融",
+        "exchange",
+        "bank",
+        "banking",
+        "insurance",
+        "securities"
+      ],
       "industry_na_fields": [
         "operating_cost",
         "gross_profit",

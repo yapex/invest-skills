@@ -2761,6 +2761,18 @@ def _extract_hk_revenue_subtotal_from_span(
     return ExtractionHit(value_mn=value_mn, source=source, note=note)
 
 
+_HK_DUAL_CCY_RMB_RE = re.compile(r"人民幣|人民币|\bRMB\b|\bCNY\b", re.I)
+_HK_DUAL_CCY_USD_RE = re.compile(r"美元|美金|\bUSD\b|US\$", re.I)
+
+
+def _hk_span_has_dual_currency_usd_col(doc: _Text, span_start: int, span_end: int) -> bool:
+    """Return True when an HK statement header mixes RMB and USD translation columns (e.g. Trip.com 09961)."""
+    line_from = doc.line_of(span_start)
+    line_to = min(doc.line_of(span_end), line_from + 30, len(doc.lines) - 1)
+    hdr = "\n".join(doc.lines[line_from : line_to + 1])
+    return bool(_HK_DUAL_CCY_RMB_RE.search(hdr) and _HK_DUAL_CCY_USD_RE.search(hdr))
+
+
 def _extract_hk_field_from_doc(
     doc: _Text,
     field_name: str,
@@ -2794,10 +2806,14 @@ def _extract_hk_field_from_doc(
             if has_statement_anchor and (
                 section_hints in (_HK_INCOME_HINTS, _HK_BALANCE_HINTS) or is_cf_span
             ):
+                if col_offset == 1 and _hk_span_has_dual_currency_usd_col(doc, span_start, span_end):
+                    continue
                 col_index, is_3m_only = _hk_statement_col_plan(
                     doc, span_start, span_end, is_income=is_income_span
                 )
             else:
+                if col_offset == 1 and _hk_span_has_dual_currency_usd_col(doc, span_start, span_end):
+                    continue
                 col_index, is_3m_only = 0, False
             for pattern in patterns:
                 for m in pattern.finditer(window):
@@ -4386,6 +4402,26 @@ def build_fallback_patch(
                     hit, _err = _extract_hk_field_from_doc(doc_next, fname, rel_next, col_offset=1)
                     if hit is None:
                         continue
+                    val_num = float(hit.value_mn)
+                    # Magnitude guard against multi-currency / column-shift errors (e.g. USD column ~1/7 of RMB):
+                    # require ratio vs adjacent same-field period in [0.2, 5.0] when reference exists.
+                    ref_val: Optional[float] = None
+                    if next_p in existing_vals and isinstance(existing_vals[next_p], dict):
+                        rv = existing_vals[next_p].get("value")
+                        if isinstance(rv, (int, float)) and abs(float(rv)) > 0:
+                            ref_val = float(rv)
+                    if ref_val is None:
+                        for _pk, _cv in existing_vals.items():
+                            if isinstance(_cv, dict) and isinstance(_cv.get("value"), (int, float)) and abs(float(_cv["value"])) > 0:
+                                ref_val = float(_cv["value"])
+                                break
+                    if ref_val is not None and abs(val_num) > 0:
+                        ratio = abs(val_num) / abs(ref_val)
+                        if ratio < 0.2 or ratio > 5.0:
+                            notes.append(
+                                f"{fname}@{req_p}: 比较列量级校验拒绝（{val_num} vs 相邻期 {ref_val}，比值 {ratio:.2f} 超出 [0.2, 5.0]）"
+                            )
+                            continue
                     unit_val = f"{ccy}_ps" if fname in PER_SHARE_FIELDS else f"{ccy}_mn"
                     entry = patch_fields.setdefault(
                         fname,
@@ -4395,7 +4431,6 @@ def build_fallback_patch(
                             "values": {},
                         },
                     )
-                    val_num = float(hit.value_mn)
                     cell: dict[str, Any] = {
                         "value": val_num,
                         "source": dict(hit.source),

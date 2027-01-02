@@ -304,6 +304,121 @@ class TestStage1DataQualityAndFixes(unittest.TestCase):
         rollup = hc.render_dq_workup_rollup(rep)
         self.assertIn("数据质量体检摘要", rollup)
 
+    def test_p1_1_hk_finance_expense_positive_vs_negative_sign(self) -> None:
+        """P1-1: finance_expense = +30 (net finance income) must NOT be deducted as expense; -30 must deduct 30."""
+        orig_path = list(sys.path)
+        orig_ms = sys.modules.get("market_specs")
+        try:
+            sys.path.insert(0, str(SHARED_SCRIPTS))
+            sys.path.insert(0, str(ET_SCRIPTS))
+            import _rolling_window as rw  # type: ignore
+            import _calc_core as cc  # type: ignore
+
+            def _mk(fin_val: float):
+                return {
+                    "schema_version": "1.0",
+                    "meta": {"code": "09999.HK", "market": "hk", "currency": "CNY", "data_through": "FY2026H1"},
+                    "fields": {
+                        "total_revenue": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026H1": {"value": 1000.0, "source": {"tier": "L1"}}}},
+                        "operating_cost": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026H1": {"value": 600.0, "source": {"tier": "L1"}}}},
+                        "sell_expense": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026H1": {"value": 100.0, "source": {"tier": "L1"}}}},
+                        "admin_expense": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026H1": {"value": 68.0, "source": {"tier": "L1"}}}},
+                        "finance_expense": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026H1": {"value": fin_val, "source": {"tier": "L1"}}}},
+                    },
+                }
+
+            sq_neg = rw.calc_full_single_quarter(_mk(-30.0), "FY2026H1")
+            sq_pos = rw.calc_full_single_quarter(_mk(+30.0), "FY2026H1")
+            pi_neg = cc.extract_period_inputs(_mk(-30.0), "FY2026H1")
+            pi_pos = cc.extract_period_inputs(_mk(+30.0), "FY2026H1")
+
+            # -30 -> expense 30 -> 1000 - 600 - 100 - 68 - 30 = 202M
+            self.assertAlmostEqual(sq_neg["values"]["core_profit"] / 1e6, 202.0, places=2)
+            self.assertEqual(pi_neg["int_exp_basis"], "finance_expense")
+            self.assertAlmostEqual(pi_neg["int_exp"], 0.3, places=4)
+
+            # +30 -> net finance income -> int_exp = 0 -> 1000 - 600 - 100 - 68 - 0 = 232M (never 202M!)
+            self.assertAlmostEqual(sq_pos["values"]["core_profit"] / 1e6, 232.0, places=2)
+            self.assertEqual(pi_pos["int_exp_basis"], "finance_net_income")
+            self.assertEqual(pi_pos["int_exp"], 0.0)
+        finally:
+            sys.path[:] = orig_path
+            if orig_ms is None:
+                sys.modules.pop("market_specs", None)
+            else:
+                sys.modules["market_specs"] = orig_ms
+
+    def test_p1_2_trip_com_dual_currency_usd_col_rejected(self) -> None:
+        """P1-2: 09961 dual-currency RMB + USD translation header must reject col_offset=1."""
+        orig_path = list(sys.path)
+        try:
+            sys.path.insert(0, str(DP_SCRIPTS))
+            from builders import filings_fallback as ff  # type: ignore
+
+            trip_md = "\n".join([
+                "簡明綜合損益表",
+                "截至六月三十日止六個月",
+                "二零二五年 二零二六年 二零二六年",
+                "人民幣百萬元 人民幣百萬元 美元百萬元",
+                "淨營業收入 28,673 31,871 4,697",
+                "營業成本 (5,400) (6,010) (886)",
+            ])
+            hit, _err = ff.extract_hk_comparative_from_text(trip_md, "total_revenue", "hk09961/09961_2026_H1公告.md")
+            self.assertIsNone(hit)
+        finally:
+            sys.path[:] = orig_path
+
+    def test_p1_3_s2_s5_s6_and_p2_2_exact_industry_profile(self) -> None:
+        """P1-3 & P2-2: S2 allows -26.7% growth loss; S5 flags missing core profit chain; S6 catches non-FY keys; no substring match on financial services."""
+        dq = _load_mod(SHARED_SCRIPTS / "data_quality.py", "invest_shared_data_quality_test")
+
+        # Growth loss company (-26.7% gross margin) must NOT trigger S2 HARD_FAIL, and fintech name must NOT map to exchange_or_financial
+        growth_fintech = {
+            "schema_version": "1.0",
+            "meta": {
+                "code": "09961.HK",
+                "name": "Trip.com Financial Services Ltd",
+                "industry": "互联网金融科技",
+                "market": "hk",
+                "currency": "CNY",
+                "data_through": "FY2026Q3",
+            },
+            "fields": {
+                "total_revenue": {"unit": "CNY_mn", "cumulative": True, "values": {
+                    "FY2025Q3": {"value": 100.0, "source": {"tier": "L1"}},
+                    "FY2026Q3": {"value": 150.0, "source": {"tier": "L1"}},
+                }},
+                "operating_cost": {"unit": "CNY_mn", "cumulative": True, "values": {
+                    "FY2026Q3": {"value": 190.0, "source": {"tier": "L1"}},  # GM = -26.7%
+                }},
+                "sell_expense": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026Q3": {"value": 20.0, "source": {"tier": "L1"}}}},
+                "admin_expense": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026Q3": {"value": 10.0, "source": {"tier": "L1"}}}},
+                "operating_profit": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026Q3": {"value": -70.0, "source": {"tier": "L1"}}}},
+                "parent_net_profit": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026Q3": {"value": -75.0, "source": {"tier": "L1"}}}},
+                "net_profit": {"unit": "CNY_mn", "cumulative": True, "values": {"FY2026Q3": {"value": -75.0, "source": {"tier": "L1"}}}},
+            },
+        }
+        rep = dq.evaluate_bundle(growth_fintech)
+        self.assertEqual(rep["industry_profile"], "default")  # NOT exchange_or_financial!
+        by_id = {c["id"]: c["status"] for c in rep["sanity_checks"]}
+        self.assertEqual(by_id["S2"], "PASS")  # -26.7% within [-50%, 99.5%]
+        self.assertEqual(by_id["S5"], "WARN")  # rev/cost/sell/admin present, missing both interest & finance expense
+
+        # Legacy non-FY key bundle (like sh600519/bundles/2026Q3.json) triggers S6 WARN
+        legacy_bundle = {
+            "schema_version": "1.0",
+            "meta": {"code": "600519.SH", "market": "cn", "currency": "CNY", "data_through": "2026Q3"},
+            "fields": {
+                "total_revenue": {"unit": "CNY_mn", "cumulative": True, "values": {
+                    "2025Q3": {"value": 120000.0, "source": {"tier": "L1"}},
+                    "2026Q3": {"value": 130000.0, "source": {"tier": "L1"}},
+                }},
+            },
+        }
+        rep_leg = dq.evaluate_bundle(legacy_bundle)
+        by_id_leg = {c["id"]: c["status"] for c in rep_leg["sanity_checks"]}
+        self.assertEqual(by_id_leg["S6"], "WARN")
+
 
 if __name__ == "__main__":
     unittest.main()

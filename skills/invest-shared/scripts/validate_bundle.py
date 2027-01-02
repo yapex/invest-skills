@@ -1257,8 +1257,8 @@ def validate(bundle, fields, req=None, req_skill=None, target=None, info=None):
         for chk in dq_rep.get("sanity_checks") or []:
             if chk.get("status") == "HARD_FAIL":
                 errors.append(f"[data_quality/{chk.get('id')}] {chk.get('detail')}")
-    except Exception:
-        pass
+    except Exception as exc:
+        warnings.append(f"[data_quality] 校验执行异常（未静默跳过）：{exc}")
     return errors, warnings, gaps
 
 

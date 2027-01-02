@@ -318,8 +318,12 @@ def extract_period_inputs(bundle, period=None):
     if market == "hk" and out.get("int_exp") is None:
         fin_val = pick("finance_expense", cur_keys, True)
         if fin_val is not None:
-            out["int_exp"] = abs(fin_val)
-            out["int_exp_basis"] = "finance_expense"
+            if fin_val < 0:
+                out["int_exp"] = -fin_val
+                out["int_exp_basis"] = "finance_expense"
+            else:
+                out["int_exp"] = 0.0
+                out["int_exp_basis"] = "finance_net_income"
         else:
             out["int_exp_basis"] = None
     else:

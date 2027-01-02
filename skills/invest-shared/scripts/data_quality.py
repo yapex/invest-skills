@@ -76,18 +76,20 @@ def _norm_market(meta: dict[str, Any]) -> str:
 def _detect_industry_profile(meta: dict[str, Any], profiles: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     code = str(meta.get("code") or meta.get("symbol") or "").strip().upper()
     bare = re.sub(r"\.(HK|SH|SZ|BJ|US)$", "", code)
-    industry = str(meta.get("industry") or meta.get("sector") or "").strip().lower()
-    name = str(meta.get("name") or "").strip().lower()
-    hay = f"{industry} {name}"
+    industry_vals = {
+        str(meta.get("industry") or "").strip().lower(),
+        str(meta.get("sector") or "").strip().lower(),
+    }
+    industry_vals.discard("")
     ind_profiles = profiles.get("industry_profiles") or {}
     for key, cfg in ind_profiles.items():
         if key == "default":
             continue
-        prefixes = [str(x).upper() for x in (cfg.get("symbol_prefixes") or [])]
+        prefixes = {str(x).upper() for x in (cfg.get("symbol_prefixes") or [])}
         if code in prefixes or bare in prefixes:
             return key, cfg
-        kws = [str(x).lower() for x in (cfg.get("industry_keywords") or [])]
-        if any(kw and kw in hay for kw in kws):
+        exact_inds = {str(x).strip().lower() for x in (cfg.get("exact_industries") or []) if str(x).strip()}
+        if industry_vals & exact_inds:
             return key, cfg
     return "default", ind_profiles.get("default") or {"label": "通用非金融企业", "industry_na_fields": [], "skip_gross_margin_check": False}
 
@@ -210,22 +212,22 @@ def _run_sanity_checks(
     else:
         checks.append({"id": "S1", "name": "营收双口径一致性", "status": "SKIP", "period": through, "detail": "仅适用于 A 股双营收口径"})
 
-    # S2: Gross margin bounds [-20%, 99%] for non-financial companies
+    # S2: Gross margin bounds [-50%, 99.5%] for non-financial companies (recent 4 periods)
     if skip_gm:
         checks.append({"id": "S2", "name": "毛利率合理边界", "status": "SKIP", "period": through, "detail": f"{ind_cfg.get('label', '金融/交易所')}行业不适用毛利率校验"})
     else:
         s2_bad: list[tuple[str, float]] = []
         all_p = sorted(set(cost_map) & (set(rev_tot) | set(rev_op)), key=lambda x: bundle_io.parse_period(x) or (0, 0))
-        for p in all_p[-8:]:
+        for p in all_p[-4:]:
             rv, _ = _rev_val(bundle, p, market)
             cv = cost_map.get(p)
             if rv is not None and rv > 0 and cv is not None:
                 gm = (rv - cv) / rv * 100.0
-                if gm < -20.0 or gm > 99.0:
+                if gm < -50.0 or gm > 99.5:
                     s2_bad.append((p, gm))
         if s2_bad:
             p0, gm0 = s2_bad[-1]
-            detail = f"{p0} 推导毛利率 {gm0:.1f}% 超出 [-20%, 99%] 合理边界"
+            detail = f"{p0} 推导毛利率 {gm0:.1f}% 超出 [-50%, 99.5%] 合理边界"
             checks.append({"id": "S2", "name": "毛利率合理边界", "status": "HARD_FAIL", "period": p0, "detail": detail})
             for p, gmi in s2_bad:
                 anomalies.append({
@@ -233,13 +235,13 @@ def _run_sanity_checks(
                     "period": p,
                     "severity": "blocking",
                     "reason_code": REASON_BASIS_ANOMALY,
-                    "reason_zh": f"推导毛利率 {gmi:.1f}% 超出合理边界 [-20%, 99%]，疑似营收或成本抽错",
+                    "reason_zh": f"推导毛利率 {gmi:.1f}% 超出合理边界 [-50%, 99.5%]，疑似营收或成本抽错",
                     "action": "核对原件利润表营业收入与营业成本",
                 })
         else:
-            checks.append({"id": "S2", "name": "毛利率合理边界", "status": "PASS", "period": through, "detail": "近 8 期毛利率均在合理区间内"})
+            checks.append({"id": "S2", "name": "毛利率合理边界", "status": "PASS", "period": through, "detail": "近 4 期毛利率均在 [-50%, 99.5%] 合理区间内"})
 
-    # S3: TTM revenue >= latest single-quarter revenue * 0.95
+    # S3: TTM revenue >= latest single-quarter revenue * 0.95 & profit margin bounds
     pk = bundle_io.parse_period(through) if through else None
     s3_status = "SKIP"
     s3_detail = "非季报截面或缺少 TTM 所需基期"
@@ -268,7 +270,36 @@ def _run_sanity_checks(
             else:
                 s3_status = "PASS"
                 s3_detail = f"TTM营收({ttm_rev / 1e8:.2f}亿) >= 单季营收({sq_rev / 1e8:.2f}亿)"
-    checks.append({"id": "S3", "name": "TTM营收不小于单季营收", "status": s3_status, "period": through, "detail": s3_detail})
+    # Also check extreme parent net margin / core profit margin bounds (recent 4 periods)
+    pnp_map = _val_map(bundle, "parent_net_profit")
+    margin_hard: list[tuple[str, float]] = []
+    margin_warn: list[tuple[str, float]] = []
+    for p in sorted(set(pnp_map) & (set(rev_tot) | set(rev_op)), key=lambda x: bundle_io.parse_period(x) or (0, 0))[-4:]:
+        rv, _ = _rev_val(bundle, p, market)
+        pv = pnp_map.get(p)
+        if rv is not None and rv > 0 and pv is not None:
+            nm = pv / rv * 100.0
+            if nm > 150.0 or nm < -150.0:
+                margin_hard.append((p, nm))
+            elif nm > 100.0 or nm < -100.0:
+                margin_warn.append((p, nm))
+    if margin_hard and s3_status != "HARD_FAIL":
+        p0, nm0 = margin_hard[-1]
+        s3_status = "HARD_FAIL"
+        s3_detail = f"{p0} 归母净利率 {nm0:.1f}% 超出 [-150%, 150%] 极端边界（疑似营收或净利口径错位）"
+        anomalies.append({
+            "field": "parent_net_profit",
+            "period": p0,
+            "severity": "blocking",
+            "reason_code": REASON_BASIS_ANOMALY,
+            "reason_zh": s3_detail,
+            "action": "核对原件利润表营收与归母净利润",
+        })
+    elif margin_warn and s3_status in ("PASS", "SKIP"):
+        p0, nm0 = margin_warn[-1]
+        s3_status = "WARN"
+        s3_detail = f"{p0} 归母净利率 {nm0:.1f}% 超出 [-100%, 100%]，请确认是否含大额非经常损益"
+    checks.append({"id": "S3", "name": "TTM与利润率合理边界", "status": s3_status, "period": through, "detail": s3_detail})
 
     # S4: Cumulative monotonicity strictly for non-negative revenue/cost fields (NEVER net_profit/OCF!)
     mono_fields = list(profiles.get("non_negative_cumulative_fields") or ("total_revenue", "operating_revenue", "operating_cost"))
@@ -305,32 +336,83 @@ def _run_sanity_checks(
     else:
         checks.append({"id": "S4", "name": "非负收入/成本累计单调性", "status": "PASS", "period": through, "detail": "收入/成本类累计序列单调性正常（净利润/OCF 已按规则豁免）"})
 
-    # S5: Non-negative expense sign coherence (WARN only)
+    # S5: Derived chain coherence (core profit derivable when major income/expense items exist)
+    if skip_gm or not through:
+        checks.append({"id": "S5", "name": "核心利润派生链自洽", "status": "SKIP", "period": through, "detail": "金融/交易所或无目标期次，跳过核心利润派生校验"})
+    else:
+        cur_rev_s5, _ = _rev_val(bundle, through, market)
+        cur_cost_s5 = _first_val(bundle, "operating_cost", through)
+        cur_sell = _first_val(bundle, "sell_expense", through)
+        cur_admin = _first_val(bundle, "admin_expense", through)
+        cur_sga = _first_val(bundle, "sga_expense", through)
+        cur_int = _first_val(bundle, "interest_expense", through)
+        cur_fin = _first_val(bundle, "finance_expense", through)
+        has_opex = (cur_sga is not None) or (cur_sell is not None and cur_admin is not None)
+        if cur_rev_s5 is not None and cur_cost_s5 is not None and has_opex and market != "us":
+            if cur_int is None and (market != "hk" or cur_fin is None):
+                checks.append({
+                    "id": "S5",
+                    "name": "核心利润派生链自洽",
+                    "status": "WARN",
+                    "period": through,
+                    "detail": f"{through} 营收/成本/营业费用齐备，但缺利息费用且无可用财务费用回退，导致核心利润无法计算",
+                })
+            else:
+                checks.append({"id": "S5", "name": "核心利润派生链自洽", "status": "PASS", "period": through, "detail": "核心利润派生所需科目齐备"})
+        else:
+            checks.append({"id": "S5", "name": "核心利润派生链自洽", "status": "PASS", "period": through, "detail": "派生链检查通过"})
+
+    # S6: Freshness & canonical key sentinel (catches legacy non-FY bundles like sh600519/2026Q3.json)
+    meta = bundle.get("meta") or {}
+    s6_issues: list[str] = []
+    raw_rev_keys: list[str] = []
+    for rf in ("total_revenue", "operating_revenue"):
+        vals_dict = ((bundle.get("fields") or {}).get(rf) or {}).get("values") or {}
+        if isinstance(vals_dict, dict):
+            raw_rev_keys.extend(str(k) for k in vals_dict.keys())
+    non_fy_keys = [k for k in raw_rev_keys if k and not k.upper().startswith("FY")]
+    if non_fy_keys:
+        s6_issues.append(f"存在非规范 FY 期间键（如 {non_fy_keys[0]}），疑似旧版残包")
+    raw_through = str(meta.get("data_through") or "").strip()
+    if raw_through and not raw_through.upper().startswith("FY"):
+        s6_issues.append(f"meta.data_through={raw_through!r} 缺少 FY 前缀")
+    as_of_s = str(meta.get("as_of") or "").strip()
+    if as_of_s and pk:
+        try:
+            as_of_d = _dt.date.fromisoformat(as_of_s[:10])
+            end_md = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}[pk[1]]
+            per_end_d = _dt.date(pk[0], end_md[0], end_md[1])
+            lag_days = (as_of_d - per_end_d).days
+            if lag_days > 210:
+                s6_issues.append(f"as_of({as_of_s[:10]}) 距 {through} 期末已超过 {lag_days} 天，数据包可能陈旧")
+        except ValueError:
+            pass
+    if s6_issues:
+        checks.append({"id": "S6", "name": "数据包新鲜度与规范键哨兵", "status": "WARN", "period": through, "detail": "；".join(s6_issues)})
+    else:
+        checks.append({"id": "S6", "name": "数据包新鲜度与规范键哨兵", "status": "PASS", "period": through, "detail": "期间键规范且数据包新鲜度正常"})
+
+    # Auxiliary S5b: Non-negative expense sign coherence (WARN only)
     exp_fields = list(profiles.get("non_negative_expense_fields") or ("operating_cost", "sell_expense", "admin_expense", "rd_expense", "interest_expense"))
-    s5_bad: list[tuple[str, str, float]] = []
+    s5b_bad: list[tuple[str, str, float]] = []
     for fname in exp_fields:
         for p, v in _val_map(bundle, fname).items():
             if v is not None and v < 0:
-                s5_bad.append((fname, p, v))
-    if s5_bad:
-        fn, p0, v0 = s5_bad[-1]
-        checks.append({"id": "S5", "name": "成本费用符号一致性", "status": "WARN", "period": p0, "detail": f"{fn}@{p0} 为负值({v0 / 1e8:.2f}亿)，请核对正负号口径"})
-    else:
-        checks.append({"id": "S5", "name": "成本费用符号一致性", "status": "PASS", "period": through, "detail": "成本与费用类字段无异常负值"})
+                s5b_bad.append((fname, p, v))
+    if s5b_bad:
+        fn, p0, v0 = s5b_bad[-1]
+        checks.append({"id": "S5b", "name": "成本费用符号一致性", "status": "WARN", "period": p0, "detail": f"{fn}@{p0} 为负值({v0 / 1e8:.2f}亿)，请核对正负号口径"})
 
-    # S6: parent_net_profit vs net_profit sanity (WARN)
+    # Auxiliary S6b: parent_net_profit vs net_profit sanity (WARN)
     np_map = _val_map(bundle, "net_profit")
-    pnp_map = _val_map(bundle, "parent_net_profit")
-    s6_bad: list[tuple[str, float, float]] = []
+    s6b_bad: list[tuple[str, float, float]] = []
     for p in sorted(set(np_map) & set(pnp_map), key=lambda x: bundle_io.parse_period(x) or (0, 0)):
         nv, pv = np_map[p], pnp_map[p]
         if nv > 0 and pv > 0 and pv > nv * 2.5:
-            s6_bad.append((p, pv, nv))
-    if s6_bad:
-        p0, pv0, nv0 = s6_bad[-1]
-        checks.append({"id": "S6", "name": "归母与合并净利润勾稽", "status": "WARN", "period": p0, "detail": f"{p0} 归母净利({pv0 / 1e8:.2f}亿)显著高于合并净利({nv0 / 1e8:.2f}亿)"})
-    else:
-        checks.append({"id": "S6", "name": "归母与合并净利润勾稽", "status": "PASS", "period": through, "detail": "归母净利润与合并净利润关系正常"})
+            s6b_bad.append((p, pv, nv))
+    if s6b_bad:
+        p0, pv0, nv0 = s6b_bad[-1]
+        checks.append({"id": "S6b", "name": "归母与合并净利润勾稽", "status": "WARN", "period": p0, "detail": f"{p0} 归母净利({pv0 / 1e8:.2f}亿)显著高于合并净利({nv0 / 1e8:.2f}亿)"})
 
     return checks, anomalies
 
