@@ -480,8 +480,9 @@ def _build_brief_risk(
     ])
     if curated_ev:
         for ev in curated_ev:
-            ex_limit = 900 if ev.get("category") == "governance_proxy" else 550
-            lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
+            cat = str(ev.get("category") or "")
+            ex_limit = 1400 if cat == "audit_governance" else (900 if cat == "governance_proxy" else 550)
+            lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {cat}) {ev['summary']} — `{ev['file']}` L{ev['line_start']}-L{ev['line_end']}")
             lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
     else:
         lines.append("- ⚠️ 暂未预抽到财报审计/治理附注原文；若材料目录存在原件，请输出 `need_evidence` 点名补抽，若确实缺件则对应项标「❓ 无法判断」。")

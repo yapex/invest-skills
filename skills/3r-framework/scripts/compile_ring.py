@@ -235,7 +235,7 @@ def _detect_adapters(bundle: dict[str, Any], pp_summary: dict[str, Any]) -> list
     return adapters
 
 
-def _summarize_3r_check(calc_txt: str, per_section_limit: int = 500) -> str:
+def _summarize_3r_check(calc_txt: str, per_section_limit: int = 440) -> str:
     """Keep header + conclusion/verdict tail of ALL 6 run_3r_check sections without mid-run truncation."""
     if not calc_txt.strip():
         return "（无计算器输出）"
@@ -334,30 +334,30 @@ def _extract_wave1_risk_note(wave1_paths: Sequence[Path]) -> str:
 
 def _select_qualitative_evidence(
     evidence_registry: Sequence[dict[str, Any]],
-    budget_chars: int = 2600,
+    budget_chars: int = 3400,
+    excerpt_limit: int = 320,
 ) -> list[dict[str, Any]]:
-    primary_priority = {
-        "prior_moat_anchor": 0,
-        "companion_returns": 0,
-        "companion_db": 1,
-        "governance_proxy": 2,
-        "capital_allocation": 2,
-        "strategy_candor": 3,
-        "ma_divestiture": 4,
-        "historical_intel": 4,
-        "transcript_remarks": 5,
-        "transcript_qa": 6,
-        "transcript_prior": 7,
-    }
-    secondary_priority = {
-        "balance_notes": 8,
-        "expense_nature": 9,
-        "mda_profitability": 9,
-        "transcript_quant": 10,
-        "segments": 11,
-        "audit_governance": 12,
-    }
-    # Strict dedup by (ref_num, file, line_start, line_end) before selection
+    """Per-category guaranteed quota + cross-year longitudinal coverage so key categories are never starved."""
+    cat_order = (
+        "prior_moat_anchor",
+        "companion_returns",
+        "companion_db",
+        "governance_proxy",
+        "capital_allocation",
+        "strategy_candor",
+        "ma_divestiture",
+        "transcript_remarks",
+        "transcript_qa",
+        "transcript_prior",
+        "transcript_quant",
+        "balance_notes",
+        "commitments",
+        "historical_intel",
+        "segments",
+        "mda_profitability",
+        "expense_nature",
+        "audit_governance",
+    )
     deduped: list[dict[str, Any]] = []
     seen_sigs: set[Any] = set()
     for ev in evidence_registry:
@@ -373,34 +373,53 @@ def _select_qualitative_evidence(
         ev_copy["excerpt"] = ex
         deduped.append(ev_copy)
 
-    chosen = _DC.select_evidence_by_priority(
-        deduped,
-        primary_priority,
-        budget_chars=budget_chars,
-        excerpt_limit=520,
-        include_unlisted=False,
-    )
-    rendered_eids = {ev.get("ref_num") for ev in chosen}
-    used = sum(len(str(e.get("excerpt") or "")[:520]) + 100 for e in chosen)
-    remaining = budget_chars - used
-    if remaining > 300:
-        leftover = [e for e in deduped if e.get("ref_num") not in rendered_eids]
-        extra = _DC.select_evidence_by_priority(
-            leftover,
-            secondary_priority,
-            budget_chars=remaining,
-            excerpt_limit=520,
-            include_unlisted=True,
-        )
-        for ev in extra:
-            if ev.get("ref_num") in rendered_eids:
-                continue
-            cost = len(str(ev.get("excerpt") or "")[:520]) + 100
-            if used + cost > budget_chars and chosen:
-                continue
-            chosen.append(ev)
-            rendered_eids.add(ev.get("ref_num"))
-            used += cost
+    by_cat: dict[str, list[dict[str, Any]]] = {}
+    for ev in deduped:
+        by_cat.setdefault(str(ev.get("category") or ""), []).append(ev)
+
+    chosen: list[dict[str, Any]] = []
+    rendered_eids: set[Any] = set()
+    used = 0
+
+    def _try_add(ev: dict[str, Any], cap: int) -> bool:
+        nonlocal used
+        rn = ev.get("ref_num")
+        if rn in rendered_eids:
+            return False
+        cost = len(str(ev.get("excerpt") or "")[:cap]) + 80
+        if used + cost > budget_chars and chosen:
+            return False
+        chosen.append(ev)
+        rendered_eids.add(rn)
+        used += cost
+        return True
+
+    # Pass 1: guarantee at least 1 item per present key category
+    for cat in cat_order:
+        items = by_cat.get(cat) or []
+        if items:
+            _try_add(items[0], excerpt_limit)
+
+    # Pass 2: guarantee cross-year longitudinal coverage (e.g., 2024/2023 annual filings)
+    seen_years: set[str] = set()
+    for ev in chosen:
+        ym = re.search(r"[_\-](20\d{2})[_\-]", str(ev.get("file") or ""))
+        if ym:
+            seen_years.add(ym.group(1))
+    for ev in deduped:
+        if ev.get("ref_num") in rendered_eids:
+            continue
+        ym = re.search(r"[_\-](20\d{2})[_\-]", str(ev.get("file") or ""))
+        if ym and ym.group(1) not in seen_years:
+            if _try_add(ev, excerpt_limit):
+                seen_years.add(ym.group(1))
+
+    # Pass 3: fill remaining budget round-robin
+    for cat in cat_order:
+        for ev in (by_cat.get(cat) or [])[1:]:
+            if used >= budget_chars:
+                break
+            _try_add(ev, excerpt_limit)
     return chosen
 
 
@@ -481,7 +500,7 @@ def _build_brief_3r(
 
     lines.extend([
         "",
-        "## 预计算 6 大核心计算器全量摘要（`run_3r_check.py` 1–6 全保留）",
+        "## 预计算 6 大核心计算器核心判语与预警摘要（`run_3r_check.py` 1–6）",
         "```text",
         _summarize_3r_check(summary["check_excerpt"]),
         "```",
@@ -533,17 +552,17 @@ def _build_brief_3r(
     if summary.get("buyback_percentile_txt"):
         lines.extend(["", "## 回购价位分位记分卡（`buyback_percentile.py`）", "```text", summary["buyback_percentile_txt"][:1600], "```"])
 
-    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=1500)
+    curated_ev = _select_qualitative_evidence(dossier.get("evidence_registry") or [], budget_chars=2050, excerpt_limit=200)
     lines.extend([
         "",
-        "## 跨年定性与治理一手原文摘录（正文仅用 `[ref]` 引用，禁裸文件名或 L 行号）",
+        "## 跨年定性与治理一手原文摘录（按类别保底 + 跨年覆盖；正文仅用 `[ref]` 引用）",
     ])
     rendered_eids: set[Any] = set()
     for ev in curated_ev:
         if ev.get("ref_num") in rendered_eids:
             continue
         rendered_eids.add(ev.get("ref_num"))
-        ex_limit = 650 if ev.get("category") in ("governance_proxy", "historical_intel") else 420
+        ex_limit = 280 if ev.get("category") in ("governance_proxy", "historical_intel") else 200
         lines.append(f"\n### `[{ev['ref_num']}]` ({ev['level']} · {ev.get('category')}) {ev['summary']}")
         lines.append(f"```text\n{ev['excerpt'][:ex_limit]}\n```")
 

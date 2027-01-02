@@ -97,6 +97,8 @@ _SEGMENT_PREFIX_RE = re.compile(
     r"非|非主营|非经常|除|不含|扣)$"
 )
 _CONSOLIDATED_HEAD_RE = re.compile(r"(?:总|公司|集团|合并|整体|主营|本公司)$")
+_CONSOLIDATED_ANYWHERE_RE = re.compile(r"(?:公司|集团|整体|合并|本公司)")
+_TICKER_OR_DOMAIN_RE = re.compile(r"^[A-Z]{2,6}$")
 _PERIOD_SUFFIX_RE = re.compile(
     r"(?:(?:20\d{2}年?)?(?:第?[一二三四1-4]季度|Q[1-4]|H[12]|上半年|下半年|全年|单季|当期|同期|本期|前三季度|TTM|LTM|YTD)|FY\d{2,4}(?:Q[1-4]|H[12])?|CY\d{2,4}(?:Q[1-4]|H[12])?)$",
     re.IGNORECASE,
@@ -126,7 +128,10 @@ def _has_excluded_prefix(clause: str, match_start: int) -> bool:
     frag = re.split(r"[，,、；;：:]+", seg_clean)[-1].strip().rstrip("）)")
     if not frag:
         return False
-    # Consolidated keywords immediately before metric must NEVER be exempted
+    # Consolidated entity markers anywhere in the immediate prefix (e.g. "公司整体业务", "公司金融")
+    # take precedence over segment words and must NEVER be exempted.
+    if _CONSOLIDATED_ANYWHERE_RE.search(frag):
+        return False
     raw_tail = re.split(r"[\s（(]+", frag)[-1].rstrip("）)")
     if raw_tail and _CONSOLIDATED_HEAD_RE.search(raw_tail):
         return False
@@ -142,7 +147,11 @@ def _has_excluded_prefix(clause: str, match_start: int) -> bool:
         return False
     if _SEGMENT_PREFIX_RE.search(tail):
         return True
-    if _ASCII_SEGMENT_TOKEN_RE.match(tail) and not _CONSOLIDATED_PERIOD_TOKEN_RE.match(tail):
+    if (
+        _ASCII_SEGMENT_TOKEN_RE.match(tail)
+        and not _CONSOLIDATED_PERIOD_TOKEN_RE.match(tail)
+        and not _TICKER_OR_DOMAIN_RE.match(tail)
+    ):
         return True
     return False
 

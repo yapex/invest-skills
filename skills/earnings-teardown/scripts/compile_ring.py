@@ -583,10 +583,13 @@ def compile_ring(
     calc_py = _SCRIPT_DIR / "calc_verify.py"
     no_pyc_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     verify_json_path = precalc_dir / "teardown_verify.json"
+    tmp_json_path = precalc_dir / "teardown_verify.json.tmp"
+    if tmp_json_path.exists():
+        tmp_json_path.unlink()
     p_txt = subprocess.run(
         [
             sys.executable, "-B", str(calc_py), str(bundle_path),
-            "--period", eff_period, "--json-out", str(verify_json_path),
+            "--period", eff_period, "--json-out", str(tmp_json_path),
         ],
         capture_output=True,
         text=True,
@@ -595,11 +598,16 @@ def compile_ring(
         env=no_pyc_env,
     )
     ok_calc = p_txt.returncode == 0
-    calc_json = json.loads(verify_json_path.read_text(encoding="utf-8")) if (ok_calc and verify_json_path.is_file()) else {}
+    if ok_calc and tmp_json_path.is_file():
+        calc_json = json.loads(tmp_json_path.read_text(encoding="utf-8"))
+        tmp_json_path.replace(verify_json_path)
+    else:
+        calc_json = {}
+        if tmp_json_path.exists():
+            tmp_json_path.unlink()
+        if verify_json_path.exists():
+            verify_json_path.unlink()
     calc_txt = (p_txt.stdout or "") + (("\n[stderr]\n" + p_txt.stderr) if p_txt.stderr else "")
-
-    if not verify_json_path.is_file():
-        verify_json_path.write_text(json.dumps(calc_json, ensure_ascii=False, indent=2), encoding="utf-8")
     (precalc_dir / "teardown_verify.txt").write_text(calc_txt, encoding="utf-8")
 
     rw = calc_json.get("rolling_window") or {}

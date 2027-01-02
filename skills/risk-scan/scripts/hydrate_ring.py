@@ -36,9 +36,7 @@ _HC = _MS.load_shared_module("hydrate_core.py", "invest_shared_hydrate_core")
 _BANNED_RE = re.compile(r"R0\d\d|【数据计算】|坑点|Layer|C[1-7]|(?i:\badj\b)")
 
 
-def _normalize_risk_tier_code(risk_tier: str, l0_ok: bool) -> str:
-    if not l0_ok:
-        return "unknown"
+def _parse_raw_risk_tier_code(risk_tier: str) -> str:
     t = str(risk_tier or "").strip()
     if "直接排除" in t or "⛔" in t:
         return "exclude"
@@ -46,11 +44,17 @@ def _normalize_risk_tier_code(risk_tier: str, l0_ok: bool) -> str:
         return "medium_high"
     if "高风险" in t or "🔴" in t:
         return "high"
+    if "中低风险" in t or "中风险" in t or "🟡" in t:
+        return "medium"
     if "低风险" in t or "🟢" in t:
         return "low"
-    if "中风险" in t or "🟡" in t:
-        return "medium"
     return "unknown"
+
+
+def _normalize_risk_tier_code(risk_tier: str, l0_ok: bool) -> str:
+    if not l0_ok:
+        return "unknown"
+    return _parse_raw_risk_tier_code(risk_tier)
 
 
 def _build_risk_gate(
@@ -60,10 +64,12 @@ def _build_risk_gate(
     summary: dict[str, Any],
     l0_ok: bool,
 ) -> dict[str, Any]:
-    tier_code = _normalize_risk_tier_code(risk_tier, l0_ok)
+    raw_tier_code = _parse_raw_risk_tier_code(risk_tier)
+    tier_code = raw_tier_code if l0_ok else "unknown"
     red_flags = [str(x) for x in (summary.get("solvency_red_flags") or []) if str(x).strip()]
     return {
         "tier_code": tier_code,
+        "raw_tier_code": raw_tier_code,
         "tier_label": str(risk_tier or "").strip() or "未知",
         "headline": str(headline or "").strip(),
         "red_flags": red_flags,

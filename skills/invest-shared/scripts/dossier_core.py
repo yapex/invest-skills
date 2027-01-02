@@ -205,8 +205,21 @@ def _cleanliness_score(path: Path) -> tuple[int, int, int, str]:
         return (2, 2, 10**9, path.name)
 
 
+def _extract_filing_ticker_and_year(name: str) -> tuple[str, Optional[str]]:
+    """Extract (ticker, 4-digit report year) without mistaking stock codes like 002027/02020 for years."""
+    m_tick = re.match(r"^([A-Za-z0-9.\-]{1,10})[_\-](.+)$", name)
+    if m_tick:
+        ticker = m_tick.group(1).upper()
+        rest = m_tick.group(2)
+    else:
+        ticker = ""
+        rest = name
+    ym = re.search(r"(?:^|[_\-\s])(20\d{2})(?=[_\-\s\.]|年|Q[1-4]|H[12]|FY)", rest, re.IGNORECASE)
+    return ticker, (ym.group(1) if ym else None)
+
+
 def deduplicate_filings(paths: Sequence[Path]) -> list[Path]:
-    """Deduplicate same-(ticker, stamp, kind, ext) and same-(year, doc_type) text filings, choosing cleanest version."""
+    """Deduplicate same-(ticker, stamp, kind, ext) and same-(ticker, year, doc_kind) .txt filings."""
     grouped: dict[tuple[str, str, str, str], list[Path]] = {}
     passthrough: list[Path] = []
     for p in paths:
@@ -220,29 +233,25 @@ def deduplicate_filings(paths: Sequence[Path]) -> list[Path]:
     for cands in grouped.values():
         stage1.append(cands[0] if len(cands) == 1 else min(cands, key=_cleanliness_score))
 
-    # Secondary dedup for text filings (.txt/.md) sharing the same (year, annual/interim kind),
-    # preventing dual-selection of `09961_2025_an.txt` + `09961_2025_an.md` or `TCOM_2024_an.md`.
-    text_groups: dict[tuple[str, str], list[Path]] = {}
+    # Secondary dedup ONLY among `.txt` filings sharing the same (ticker, year, doc_kind),
+    # never allowing `.md` to evict `.txt` (downstream readers consume `.txt`) and never
+    # matching 20xx inside stock codes like 002027 / 02020.
+    txt_groups: dict[tuple[str, str, str], list[Path]] = {}
     out: list[Path] = []
     for p in stage1:
-        suf = p.suffix.lower()
-        if suf in (".txt", ".md") and (_is_annual_filing(p) or _is_interim_filing(p)):
-            ym = re.search(r"(20\d{2})", p.name)
-            if ym:
-                doc_kind = "annual" if (_is_annual_filing(p) and not _is_interim_filing(p)) else (
-                    re.search(r"(q[1-4]|h[12]|10q|ir|hb)", p.name, re.I).group(1).lower()
-                    if re.search(r"(q[1-4]|h[12]|10q|ir|hb)", p.name, re.I)
-                    else "interim"
-                )
-                text_groups.setdefault((ym.group(1), doc_kind), []).append(p)
+        if p.suffix.lower() == ".txt" and (_is_annual_filing(p) or _is_interim_filing(p)):
+            ticker, year = _extract_filing_ticker_and_year(p.name)
+            if year:
+                if _is_annual_filing(p) and not _is_interim_filing(p):
+                    doc_kind = "annual"
+                else:
+                    km = re.search(r"(?:^|[_\-\s])(q[1-4]|h[12]|10q|ir|hb)(?:[_\-\s\.]|$)", p.name, re.I)
+                    doc_kind = km.group(1).lower() if km else "interim"
+                txt_groups.setdefault((ticker, year, doc_kind), []).append(p)
                 continue
         out.append(p)
-    for cands in text_groups.values():
-        if len(cands) == 1:
-            out.append(cands[0])
-        else:
-            # Prefer cleanest text; tie-break .txt over .md
-            out.append(min(cands, key=lambda cp: (_cleanliness_score(cp), 0 if cp.suffix.lower() == ".txt" else 1)))
+    for cands in txt_groups.values():
+        out.append(cands[0] if len(cands) == 1 else min(cands, key=_cleanliness_score))
     out.sort(key=lambda p: p.as_posix())
     return out
 
@@ -329,13 +338,13 @@ def _filing_year_desc_key(path: Path) -> tuple[int, int, int, str]:
 
 
 _FILING_MD_RE = re.compile(
-    r"(?:20\d{2}).*(?:_(?:an|ar|10k|20f|10q|q[1-4]|h[12]|hb|ir)(?:\.|_|$)|年报|季报|中报|半年报|中報|半年報|中期)",
+    r"^[A-Za-z0-9.\-]{1,12}(?:_[^_/\\]+)?_(?:20\d{2})(?:_(?:an|ar|10k|20f|10q|q[1-4]|h[12]|hb|ir|fy公告|h[12]公告|q[1-4]公告)|(?:年报|季报|中报|半年报|年報|中報|半年報))\.md$",
     re.IGNORECASE,
 )
 
 
 def _is_filing_markdown(path: Path) -> bool:
-    return path.suffix.lower() == ".md" and bool(_FILING_MD_RE.search(path.name))
+    return path.suffix.lower() == ".md" and bool(_FILING_MD_RE.match(path.name))
 
 
 def _is_interim_filing(path: Path) -> bool:
@@ -1884,7 +1893,7 @@ def _discover_materials(materials_dir: Optional[Path]) -> tuple[list[Path], list
         rel = p.relative_to(materials_dir)
         if (rel.parts and rel.parts[0].lower() == "transcripts") or "_transcript" in p.name.lower():
             transcripts.append(p)
-        elif p.suffix.lower() in (".txt", ".pdf", ".html", ".htm") or _is_filing_markdown(p):
+        elif p.suffix.lower() in (".txt", ".pdf", ".html", ".htm"):
             filings.append(p)
     return deduplicate_filings(filings), transcripts
 
