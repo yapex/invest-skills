@@ -98,6 +98,13 @@ def test_md_filing_never_evicts_txt_and_human_notes_preserved(tmp_path: Path) ->
     assert "09961_携程集团_2020_an.md" not in comps
     assert "09961_携程集团_2025_an.md" not in comps
 
+    # Announcement `.md` with NO corresponding `.txt` MUST fall back to companions
+    for ann_md in ("09961_携程集团_2025_H1公告.md", "09961_携程集团_2026_Q3公告.md"):
+        (mat / ann_md).write_text(f"# {ann_md}\n", encoding="utf-8")
+    comps2 = [p.name for p in dossier_core._discover_companion_files(mat)]
+    assert "09961_携程集团_2025_H1公告.md" in comps2
+    assert "09961_携程集团_2026_Q3公告.md" in comps2
+
 
 def test_roiic_returns_zero_with_na_when_fewer_than_6_years(tmp_path: Path) -> None:
     bundle = {

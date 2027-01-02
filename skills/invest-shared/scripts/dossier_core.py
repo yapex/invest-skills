@@ -1192,12 +1192,34 @@ def resolve_evidence_requests(
     return out
 
 
+def _filing_doc_kind(path: Path) -> str:
+    if _is_annual_filing(path) and not _is_interim_filing(path):
+        return "annual"
+    km = re.search(r"(?:^|[_\-\s])(q[1-4]|h[12]|10q|ir|hb)(?:[_\-\s\.]|公告|$)", path.name, re.I)
+    return km.group(1).lower() if km else "interim"
+
+
 def _discover_companion_files(materials_dir: Optional[Path]) -> list[Path]:
-    """Discover non-transcript `.md`/`.json` companion files (DB notes, shareholder ledgers, disclosures, quotes)."""
+    """Discover non-transcript `.md`/`.json` companion files (DB notes, shareholder ledgers, disclosures, quotes).
+
+    Filing-named `.md` files (e.g. converted PDFs) are excluded ONLY when a corresponding `.txt`
+    filing for the same `(ticker, year, doc_kind)` exists; announcement `.md` files with no `.txt`
+    counterpart (such as `2026_Q3公告.md`) fall back to companions so no primary content is lost.
+    """
     if not materials_dir or not materials_dir.is_dir():
         return []
+    all_files = sorted(materials_dir.rglob("*"))
+    txt_filing_keys: set[tuple[str, str, str]] = set()
+    for p in all_files:
+        if not p.is_file() or p.suffix.lower() != ".txt":
+            continue
+        if _is_annual_filing(p) or _is_interim_filing(p):
+            ticker, year = _extract_filing_ticker_and_year(p.name)
+            if year:
+                txt_filing_keys.add((ticker, year, _filing_doc_kind(p)))
+
     out: list[Path] = []
-    for p in sorted(materials_dir.rglob("*")):
+    for p in all_files:
         if not p.is_file() or p.name.startswith("."):
             continue
         rel = p.relative_to(materials_dir)
@@ -1206,8 +1228,9 @@ def _discover_companion_files(materials_dir: Optional[Path]) -> list[Path]:
         if (rel.parts and rel.parts[0].lower() == "transcripts") or "_transcript" in p.name.lower():
             continue
         if _is_filing_markdown(p):
-            # Annual/interim filings converted to .md belong in _discover_materials, not companion notes
-            continue
+            ticker, year = _extract_filing_ticker_and_year(p.name)
+            if year and (ticker, year, _filing_doc_kind(p)) in txt_filing_keys:
+                continue
         if p.suffix.lower() in (".md", ".json"):
             out.append(p)
     return out
