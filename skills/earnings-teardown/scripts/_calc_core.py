@@ -314,6 +314,20 @@ def extract_period_inputs(bundle, period=None):
             out[key] = pick(chosen(PERIOD_INPUT_FIELDS["np"][0]), base_keys, to_yi)
         else:
             out[key] = pick(chosen(cands), cur_keys, to_yi)
+    market = market_specs.normalize_market((bundle.get("meta") or {}).get("market"))
+    if market == "hk" and out.get("int_exp") is None:
+        fin_val = pick("finance_expense", cur_keys, True)
+        if fin_val is not None:
+            if fin_val < 0:
+                out["int_exp"] = -fin_val
+                out["int_exp_basis"] = "finance_expense"
+            else:
+                out["int_exp"] = 0.0
+                out["int_exp_basis"] = "finance_net_income"
+        else:
+            out["int_exp_basis"] = None
+    else:
+        out["int_exp_basis"] = "interest_expense" if out.get("int_exp") is not None else None
     # 勾稽分母口径：weighted_avg_shares 优先（EPS 就是按它算的），缺失才回退 total_shares（期末口径）
     out["shares_basis"] = ("weighted_avg" if out.get("shares_wa") is not None
                            else "period_end" if out.get("shares") is not None else None)

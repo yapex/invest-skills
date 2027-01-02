@@ -854,7 +854,12 @@ def hydrate_ring(
     web_entries = _HC.parse_web_evidence(blocks.get("web_evidence"))
     web_check = _HC.validate_web_evidence(purified_body, web_entries)
     appendix = _render_appendix(mode, summary, raw_info, cited_entries, dossier, val_params, web_entries=web_entries)
+    dq = _HC.load_dossier_dq(dossier, dossier_path)
     full_md = purified_body + "\n\n" + appendix
+    full_md = _HC.inject_dq_badge(full_md, dq)
+    dq_sec = _HC.render_dq_gap_section(dq, ring="3r")
+    if dq_sec:
+        full_md = full_md.rstrip() + "\n\n" + dq_sec
     full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(full_md, ccy, append_done=append_done)

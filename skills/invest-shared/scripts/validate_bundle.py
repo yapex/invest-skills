@@ -1249,6 +1249,16 @@ def validate(bundle, fields, req=None, req_skill=None, target=None, info=None):
                 if stale:
                     warnings.append(f"issues 提到 {stale_tokens[0]} 但必需期次齐全，疑似过期条目：{stale[0]!r}")
         _validate_ms_requirements(errors, warnings, gaps, bundle, req, meta, issues, gap_err)
+
+    # 数据质量硬合理性防线（S1–S4）：不可被 issues 橡皮图章静音
+    try:
+        import data_quality as _dq  # noqa: E402
+        dq_rep = _dq.evaluate_bundle(bundle)
+        for chk in dq_rep.get("sanity_checks") or []:
+            if chk.get("status") == "HARD_FAIL":
+                errors.append(f"[data_quality/{chk.get('id')}] {chk.get('detail')}")
+    except Exception as exc:
+        warnings.append(f"[data_quality] 校验执行异常（未静默跳过）：{exc}")
     return errors, warnings, gaps
 
 

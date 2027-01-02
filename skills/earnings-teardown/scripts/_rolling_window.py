@@ -81,7 +81,13 @@ def _keys_for(year, order):
 
 def _rev_in_keys(bundle, keys, rev_field):
     if rev_field:
-        return _first_known_cell(bundle, (rev_field,), keys)[0], rev_field
+        val = _first_known_cell(bundle, (rev_field,), keys)[0]
+        mkt = market_specs.normalize_market(((bundle or {}).get("meta") or {}).get("market"))
+        if mkt == "cn" and rev_field == "operating_revenue" and val is not None and val > 0:
+            tot = _first_known_cell(bundle, ("total_revenue",), keys)[0]
+            if tot is not None and tot > 0 and val < tot * 0.5:
+                return tot, "total_revenue"
+        return val, rev_field
     return revenue_for_ratios(bundle, keys)
 
 
@@ -209,6 +215,25 @@ def _extract_period_flow(bundle, year, order, rev_field, market):
     out = {"revenue": rev, "revenue_field": used_rev_field}
     for f in _FLOW_STD_FIELDS:
         out[f] = _first_known_cell(bundle, (f,), keys)[0]
+    if out.get("interest_expense") is not None:
+        out["int_exp_basis"] = "interest_expense"
+    elif market == "hk":
+        fin_exp = _first_known_cell(bundle, ("finance_expense",), keys)[0]
+        if fin_exp is not None:
+            if fin_exp < 0:
+                # HKFRS 利润表「財務開支/財務成本/融資成本」以括号列示净费用（抽取为负），取 -fin_exp 转为正数费用
+                out["interest_expense"] = -fin_exp
+                out["int_exp_basis"] = "finance_expense"
+                out["int_exp_fallback_from_finance"] = True
+            else:
+                # 净财务收益（fin_exp >= 0）：严禁按费用扣减，利息费用按 0 计并显式打标
+                out["interest_expense"] = 0.0
+                out["int_exp_basis"] = "finance_net_income"
+                out["int_exp_fallback_from_finance"] = True
+        else:
+            out["int_exp_basis"] = None
+    else:
+        out["int_exp_basis"] = None
     capex_v, capex_basis = _capex_with_basis(bundle, keys)
     out["capital_expenditure"] = capex_v
     out["capex_basis"] = capex_basis
@@ -388,6 +413,15 @@ def _ttm_flow_for_period(bundle, year, order, rev_field, market):
     prev_label = period_key(year - 1, PERIOD_NAMES[order][0])
 
     vals = {"revenue_field": cur_flow.get("revenue_field") or prev_fy.get("revenue_field")}
+    int_bases = {
+        b for b in (cur_flow.get("int_exp_basis"), prev_fy.get("int_exp_basis"), prev_ytd.get("int_exp_basis"))
+        if b
+    }
+    if len(int_bases) > 1:
+        vals["int_exp_basis_mixed"] = True
+        vals["int_exp_bases"] = sorted(int_bases)
+    else:
+        vals["int_exp_basis_mixed"] = False
     missing_terms = {}
     spliced_prev_h2 = {} if order == 2 else None
 

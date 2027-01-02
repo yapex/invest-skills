@@ -1338,6 +1338,185 @@ def check_cross_ring_conflicts(
     }
 
 
+_SUPER_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_DQ_REASON_LABELS = {
+    "missed_extract": "原件已披露但未抽出",
+    "undisclosed": "准则/报告期未披露",
+    "basis_anomaly": "口径或合理性异常",
+    "industry_na": "行业不适用",
+}
+_DQ_SEV_LABELS = {
+    "blocking": "🔴 阻断",
+    "warning": "🟡 警告",
+    "info": "ℹ️ 说明",
+}
+
+
+def load_dossier_dq(dossier: dict[str, Any], dossier_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """Load data_quality_report dict from dossier['data_quality'] or sibling data_quality_report.json."""
+    dq = dossier.get("data_quality")
+    if isinstance(dq, dict) and dq.get("grade"):
+        return dq
+    if dossier_path is not None:
+        cand = dossier_path.parent / "data_quality_report.json"
+        if cand.is_file():
+            try:
+                obj = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and obj.get("grade"):
+                    return obj
+            except Exception:
+                pass
+    return None
+
+
+def _sup_num(n: int) -> str:
+    return f"⁽{str(n).translate(_SUPER_DIGITS)}⁾"
+
+
+def render_dq_badge(dq: Optional[dict[str, Any]]) -> str:
+    """Render deterministic single-line data-completeness badge for the top of a report."""
+    if not isinstance(dq, dict) or not dq.get("badge"):
+        return ""
+    badge = str(dq.get("badge") or "")
+    headline = str(dq.get("headline") or "").strip()
+    if headline.startswith(badge):
+        headline = headline[len(badge):].lstrip("：: ")
+    return f"> **数据完整度**：{badge}｜{headline}（详见文末「数据缺失与口径异常清单」）"
+
+
+def inject_dq_badge(md_text: str, dq: Optional[dict[str, Any]]) -> str:
+    """Insert the data-completeness badge right after the first H1 heading (idempotent)."""
+    badge_line = render_dq_badge(dq)
+    if not badge_line or "**数据完整度**" in md_text:
+        return md_text
+    lines = md_text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("# "):
+            lines.insert(i + 1, "")
+            lines.insert(i + 2, badge_line)
+            return "\n".join(lines)
+    return badge_line + "\n\n" + md_text
+
+
+def find_dq_footnote_no(field: str, period: Optional[str], dq: Optional[dict[str, Any]]) -> Optional[int]:
+    """Find matching footnote_no for (field, period) in dq['items']; falls back to field-only match."""
+    if not isinstance(dq, dict):
+        return None
+    items = dq.get("items") or []
+    field_aliases = {field}
+    if field in ("revenue", "total_revenue", "operating_revenue"):
+        field_aliases.update({"total_revenue", "operating_revenue"})
+    elif field in ("ocf", "operating_cash_flow"):
+        field_aliases.add("operating_cash_flow")
+    elif field in ("fcf", "free_cash_flow", "capex", "capital_expenditure"):
+        field_aliases.update({"capital_expenditure", "operating_cash_flow"})
+    elif field in ("core_profit", "interest_expense"):
+        field_aliases.add("interest_expense")
+    elif field in ("parent_np", "parent_net_profit"):
+        field_aliases.add("parent_net_profit")
+
+    if period:
+        for it in items:
+            if it.get("field") in field_aliases and str(it.get("period") or "") == str(period):
+                return int(it["footnote_no"])
+    for it in items:
+        if it.get("field") in field_aliases:
+            return int(it["footnote_no"])
+    return None
+
+
+def annotate_missing_dash(
+    field: str,
+    period: Optional[str],
+    dq: Optional[dict[str, Any]],
+    used_fns: Optional[list[int]] = None,
+) -> str:
+    """Return '—⁽ⁿ⁾' when a missing cell matches an item in dq, else plain '—'."""
+    fn = find_dq_footnote_no(field, period, dq)
+    if fn is None:
+        return "—"
+    if used_fns is not None and fn not in used_fns:
+        used_fns.append(fn)
+    return f"—{_sup_num(fn)}"
+
+
+def render_dq_table_footnotes(used_fns: Sequence[int], dq: Optional[dict[str, Any]]) -> str:
+    """Render compact single-paragraph footnote legend for superscripts used in a table."""
+    if not used_fns or not isinstance(dq, dict):
+        return ""
+    by_no = {int(it["footnote_no"]): it for it in (dq.get("items") or []) if it.get("footnote_no")}
+    parts: list[str] = []
+    for fn in sorted(dict.fromkeys(used_fns)):
+        it = by_no.get(fn)
+        if not it:
+            continue
+        lbl = _DQ_REASON_LABELS.get(str(it.get("reason_code") or ""), str(it.get("reason_code") or ""))
+        parts.append(f"{_sup_num(fn)} {it.get('field_label') or it.get('field')}（{it.get('period') or '当期'}）：{lbl}——{it.get('reason_zh') or ''}")
+    if not parts:
+        return ""
+    return "表格缺项注脚：" + "；".join(parts) + "。"
+
+
+def render_dq_gap_section(dq: Optional[dict[str, Any]], ring: str = "") -> str:
+    """Deterministically render the end-of-report '## 数据缺失与口径异常清单' section."""
+    if not isinstance(dq, dict) or not dq.get("grade"):
+        return ""
+    sc = dq.get("summary_counts") or {}
+    cadence_zh = "半年度披露" if dq.get("reporting_cadence") == "semiannual" else "季度披露"
+    prof_zh = "金融 / 交易所" if dq.get("industry_profile") == "exchange_or_financial" else "通用非金融企业"
+    checks = dq.get("sanity_checks") or []
+    hard_fails = [c["id"] for c in checks if c.get("status") == "HARD_FAIL"]
+    warns = [c["id"] for c in checks if c.get("status") == "WARN"]
+    check_summary = (
+        f"硬校验异常（{'、'.join(hard_fails)}）"
+        if hard_fails
+        else (f"通过（含警示 {'、'.join(warns)}）" if warns else "全部通过")
+    )
+
+    lines = [
+        "## 数据缺失与口径异常清单",
+        "",
+        f"- **数据完整度**：{dq.get('badge')}（阻断 {sc.get('blocking', 0)} 项 · 警告 {sc.get('warning', 0)} 项 · 准则/行业说明 {sc.get('info', 0)} 项）",
+        f"- **披露节奏与行业画像**：{cadence_zh} · {prof_zh} · 合理性硬校验：{check_summary}",
+        "",
+    ]
+    items = dq.get("items") or []
+    if not items:
+        lines.append("本期核心三表与合理性校验全部通过，无数据缺失或口径异常项。")
+        return "\n".join(lines)
+
+    lines.extend([
+        "| 角标 | 指标 | 报告期 | 级别 | 归因类别 | 说明与处理建议 |",
+        "|---|---|---|---|---|---|",
+    ])
+    for it in items:
+        fn = int(it.get("footnote_no") or 0)
+        fn_str = _sup_num(fn) if fn else "—"
+        field_lbl = str(it.get("field_label") or it.get("field") or "")
+        per = str(it.get("period") or "—")
+        sev = _DQ_SEV_LABELS.get(str(it.get("severity") or ""), str(it.get("severity") or ""))
+        rc = _DQ_REASON_LABELS.get(str(it.get("reason_code") or ""), str(it.get("reason_code") or ""))
+        reason_zh = str(it.get("reason_zh") or "").replace("|", "｜")
+        action = str(it.get("action") or "").replace("|", "｜")
+        desc = f"{reason_zh}（建议：{action}）" if action else reason_zh
+        lines.append(f"| {fn_str} | {field_lbl} | {per} | {sev} | {rc} | {desc} |")
+    return "\n".join(lines)
+
+
+def render_dq_workup_rollup(dq: Optional[dict[str, Any]]) -> str:
+    """Compact workup-level summary block for multi-ring rollup reports."""
+    if not isinstance(dq, dict) or not dq.get("grade"):
+        return ""
+    sc = dq.get("summary_counts") or {}
+    br = sc.get("by_reason") or {}
+    return "\n".join([
+        "### 数据质量体检摘要",
+        f"- 综合评级：{dq.get('badge')}（{dq.get('headline')}）",
+        f"- 分级统计：阻断 {sc.get('blocking', 0)} · 警告 {sc.get('warning', 0)} · 说明 {sc.get('info', 0)}",
+        f"- 归因分布：漏抓 {br.get('missed_extract', 0)} · 口径异常 {br.get('basis_anomaly', 0)} · 未披露 {br.get('undisclosed', 0)} · 行业不适用 {br.get('industry_na', 0)}",
+    ])
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Hydration core utilities & W1/STE/conflict checks")
     ap.add_argument("--check-conflicts", action="store_true", help="Check cross-ring conflicts")

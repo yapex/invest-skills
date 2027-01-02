@@ -426,7 +426,12 @@ def hydrate_ring(
     ev_section = "\n".join(ev_parts)
     scope_section = _render_data_scope_and_trace(mode, summary, calc_json, dossier, meta_blk)
 
+    dq = _HC.load_dossier_dq(dossier, dossier_path)
     full_md = purified_body + "\n\n" + ev_section + "\n\n" + scope_section
+    full_md = _HC.inject_dq_badge(full_md, dq)
+    dq_sec = _HC.render_dq_gap_section(dq, ring="risk-scan")
+    if dq_sec:
+        full_md = full_md.rstrip() + "\n\n" + dq_sec
     full_md, layout_stats = _HC.format_mobile_readability(full_md)
     full_md, w1_added = _HC.auto_annotate_w1(full_md)
     full_md, ccy_warns = _HC.normalize_currency_and_format(
