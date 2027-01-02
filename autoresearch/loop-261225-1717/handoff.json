@@ -1,0 +1,22 @@
+{
+  "version": "2.1.0",
+  "source": "loop",
+  "timestamp": "2026-12-25T17:26:29",
+  "status": "COMPLETE",
+  "results_tsv": "autoresearch/loop-261225-1717/loop-results.tsv",
+  "incumbent_commit": "d507e7e",
+  "holdout_verdict": "KEEP",
+  "findings": [
+    "Ungated intra-quarter buying increases US A-group return (+0.030) but fails Guard via C-group falling-knife MDD (-14.4% -> -29.5%).",
+    "1Y persistent FORTRESS streak gating daily limit-order + mid-zone 1.5 bullets + extreme-panic 3rd bullet + 126d sell cooldown lifts US geo score 2.272264 -> 2.380798 (+0.108534) and blind A+H 2.903801 -> 3.038273 (+0.134472).",
+    "Cross-ruler V2_Combs15x improved simultaneously in both US and blind A+H with 0% B_us/C_cnhk deployment and 0 data leaks."
+  ],
+  "config": {
+    "goal": "Explore intra-quarter trading decision frequency and quota rules after locking V2.1 quarterly valuation intervals",
+    "scope": "skills/invest-rehearsal/scripts/val_backtest.py",
+    "metric": "US A-group Mode A/B geometric mean NAV minus excess MDD penalty",
+    "direction": "higher_is_better",
+    "verify": "uv run --project skills/data-pipeline --frozen python skills/invest-rehearsal/scripts/eval_trade_cadence.py --mode train --metric-only",
+    "guard": "uv run --project skills/data-pipeline --frozen python skills/invest-rehearsal/scripts/eval_trade_cadence.py --mode guard"
+  }
+}

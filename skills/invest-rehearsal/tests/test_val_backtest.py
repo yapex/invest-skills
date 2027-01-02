@@ -931,4 +931,96 @@ def test_merge_daily_bars_calibrates_constant_post_cutoff_split_and_warns_on_non
     assert all(b["unadj_close"] == pytest.approx(4.0, rel=1e-6) for b in mb_warn_cn[:3])
 
 
+def test_discover_filing_dates_respects_pre_2012_start_date():
+    facts = {
+        "us-gaap": {
+            "NetIncomeLoss": {
+                "units": {
+                    "USD": [
+                        {"form": "10-K", "end": "2010-12-31", "filed": "2011-02-22", "val": 100},
+                        {"form": "10-Q", "end": "2011-03-31", "filed": "2011-04-26", "val": 25},
+                        {"form": "10-K", "end": "2012-12-31", "filed": "2013-02-26", "val": 120},
+                    ]
+                }
+            }
+        }
+    }
+    pre_2012 = val_backtest._discover_filing_dates(facts, "2011-01-01", "2015-12-31")
+    assert ("2010-12-31", "2011-02-22") in pre_2012
+    assert ("2011-03-31", "2011-04-26") in pre_2012
+    assert ("2012-12-31", "2013-02-26") in pre_2012
+
+    from_2013 = val_backtest._discover_filing_dates(facts, "2013-01-01", "2015-12-31")
+    assert ("2010-12-31", "2011-02-22") not in from_2013
+    assert ("2012-12-31", "2013-02-26") in from_2013
+
+
+def test_slice_cohort_window_resets_entry_without_leaks():
+    bars = []
+    d0 = date.fromisoformat("2011-01-03")
+    for i in range(6 * 365):
+        d = (d0 + timedelta(days=i)).isoformat()
+        is_split = d == "2014-06-02"
+        bars.append({
+            "date": d,
+            "unadj_close": 40.0 if d < "2014-06-02" else 20.0,
+            "adj_close": 40.0,
+            "split_ratio": 2.0 if is_split else 1.0,
+            "rf_10y": 0.03,
+            "cash_rf": 0.01,
+            "tier2_tr": 100.0 + i * 0.05,
+        })
+    fy_hist = [
+        {
+            "fy": yr,
+            "revenue": 1000.0,
+            "operating_profit": 200.0,
+            "net_income": 150.0,
+            "ocf": 180.0,
+            "capex": 20.0,
+            "fcf": 160.0,
+            "equity": 500.0,
+            "total_debt": 50.0,
+            "broad_cash": 200.0,
+        }
+        for yr in range(2005, 2011)
+    ]
+    cps = []
+    for yr in range(2011, 2017):
+        c = _make_checkpoint(f"{yr}-02-20", ni_yi=150.0, shares_yi=10.0, rf_10y=0.03, fy_history=fy_hist)
+        c["financials"].update({
+            "ttm_revenue": 1000.0,
+            "ttm_operating_profit": 200.0,
+            "ttm_ocf": 180.0,
+            "ttm_capex": 20.0,
+            "ttm_fcf": 160.0,
+            "total_debt": 50.0,
+            "cash_and_equivalents": 200.0,
+            "total_equity": 500.0,
+            "total_assets": 700.0,
+            "total_liabilities": 200.0,
+            "current_assets": 300.0,
+            "current_liabilities": 100.0,
+        })
+        cps.append(c)
+
+    sub_bars, sub_cps, is_active = val_backtest.slice_cohort_window(
+        bars, cps, start_date="2013-01-01", end_date="2016-12-31"
+    )
+    assert is_active is True
+    assert all("2013-01-01" <= cp["filed_date"] <= "2016-12-31" for cp in sub_cps)
+    assert sub_bars[-1]["date"] <= "2016-12-31"
+
+    _, _, is_active_late = val_backtest.slice_cohort_window(
+        bars, [cp for cp in cps if cp["filed_date"] >= "2015-01-01"], start_date="2013-01-01", end_date="2016-12-31"
+    )
+    assert is_active_late is False
+
+    res = val_backtest.simulate_single_stock_v2(
+        _stock_meta("core", "high"), sub_bars, sub_cps, v2_mode="dcf"
+    )
+    assert res["start_date"] >= "2013-01-01"
+    assert res["data_leaks"] == 0
+
+
 

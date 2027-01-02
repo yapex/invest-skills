@@ -1,0 +1,21 @@
+# metric_direction: higher_is_better
+iteration	timestamp	commit	metric	delta	guard	guard-metric	status	description
+0	2026-12-25T17:19:40	d3c1adc	2.272264	0.000000	PASS	leaks=0;B_dep=0.0;pytest=PASS	baseline	V2.1 T+1 filing-only baseline
+1	2026-12-25T17:19:52	2ced12c	2.302231	+0.029967	FAIL	GUARD_FAIL: C_mode_a_worst_mdd=-0.2462; C_mode_b_worst_mdd=-0.2462	discard	monthly intra-quarter check (stride=21) with 1/2 quota cap
+2	2026-12-25T17:19:53	edfa592	2.272264	+0.000000	FAIL	GUARD_FAIL: C_mode_a_worst_mdd=-0.2471; C_mode_b_worst_mdd=-0.2471	discard	biweekly intra-quarter check (stride=10) with 1/2 quota cap
+3	2026-12-25T17:19:54	5a9f5cf	2.301875	+0.029611	FAIL	GUARD_FAIL: C_mode_a_worst_mdd=-0.2953; C_mode_b_worst_mdd=-0.2953	discard	weekly intra-quarter check (stride=5) with 1/2 quota cap
+4	2026-12-25T17:19:55	404bfd7	2.302231	+0.029967	FAIL	GUARD_FAIL: C_mode_a_worst_mdd=-0.2947; C_mode_b_worst_mdd=-0.2947	discard	daily limit-order check (stride=1) with 1/2 quota cap
+4f1	2026-12-25T17:22:43	9b67ccc	2.338006	+0.065742	FAIL	C_worst_mdd=-0.3437;pytest_rc=1	fork-1	guided: window_trading_days=63 + stride=21 (reverted; stale reset)
+4f2	2026-12-25T17:22:43	5e5b96c	2.307838	+0.035574	PASS	leaks=0;B_dep=0.0;pytest=PASS	fork-2	random: stride=21 + intra_quarter_fortress_only=True + sell_cooldown_days=63
+4fs	2026-12-25T17:22:43	134743c	2.307838	+0.035574	PASS	incumbent=2.307838	fork-select	winner=fork-2 (random) beat incumbent d3c1adc (2.272264 -> 2.307838)
+5	2026-12-25T17:22:52	798f685	2.278040	-0.029798	PASS	GUARD_OK score=2.278040 leaks=0 B_dep=0.0 pytest=PASS	discard	stabilize_close=True on non-T+1 FORTRESS add-ons
+6	2026-12-25T17:22:53	14c8b0a	2.278040	-0.029798	PASS	GUARD_OK score=2.278040 leaks=0 B_dep=0.0 pytest=PASS	discard	max_anchor_age_days=45 freshness cap on FORTRESS add-ons
+7	2026-12-25T17:22:54	961b474	2.323027	+0.015189	PASS	GUARD_OK score=2.323027 leaks=0 B_dep=0.0 pytest=PASS	keep	extreme-panic 3rd bullet (<=0.85*heavy, cd=10d, -8% step)
+8	2026-12-25T17:22:55	b0763f0	2.323027	+0.000000	PASS	GUARD_OK score=2.323027 leaks=0 B_dep=0.0 pytest=PASS	discard	post-2-bullet discount step_down_ratio=0.95 on non-HEAVY add-ons
+8f1	2026-12-25T17:25:26	a70bfda	2.334849	+0.011822	PASS	leaks=0;B_dep=0.0;pytest=PASS	fork-1	guided: sell_cooldown_days=126 (kept in branch)
+8f2	2026-12-25T17:25:26	c3267a7	2.359934	+0.036907	PASS	leaks=0;B_dep=0.0;pytest=PASS	fork-2	random: 1Y persistent FORTRESS streak -> daily stride=1 + mid_cap=1.5
+8fs	2026-12-25T17:25:26	15de857	2.359934	+0.036907	PASS	incumbent=2.359934	fork-select	winner=fork-2 (random) beat incumbent 961b474 (2.323027 -> 2.359934)
+9	2026-12-25T17:25:40	835d1e7	2.372532	+0.012598	PASS	GUARD_OK score=2.372532 leaks=0 B_dep=0.0 pytest=PASS	keep	sell_cooldown_days=126 (from R2 guided fork) stacked on 1Y-FORTRESS daily
+10	2026-12-25T17:25:41	d507e7e	2.380798	+0.008266	PASS	GUARD_OK score=2.380798 leaks=0 B_dep=0.0 pytest=PASS	keep	wider Mode B sell ladder [1.0, 1.20, 1.40, 1.60]
+11	2026-12-25T17:25:42	17204be	2.380798	+0.000000	PASS	GUARD_OK score=2.380798 leaks=0 B_dep=0.0 pytest=PASS	discard	shorter intra-window buy cooldown min_buy_cooldown_days=5
+12	2026-12-25T17:25:44	31bd2fa	2.380798	+0.000000	PASS	GUARD_OK score=2.380798 leaks=0 B_dep=0.0 pytest=PASS	discard	Occam check: all active switches contribute >=0.002 (no prune)

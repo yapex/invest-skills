@@ -1268,3 +1268,113 @@ def test_v27_forward_slope_caps_backward_g_org_and_capex_blowout_triggers_watch(
     ev_cap = v2_fcf_valuation.evaluate_v2_checkpoint(cp_cap)
     assert ev_cap["moat_status"] == "WATCH"
     assert ev_cap["g_org"] == pytest.approx(0.0)
+
+
+def test_v2_intra_quarter_limit_buy_and_mid_quarter_split_scaling():
+    hist = _make_fy_history(8, rev_start=100.0, rev_growth=0.08, ni_margin=0.20, ocf_to_ni=1.15, capex_to_ocf=0.12)
+    probe_cp = _make_v2_checkpoint("2022-01-03", fy_history=hist)
+    ev0 = v2_fcf_valuation.evaluate_v2_checkpoint(probe_cp)
+    fair_px = ev0["fair_buy_line"]
+    heavy_px = ev0["heavy_buy_line"]
+
+    # Day 0 (T+1): above fair -> skip; Day 5: drops into FAIR -> buys 1 bullet;
+    # Day 10: 2:1 split keeps post-split price ABOVE post-split heavy_line -> NO fake heavy buy!
+    # Day 15: drops strictly below post-split heavy_line -> upgrades to 2nd bullet (total 2 bullets = 25%)!
+    def _px(i: int) -> float:
+        if i < 5:
+            return fair_px * 1.10
+        if i < 10:
+            return 0.5 * (fair_px + heavy_px)
+        if i < 15:
+            return (0.5 * (fair_px + heavy_px)) / 2.0  # exact 2:1 split, economically unchanged
+        return (heavy_px * 0.90) / 2.0
+
+    bars = _make_daily_bars("2022-01-03", 30, px_fn=_px)
+    bars[10]["split_ratio"] = 2.0
+    for j in range(10, len(bars)):
+        bars[j]["adj_close"] = bars[j]["unadj_close"] * 2.0
+    cps = [_make_v2_checkpoint(bars[0]["date"], fy_history=hist)]
+    meta = {
+        "symbol": "usIQB",
+        "company": "IntraQ Co",
+        "group": "A_quality",
+        "risk_tier": "core",
+        "certainty_tier": "high",
+        "market": "us",
+        "filings_per_year": 4,
+    }
+    res_base = val_backtest.simulate_single_stock_v2(meta, bars, cps, exec_cfg={"buy_check_stride_days": 0})
+    assert res_base["mode_a"]["buy_events"] == 0
+
+    res_iq = val_backtest.simulate_single_stock_v2(meta, bars, cps, exec_cfg={"buy_check_stride_days": 5})
+    assert res_iq["mode_a"]["buy_events"] == 2
+    assert res_iq["mode_a"]["fair_buys"] == 1
+    assert res_iq["mode_a"]["heavy_buys"] == 1
+    assert res_iq["mode_a"]["max_deployed_pct"] == pytest.approx(25.0, abs=1e-2)
+
+
+def test_v2_first_qualifying_day_buys_once_per_quarter_on_first_hit():
+    hist = _make_fy_history(8, rev_start=100.0, rev_growth=0.08, ni_margin=0.20, ocf_to_ni=1.15, capex_to_ocf=0.12)
+    probe_cp = _make_v2_checkpoint("2022-01-03", fy_history=hist)
+    ev0 = v2_fcf_valuation.evaluate_v2_checkpoint(probe_cp)
+    fair_px = ev0["fair_buy_line"]
+    heavy_px = ev0["heavy_buy_line"]
+
+    # Day 0 (T+1): above fair_px (skip)
+    # Day 6: drops into (heavy_px, fair_px] -> buys 1 bullet (12.5%)
+    # Day 12..19: drops <= heavy_px -> MUST NOT buy again in same quarter (one_buy_per_window=True)
+    # Day 20 (next filing T+1): already <= heavy_px -> buys 2 bullets (25.0%), total 3/8 = 37.5%
+    def _px(i: int) -> float:
+        if i < 6:
+            return fair_px * 1.10
+        if i < 12:
+            return 0.5 * (fair_px + heavy_px)
+        return heavy_px * 0.90
+
+    bars = _make_daily_bars("2022-01-03", 30, px_fn=_px)
+    meta = {
+        "symbol": "usFHQ",
+        "company": "FirstHit Co",
+        "group": "A_quality",
+        "risk_tier": "core",
+        "certainty_tier": "high",
+        "market": "us",
+        "filings_per_year": 4,
+    }
+    exec_cfg = {
+        "buy_check_stride_days": 1,
+        "one_buy_per_window": True,
+        "intra_quarter_fortress_only": False,
+        "persistent_fortress_min_years": 0.0,
+        "persistent_fortress_stride_days": 0,
+        "persistent_fortress_mid_cap_bullets": 0.0,
+        "deep_heavy_ratio": 0.0,
+        "window_deep_cap_bullets": 2.0,
+        "min_buy_cooldown_days": 0,
+        "sell_cooldown_days": 0,
+        "sell_ladder_mults": [1.0, 1.15, 1.30, 1.45],
+    }
+
+    # Single-quarter check: only 1 buy on Day 6, NO second buy on Day 12
+    res_q1 = val_backtest.simulate_single_stock_v2(
+        meta, bars[:20], [_make_v2_checkpoint(bars[0]["date"], fy_history=hist)], exec_cfg=exec_cfg
+    )
+    assert res_q1["mode_a"]["buy_events"] == 1
+    assert res_q1["mode_a"]["fair_buys"] == 1
+    assert res_q1["mode_a"]["heavy_buys"] == 0
+    assert res_q1["mode_a"]["delayed_buy_events"] == 1
+    assert res_q1["mode_a"]["max_deployed_pct"] == pytest.approx(12.5, abs=1e-2)
+    assert res_q1["mode_a"]["trades"][0]["date"] == bars[6]["date"]
+
+    # Two-quarter check: Day 6 (1 bullet) + Day 20 next filing T+1 (2 bullets) = 37.5%
+    cps_2q = [
+        _make_v2_checkpoint(bars[0]["date"], fy_history=hist),
+        _make_v2_checkpoint(bars[20]["date"], fy_history=hist),
+    ]
+    res_q2 = val_backtest.simulate_single_stock_v2(meta, bars, cps_2q, exec_cfg=exec_cfg)
+    assert res_q2["mode_a"]["buy_events"] == 2
+    assert res_q2["mode_a"]["fair_buys"] == 1
+    assert res_q2["mode_a"]["heavy_buys"] == 1
+    assert res_q2["mode_a"]["delayed_buy_events"] == 1
+    assert res_q2["mode_a"]["max_deployed_pct"] == pytest.approx(37.5, abs=1e-2)
+    assert [t["date"] for t in res_q2["mode_a"]["trades"]] == [bars[6]["date"], bars[21]["date"]]
