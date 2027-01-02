@@ -309,6 +309,18 @@ def parse_web_evidence(raw_block: Any) -> list[dict[str, str]]:
         src_s = source.strip()
         if not fact_s and not src_s:
             return
+        # Skip honest "no web search performed" placeholder rows emitted in offline/no-tools mode
+        raw_wid = wid.strip().strip("[]` ")
+        has_url = bool(re.search(r"https?://", src_s + " " + fact_s, re.I))
+        blank_src = not src_s or bool(re.fullmatch(r"[—\-–无暂无n/a]+", src_s, re.I))
+        if (
+            not has_url
+            and (
+                (not re.fullmatch(r"W\d+", raw_wid, re.I) and blank_src)
+                or re.search(r"(?:无|未执行|未进行|本轮无|暂无).{0,6}(?:外部)?联网|离线单轮", dim + " " + fact_s)
+            )
+        ):
+            return
         lvl_s = level.strip()
         if not lvl_s:
             lvl_s = "L1-竞品" if re.search(r"10-[KQ]|20-F|公告|年报|季报|业绩|sec\.gov|hkexnews|cninfo|alibabagroup|ir\.", src_s + " " + fact_s, re.I) else "L3-核"
